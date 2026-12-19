@@ -405,6 +405,13 @@ namespace ACE.Server.WorldObjects
             };
         }
 
+        /// <summary>
+        /// WaffleACE: playback speed of the eat/drink animation and its return to ready, from the live
+        /// consumable_animation_speed tunable. Applies to both the legacy path and the fast-chug path. The stance
+        /// swaps into and out of peace mode around the drink are NOT scaled. 1.0 = retail.
+        /// </summary>
+        private static float ConsumableAnimationSpeed => AnimationSpeedTunable.Sanitize(PropertyManager.GetDouble("consumable_animation_speed").Item);
+
         /// <param name="healsHealth">True for a consumable whose use restores Health (a Health potion or food), so the arena overtime refusal (H2) can apply to it.</param>
         public void ApplyConsumable(MotionCommand useMotion, Action action, float animMod = 1.0f, bool healsHealth = false)
         {
@@ -429,7 +436,7 @@ namespace ACE.Server.WorldObjects
                 animTime = EnqueueMotion_Force(actionChain, MotionStance.NonCombat, MotionCommand.Ready, (MotionCommand)prevStance);
 
             // start the eat/drink motion
-            var useAnimTime = EnqueueMotion_Force(actionChain, MotionStance.NonCombat, useMotion, null, 1.0f, animMod);
+            var useAnimTime = EnqueueMotion_Force(actionChain, MotionStance.NonCombat, useMotion, null, ConsumableAnimationSpeed, animMod);
             animTime += useAnimTime;
 
             // apply consumable
@@ -438,7 +445,7 @@ namespace ACE.Server.WorldObjects
             if (animMod == 1.0f)
             {
                 // return to ready stance
-                animTime += EnqueueMotion_Force(actionChain, MotionStance.NonCombat, MotionCommand.Ready, useMotion);
+                animTime += EnqueueMotion_Force(actionChain, MotionStance.NonCombat, MotionCommand.Ready, useMotion, ConsumableAnimationSpeed);
             }
             else
                 actionChain.AddDelaySeconds(useAnimTime * (1.0f - animMod));
@@ -473,7 +480,7 @@ namespace ACE.Server.WorldObjects
                 animTime = EnqueueMotion_Force(actionChain, MotionStance.NonCombat, MotionCommand.Ready, (MotionCommand)prevStance);
 
             // start the eat/drink motion
-            var useAnimTime = EnqueueMotion_Force(actionChain, MotionStance.NonCombat, useMotion);
+            var useAnimTime = EnqueueMotion_Force(actionChain, MotionStance.NonCombat, useMotion, null, ConsumableAnimationSpeed);
 
             animTime += useAnimTime;
 
@@ -512,7 +519,7 @@ namespace ACE.Server.WorldObjects
 
                 FoodState.UseMotion = MotionCommand.Ready;
 
-                animTime += EnqueueMotion_Force(actionChain, MotionStance.NonCombat, MotionCommand.Ready, useMotion);
+                animTime += EnqueueMotion_Force(actionChain, MotionStance.NonCombat, MotionCommand.Ready, useMotion, ConsumableAnimationSpeed);
             }
             else
             {

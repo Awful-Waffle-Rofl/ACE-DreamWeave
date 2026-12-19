@@ -825,18 +825,19 @@ namespace ACE.Server.WorldObjects
             actionChain.EnqueueChain();
         }
 
-        public void SendMotionAsCommands(MotionCommand motionCommand, MotionStance motionStance)
+        /// <param name="speed">WaffleACE: animation playback speed sent to the clients. Defaults to 1.0 (retail), so existing callers are unchanged.</param>
+        public void SendMotionAsCommands(MotionCommand motionCommand, MotionStance motionStance, float speed = 1.0f)
         {
             if (FastTick)
             {
                 var actionChain = new ActionChain();
-                EnqueueMotionAction(actionChain, new List<MotionCommand>() { motionCommand }, 1.0f, motionStance);
+                EnqueueMotionAction(actionChain, new List<MotionCommand>() { motionCommand }, speed, motionStance);
                 actionChain.EnqueueChain();
             }
             else
             {
                 var motion = new Motion(motionStance, MotionCommand.Ready);
-                motion.MotionState.AddCommand(this, motionCommand);
+                motion.MotionState.AddCommand(this, motionCommand, speed);
                 EnqueueBroadcastMotion(motion);
             }
         }

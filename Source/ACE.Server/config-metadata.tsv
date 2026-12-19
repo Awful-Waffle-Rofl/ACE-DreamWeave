@@ -510,6 +510,7 @@ cloak_max_proc_damage_percentage	items	Cloaks	upstream	no
 cloak_min_proc	items	Cloaks	upstream	no
 cloak_rear_guard_armor_per_level	items	Cloaks	fork	no
 cloak_rear_guard_enabled	items	Cloaks	fork	no
+consumable_animation_speed	server	General	fork	no
 container_opener_name	server	General	upstream	no
 content_folder	server	General	upstream	no
 corpse_decay_tick_logging	server	General	upstream	no
@@ -760,6 +761,7 @@ hazard_mech_enabled	server	General	fork	no
 hazard_mech_memory	server	General	fork	no
 hazard_mech_tick_ms	server	General	fork	no
 hazard_mech_wisps	server	General	fork	no
+healing_kit_animation_speed	server	General	fork	no
 house_15day_account	social	Housing	upstream	no
 house_30day_cooldown	social	Housing	upstream	no
 house_hook_limit	social	Housing	upstream	no
