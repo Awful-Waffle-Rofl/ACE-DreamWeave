@@ -7,6 +7,7 @@ using ACE.Entity.Enum.Properties;
 using ACE.Entity.Models;
 using ACE.Server.Entity;
 using ACE.Server.Entity.Actions;
+using ACE.Server.Managers;
 using ACE.Server.Network.GameEvent.Events;
 using ACE.Server.Network.GameMessages.Messages;
 using ACE.Server.Physics;
@@ -143,6 +144,13 @@ namespace ACE.Server.WorldObjects
 
         public const float Healing_MaxMove = 5.0f;
 
+        /// <summary>
+        /// WaffleACE: playback speed of the healing kit animation (SkillHealSelf / SkillHealOther), from the live
+        /// healing_kit_animation_speed tunable. Scales the animation the clients play, the server-side wait before the
+        /// heal lands, and the NextUseTime gate together, so they stay in step. 1.0 = retail.
+        /// </summary>
+        private static float HealingKitAnimationSpeed => AnimationSpeedTunable.Sanitize(PropertyManager.GetDouble("healing_kit_animation_speed").Item);
+
         public void DoHealMotion(Player healer, Player target, bool success)
         {
             if (!success || target.IsDead || target.Teleporting || target.suicideInProgress)
@@ -157,7 +165,8 @@ namespace ACE.Server.WorldObjects
 
             var motion = new Motion(healer, motionCommand);
             var currentStance = healer.CurrentMotionState.Stance;
-            var animLength = MotionTable.GetAnimationLength(healer.MotionTableId, currentStance, motionCommand);
+            var animSpeed = HealingKitAnimationSpeed;
+            var animLength = MotionTable.GetAnimationLength(healer.MotionTableId, currentStance, motionCommand, animSpeed);
 
             var startPos = new Physics.Common.Position(healer.PhysicsObj.Position);
 
@@ -167,7 +176,7 @@ namespace ACE.Server.WorldObjects
 
             var actionChain = new ActionChain();
             //actionChain.AddAction(healer, () => healer.EnqueueBroadcastMotion(motion));
-            actionChain.AddAction(healer, () => healer.SendMotionAsCommands(motionCommand, currentStance));
+            actionChain.AddAction(healer, () => healer.SendMotionAsCommands(motionCommand, currentStance, animSpeed));
             actionChain.AddDelaySeconds(animLength);
             actionChain.AddAction(healer, () =>
             {
@@ -336,12 +345,13 @@ namespace ACE.Server.WorldObjects
 
             var motionCommand = MotionCommand.SkillHealOther;
             var currentStance = healer.CurrentMotionState.Stance;
-            var animLength = MotionTable.GetAnimationLength(healer.MotionTableId, currentStance, motionCommand);
+            var animSpeed = HealingKitAnimationSpeed;
+            var animLength = MotionTable.GetAnimationLength(healer.MotionTableId, currentStance, motionCommand, animSpeed);
 
             var startPos = new Physics.Common.Position(healer.PhysicsObj.Position);
 
             var actionChain = new ActionChain();
-            actionChain.AddAction(healer, () => healer.SendMotionAsCommands(motionCommand, currentStance));
+            actionChain.AddAction(healer, () => healer.SendMotionAsCommands(motionCommand, currentStance, animSpeed));
             actionChain.AddDelaySeconds(animLength);
             actionChain.AddAction(healer, () =>
             {
@@ -394,12 +404,13 @@ namespace ACE.Server.WorldObjects
 
             var motionCommand = MotionCommand.SkillHealOther;
             var currentStance = healer.CurrentMotionState.Stance;
-            var animLength = MotionTable.GetAnimationLength(healer.MotionTableId, currentStance, motionCommand);
+            var animSpeed = HealingKitAnimationSpeed;
+            var animLength = MotionTable.GetAnimationLength(healer.MotionTableId, currentStance, motionCommand, animSpeed);
 
             var startPos = new Physics.Common.Position(healer.PhysicsObj.Position);
 
             var actionChain = new ActionChain();
-            actionChain.AddAction(healer, () => healer.SendMotionAsCommands(motionCommand, currentStance));
+            actionChain.AddAction(healer, () => healer.SendMotionAsCommands(motionCommand, currentStance, animSpeed));
             actionChain.AddDelaySeconds(animLength);
             actionChain.AddAction(healer, () =>
             {
