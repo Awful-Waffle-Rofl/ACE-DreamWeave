@@ -78,16 +78,19 @@ namespace ACE.Server.Tests
             var flat = Flat(StripCommentLines(body));
 
             StringAssert.Contains(flat,
-                "else if (ResolveWeaponModPetOwner(lastDamager) is Player petOwner) petOwner.EnqueueAction(new ActionEventDelegate(() => petOwner.ApplyWeaponModPetKill(this)));",
+                "else if (ResolveWeaponModPetOwner(lastDamager) is Player petOwner) { petOwner.EnqueueAction(new ActionEventDelegate(() => petOwner.ApplyWeaponModPetKill(this)));",
                 "the owner's effects are queued onto the owner's own action queue");
 
             Assert.AreEqual(1, Count(flat, "ApplyWeaponModPetKill("), "one pet-kill payout per death");
             Assert.AreEqual(1, Count(flat, "ApplyWeaponModCreatureDeath("), "the killing-player call is unchanged and alone");
             Assert.AreEqual(0, Count(flat, "petOwner.ApplyCreatureDeathClassAbilities"), "no class abilities on a pet kill");
             Assert.AreEqual(0, Count(flat, "petOwner.ApplyKillFillVesselCreatureDeath"), "no kill-fill vessel on a pet kill");
-            Assert.AreEqual(0, Count(flat, "petOwner.ApplyMuleFormTokenCreatureDeath"), "no mule token on a pet kill");
 
-            var rewardless = flat.IndexOf("IsRewardlessDeath(IsPuzzleAmbush)", StringComparison.Ordinal);
+            // the mule-form token is the one progress hook a pet kill DOES pay (owner ruling 2026-11-28); its exact shape is
+            // pinned by MuleFormTokenPetAndDotCreditTests
+            Assert.AreEqual(1, Count(flat, "petOwner.ApplyMuleFormTokenCreatureDeath(this)"), "the mule token on a pet kill, once");
+
+            var rewardless = flat.IndexOf("IsRewardlessDeath(IsPuzzleAmbush, IsBattleDeathUnearned)", StringComparison.Ordinal);
             var objective = flat.IndexOf("IsBattlegroundObjectiveCorpselessDeath(BattlegroundObjective)", StringComparison.Ordinal);
             var hook = flat.IndexOf("ApplyWeaponModPetKill(", StringComparison.Ordinal);
             Assert.IsTrue(rewardless >= 0 && objective >= 0 && hook > rewardless && hook > objective, "the early returns still close the pet branch");
@@ -97,7 +100,7 @@ namespace ACE.Server.Tests
         public void SourceScan_Resolver_FeedsThePureRule()
         {
             var body = Flat(StripCommentLines(PooledLootSourceText.MethodBody(PooledLootSourceText.Read(DeathFile),
-                "private Player ResolveWeaponModPetOwner(DamageHistoryInfo lastDamager)")));
+                "internal Player ResolveWeaponModPetOwner(DamageHistoryInfo lastDamager)")));
 
             // pet identity comes from the damage record's PetOwner, never from the pet's (collectable) weak reference
             StringAssert.Contains(body, "var killerWasCombatPet = lastDamager.PetOwner != null;");
@@ -119,8 +122,28 @@ namespace ACE.Server.Tests
             // the shared body is exactly the three utility effects behind the original filter: anything added here
             // (a damage-affecting mod) would also reach pet kills, so it is pinned whole
             Assert.AreEqual(
-                "{ if (victim == null || victim == this || PvpClassifier.IsPvp(this, victim) || victim is Pet) return; ApplyWeaponModSecondWind(); ApplyWeaponModManaWell(); ApplyWeaponModCleanse(); }",
+                "{ if (IsDead) return; if (victim == null || victim == this || PvpClassifier.IsPvp(this, victim) || victim is Pet) return; ApplyWeaponModSecondWind(); ApplyWeaponModManaWell(); ApplyWeaponModCleanse(); }",
                 Flat(StripCommentLines(PooledLootSourceText.MethodBody(text, "public void ApplyWeaponModCreatureDeath(Creature victim)"))));
+        }
+
+        /// <summary>
+        /// Discord bug-reports post 1574892157284651028: the direct-kill path (Creature.OnDeath -> killingPlayer.ApplyWeaponModCreatureDeath)
+        /// had no dead-killer check, unlike the pet path above, so a kill landed by a DEAD player's damage-over-time ran
+        /// Second Wind and healed them back above zero mid death sequence; the next hit then ran Player.Die a second time.
+        /// A source pin because the harness cannot construct a Player (see WeaponModTierBTests' class note), the same way
+        /// the pet path's own IsDead check is pinned above.
+        /// </summary>
+        [TestMethod]
+        public void SourceScan_DirectKill_SkipsADeadKiller_BeforeSecondWind()
+        {
+            var body = Flat(StripCommentLines(PooledLootSourceText.MethodBody(PooledLootSourceText.Read(ModsFile),
+                "public void ApplyWeaponModCreatureDeath(Creature victim)")));
+
+            var dead = body.IndexOf("if (IsDead) return;", StringComparison.Ordinal);
+            var secondWind = body.IndexOf("ApplyWeaponModSecondWind();", StringComparison.Ordinal);
+
+            Assert.IsTrue(dead >= 0 && secondWind > dead, $"a dead killer returns before Second Wind can heal them: dead={dead} secondWind={secondWind}");
+            Assert.IsTrue(body.StartsWith("{ if (IsDead) return;", StringComparison.Ordinal), "the dead check is the first statement");
         }
 
         /// <summary>

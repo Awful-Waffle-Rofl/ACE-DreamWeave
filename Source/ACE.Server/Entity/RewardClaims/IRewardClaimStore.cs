@@ -13,6 +13,13 @@ namespace ACE.Server.Entity.RewardClaims
         /// <summary>Rows for the key matching the account OR the ip (null filters match nothing). FALSE = the read failed.</summary>
         bool TryGetClaims(string claimKey, uint? accountId, string ipKey, out List<RewardClaim> rows);
 
+        /// <summary>
+        /// Which of <paramref name="keys"/> the ACCOUNT holds a row for: point lookups on the primary key (claim_Key, account_Id), so the cost is the
+        /// number of keys asked about, never the number of claimants. FALSE = the read failed; TRUE with an empty list = the account holds none.
+        /// An empty <paramref name="keys"/> is TRUE with an empty list and no query. Read-only.
+        /// </summary>
+        bool TryGetRewardClaimKeysForAccount(uint accountId, System.Collections.Generic.IReadOnlyCollection<string> keys, out List<string> claimed);
+
         /// <summary>Deletes whole matching rows. FALSE = refused or failed.</summary>
         bool Delete(string claimKey, uint? accountId, string ipKey, out int deleted);
 
@@ -31,6 +38,9 @@ namespace ACE.Server.Entity.RewardClaims
 
         public bool TryGetClaims(string claimKey, uint? accountId, string ipKey, out List<RewardClaim> rows)
             => DatabaseManager.Shard.BaseDatabase.TryGetRewardClaims(claimKey, accountId, ipKey, out rows);
+
+        public bool TryGetRewardClaimKeysForAccount(uint accountId, System.Collections.Generic.IReadOnlyCollection<string> keys, out List<string> claimed)
+            => DatabaseManager.Shard.BaseDatabase.TryGetRewardClaimKeysForAccount(accountId, keys, out claimed);
 
         public bool Delete(string claimKey, uint? accountId, string ipKey, out int deleted)
             => DatabaseManager.Shard.BaseDatabase.DeleteRewardClaims(claimKey, accountId, ipKey, out deleted);

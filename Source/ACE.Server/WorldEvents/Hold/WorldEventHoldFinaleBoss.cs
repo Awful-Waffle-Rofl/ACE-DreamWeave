@@ -105,7 +105,8 @@ namespace ACE.Server.WorldEvents.Hold
             {
                 foreach (var boss in store?.Bosses?.Values ?? Enumerable.Empty<Defs.BossDef>())
                 {
-                    if (boss == null || boss.NamedWcid == 0)
+                    // A manualOnly boss is never part of the rotation, so it does not set the size the rotation's finale boss is measured against.
+                    if (boss == null || boss.NamedWcid == 0 || boss.ManualOnly)
                         continue;
 
                     var weenie = ACE.Database.DatabaseManager.World.GetCachedWeenie(boss.NamedWcid);

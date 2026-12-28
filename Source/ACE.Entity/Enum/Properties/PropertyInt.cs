@@ -902,8 +902,10 @@ namespace ACE.Entity.Enum.Properties
         /// Custom Dreamweave Augmentations (WaffleACE, DreamWeave, 2026-09-05): on a player, how many
         /// account-wide +100 mule vault entry augmentations have been bought on this character. Summed
         /// across every character on the account by CustomAugBroker.AccountAugCount - this property
-        /// is per-character storage, but the benefit and the price index are account-wide.
+        /// is per-character storage, but the benefit and the price index are account-wide. The client is
+        /// sent the account-wide sum (login PlayerDescription and the gem-use update), not the stored value.
         /// </summary>
+        [SendOnLogin]
         AugmentationMuleSpace                    = 9062,
 
         /// <summary>
@@ -911,6 +913,7 @@ namespace ACE.Entity.Enum.Properties
         /// +10% pick-up speed augmentations have been bought on this character. Per-character, uncapped;
         /// read by PickupSpeed.Compute alongside the shipped Quickhand pick-up boons.
         /// </summary>
+        [SendOnLogin]
         AugmentationPickupSpeed                  = 9063,
 
         /// <summary>
@@ -919,6 +922,7 @@ namespace ACE.Entity.Enum.Properties
         /// read alongside the retail AugmentationIncreasedSpellDuration count at the same three
         /// EnchantmentManager/AddEnchantmentResult sites.
         /// </summary>
+        [SendOnLogin]
         AugmentationSpellDurationCustom           = 9064,
 
         /// <summary>
@@ -1193,7 +1197,12 @@ namespace ACE.Entity.Enum.Properties
         // Perennial dyes (Docs/Pvp/DYES.md): on a fork Perennial dye weenie, its kind. 1 = primary (sets colour template and tone),
         // 2 = shell (sets only the second colour layer, DyeShellShade). Routes the dye in RecipeManager_New.GetNewRecipe.
         PerennialDyeKind                          = 9111,
-        // (next free id is 9112)
+        // Drift Lock: on an item, the modifier family the Drift Lock sealed. 0/absent = none, 1 = weapon special,
+        // 2 = armor mod, 3 = jewelry aspect. Written once by DriftLock.Write and never removed.
+        DriftLockFamily                           = 9112,
+        // Drift Lock: on an item, the id of the sealed mod within its family (WeaponModId, EquipmentModId or AspectType).
+        DriftLockModId                            = 9113,
+        // (next free id is 9114)
     }
 
     public static class PropertyIntExtensions

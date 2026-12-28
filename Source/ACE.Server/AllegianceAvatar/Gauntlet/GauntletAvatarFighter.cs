@@ -44,9 +44,12 @@ public interface IGauntletFighterOwner
 /// stripped twice: from the weenie (<see cref="BuildFighterWeenie"/>) and in the constructor.</item>
 /// <item>Pet.SlowTick (the owner-lost destroy) is a no-op. Monster_Tick only reaches it for a passive pet, so this is the
 /// guard against a weenie typo.</item>
-/// <item>No owner to follow: it follows its <see cref="Leader"/>, the highest-level living participant (<see cref="ChooseLeader"/>),
-/// through CombatPet's own idle follow and summon assist (FollowLeader). With no leader it fights only what is in range, else
-/// stands still. An optional leash (<see cref="Anchor"/>, <see cref="LeashRadius"/>) bounds a private event's fighter.</item>
+/// <item>No owner to follow, and it follows no player (owner ruling 2026-12-03): it holds its <see cref="Anchor"/> (the
+/// Gauntlet arena's centre, or a private event's anchor). It takes the nearest admitted monster within <see cref="EngageRadius"/>
+/// of the anchor (measured from the anchor, not from itself; <see cref="FindNextTarget"/>), drops a target that leaves that
+/// circle or a chase that carries it past <see cref="LeashRadius"/> (<see cref="ShouldDropTarget"/>), and with nothing to fight
+/// walks back to the anchor and stands there (<see cref="TickFollowOwner"/>). It still tracks a <see cref="Leader"/>, the
+/// highest-level living participant (<see cref="ChooseLeader"/>), but only for its voice (the all-down line).</item>
 /// <item>Placement does CombatPet.Init's world half by hand (combat mode, Awake, IsAwake); see LiveGauntletFighterHooks.</item>
 /// <item>The Revenant Warden's (Tank) taunt pulse defends the run's side instead of an owner's (<see cref="TauntPulseSide"/>),
 /// armed at placement in the Gauntlet only (<see cref="ArmTauntPulse"/>).</item>
@@ -67,12 +70,29 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
 
     public const string FighterName = "Allegiance Avatar";
 
-    /// <summary>Metres from the anchor inside which the fighter may hold a target when no radius is set.</summary>
+    /// <summary>
+    /// Metres from the anchor the fighter itself may be carried by a chase before it gives the target up (a safety bound: a
+    /// target is already dropped at <see cref="EngageRadius"/>).
+    /// </summary>
     public const float DefaultLeashRadius = 60.0f;
 
     /// <summary>
-    /// The point a private event's fighter is leashed to (the event anchor). Null in the Gauntlet: there the fighter follows
-    /// its leader anywhere in the copy (owner ruling 2026-11-23).
+    /// Metres from the ANCHOR (not from the fighter) inside which a monster is a target (owner ruling 2026-12-03: "anchor to
+    /// the center, still moving to attack mobs up to 30m away"). A target that leaves this circle is dropped.
+    /// </summary>
+    public const float EngageRadius = 30.0f;
+
+    /// <summary>
+    /// Metres past <see cref="EngageRadius"/> a HELD target may stray before it is dropped (hysteresis): a target is picked
+    /// within 30 m of the anchor and kept until it is more than 35 m out, so one walking along the edge is not dropped and
+    /// re-taken every tick.
+    /// </summary>
+    public const float DropMargin = 5.0f;
+
+    /// <summary>
+    /// The point the fighter holds (owner ruling 2026-12-03): the Gauntlet arena's centre (LiveGauntletFighterHooks) or a
+    /// private event's anchor (AvatarEventFighterHost). Null only for an unplaced fighter: it then picks targets as a plain
+    /// combat pet would and, having no leader to follow, stands where it is when idle.
     /// </summary>
     public Position Anchor { get; set; }
 
@@ -160,12 +180,14 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
     // ---- NPC presentation ---------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// WorldObject_Networking: the Attackable bit sent to the CLIENT. A fighter is sent as not attackable, so a player cannot
-    /// select it as an attack target and the client draws it as an NPC; the server keeps Attackable true, which monster
-    /// targeting and the damage paths read (the Hold knights' split, the other way round). <paramref name="attackable"/>
+    /// WorldObject_Networking: the Attackable bit sent to the CLIENT. A fighter is always sent as attackable (owner ruling
+    /// 2026-12-03, the Hold knights' way): the retail client refuses to cast any spell on a non-player creature whose create
+    /// lacks the bit and sends nothing, so without it no heal, Infuse or other support spell could reach the fighter. The
+    /// server still refuses every player attack on it: Player.CanDamage (it is a CombatPet) and Player.CheckPKStatusVsTarget
+    /// (<see cref="RefusesPlayerHarm"/>, which the cleave, multi-shot, AoE and projectile paths ask). <paramref name="attackable"/>
     /// unchanged for every other object after one type test.
     /// </summary>
-    public static bool ClientAttackable(WorldObject wo, bool attackable) => attackable && wo is not GauntletAvatarFighter;
+    public static bool ClientAttackable(WorldObject wo, bool attackable) => attackable || wo is GauntletAvatarFighter;
 
     // ---- the leader (pure) -----------------------------------------------------------------------------------------------
 
@@ -197,10 +219,85 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
         return tied.Min();
     }
 
-    /// <summary>True when a held target must be dropped: the fighter or the target has left the leash circle.</summary>
-    public static bool ShouldDropTarget(double selfFromAnchor, double targetFromAnchor, float leashRadius)
+    /// <summary>
+    /// True when a held target must be dropped: the target is farther than <paramref name="engageRadius"/> plus
+    /// <paramref name="dropMargin"/> from the anchor (a target is PICKED within <paramref name="engageRadius"/>; the margin is
+    /// the hysteresis), or the chase has carried the fighter itself past <paramref name="leashRadius"/>. Both edges are inside.
+    /// </summary>
+    public static bool ShouldDropTarget(double selfFromAnchor, double targetFromAnchor, float leashRadius, float engageRadius, float dropMargin)
     {
-        return selfFromAnchor > leashRadius || targetFromAnchor > leashRadius;
+        return selfFromAnchor > leashRadius || targetFromAnchor > engageRadius + dropMargin;
+    }
+
+    /// <summary>One admitted monster as the anchored target pick sees it.</summary>
+    public readonly record struct AnchoredCandidate(int Index, double FromSelf, double FromAnchor);
+
+    /// <summary>
+    /// The anchored target pick (pure): among the candidates within <paramref name="engageRadius"/> of the anchor (the edge is
+    /// inside), the one nearest the fighter; a tie keeps the earlier index. -1 when none qualifies. Distance from the fighter
+    /// only orders the qualifying candidates: a monster far from the fighter but inside the circle is still taken.
+    /// </summary>
+    public static int PickAnchoredTarget(IEnumerable<AnchoredCandidate> candidates, float engageRadius)
+    {
+        var best = -1;
+        var bestFromSelf = double.MaxValue;
+
+        if (candidates == null)
+            return best;
+
+        foreach (var c in candidates)
+        {
+            if (!(c.FromAnchor <= engageRadius) || !(c.FromSelf < bestFromSelf))
+                continue;
+
+            best = c.Index;
+            bestFromSelf = c.FromSelf;
+        }
+
+        return best;
+    }
+
+    /// <summary>What an idle anchored fighter does this tick (<see cref="DecideAnchorReturn"/>).</summary>
+    public enum AnchorReturnStep
+    {
+        /// <summary>Standing at the anchor, or a return already under way: nothing to issue.</summary>
+        None,
+
+        /// <summary>Walk to the anchor: a new return, or a re-issue of one whose MoveTo ended short.</summary>
+        Issue,
+
+        /// <summary>The return's MoveTo ended inside the start band: the return is over.</summary>
+        Arrived,
+    }
+
+    /// <summary>Metres from the anchor beyond which an idle fighter walks back (the band below it is "at the anchor").</summary>
+    public const float AnchorReturnStartDistance = 4.0f;
+
+    /// <summary>How close the return MoveTo aims to get to the anchor.</summary>
+    public const float AnchorArriveDistance = 1.0f;
+
+    /// <summary>Seconds before a return whose MoveTo ended short is issued again.</summary>
+    public const double AnchorReissueSeconds = 1.0;
+
+    /// <summary>
+    /// The idle return (pure): an idle fighter more than <see cref="AnchorReturnStartDistance"/> from the anchor walks back;
+    /// while the walk's MoveTo runs nothing is issued; once it has ended the return is over inside the band, else it is issued
+    /// again (no sooner than <paramref name="reissueAllowed"/>).
+    /// </summary>
+    public static AnchorReturnStep DecideAnchorReturn(double fromAnchor, bool returning, bool isMoving, bool reissueAllowed)
+    {
+        var outside = fromAnchor > AnchorReturnStartDistance;
+
+        if (!returning)
+            return outside ? AnchorReturnStep.Issue : AnchorReturnStep.None;
+
+        if (isMoving)
+            return AnchorReturnStep.None;
+
+        if (!outside)
+            return AnchorReturnStep.Arrived;
+
+        return reissueAllowed ? AnchorReturnStep.Issue : AnchorReturnStep.None;
     }
 
     // ---- the leader (live) ------------------------------------------------------------------------------------------------
@@ -226,23 +323,24 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
     private Player leader;
     private double nextLeaderCheck;
 
-    /// <summary>The participant this fighter follows and assists, or null (then it fights only what is in range, else stands).</summary>
+    /// <summary>The highest-level living participant, or null. Read only by the voice: the fighter never follows or assists it.</summary>
     public Player Leader => leader;
 
-    /// <summary>CombatPet's idle follow and summon assist read the leader; the fighter never has a PetOwner.</summary>
-    protected override Player FollowLeader => leader;
+    /// <summary>
+    /// CombatPet's idle follow and summon assist read this: null, so the fighter follows no player and assists no player's
+    /// target (owner ruling 2026-12-03). It holds its anchor instead (<see cref="TickFollowOwner"/>). It never has a PetOwner.
+    /// </summary>
+    protected override Player FollowLeader => null;
 
     /// <summary>
-    /// A private event's fighter (one with an <see cref="Anchor"/>) never takes a live objective source (a Destroy the
-    /// Source rift or pillar), so it can never complete or break that objective by itself. Nothing in the Gauntlet.
+    /// A placed fighter (one with an <see cref="Anchor"/>) never takes a live World Event objective source (a Destroy the
+    /// Source rift or pillar), so a private event's fighter can never complete or break that objective by itself. A Gauntlet
+    /// copy holds no World Event objective, so the test never matches there.
     /// </summary>
     protected override bool RefusesPetTarget(Creature creature) => Anchor != null && (IsObjectiveSource ?? WorldEventHooks.IsLiveEventSource)(creature);
 
     /// <summary>Test seam: the objective-source test (WorldEventHooks.IsLiveEventSource when null).</summary>
     internal Func<Creature, bool> IsObjectiveSource { get; set; }
-
-    /// <summary>Always assist the leader's target: the leader's own /summonattackontarget setting is for their pets.</summary>
-    protected override bool AssistsLeaderTarget(Player leader) => true;
 
     /// <summary>
     /// Re-chooses the leader: at once when the current one is no longer eligible, else every <see cref="LeaderRecheckSeconds"/>
@@ -296,15 +394,11 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
         // the lead over a leader who still stands says nothing. Only a LOST leader (down, or gone) speaks.
         var currentLost = current != null && !(currentListed && candidates.Any(c => c.Guid == current.Guid.Full && c.Alive && c.Present));
 
+        // A new leader says nothing: the fighter holds its anchor and follows nobody (owner ruling 2026-12-03). All down
+        // is the one leader-driven line.
         try
         {
-            if (currentLost && next != null)
-            {
-                // a hidden admin is never named
-                if (!AvatarFighterVoice.IsHidden(next))
-                    AvatarFighterVoice.Say(this, FighterVoiceTrigger.LeaderSwitch, next.Name);
-            }
-            else if (currentLost && candidates.Count > 0 && candidates.All(c => !c.Alive))
+            if (currentLost && next == null && candidates.Count > 0 && candidates.All(c => !c.Alive))
                 AvatarFighterVoice.Say(this, FighterVoiceTrigger.AllDown);
         }
         catch (Exception ex)
@@ -327,7 +421,7 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
     /// <summary>Test seam: how a participant is described to <see cref="ChooseLeader"/>. Null: the live reads (<see cref="DescribeLive"/>).</summary>
     internal Func<Player, LeaderCandidate> Describe { get; set; }
 
-    // a hidden or cloaked admin is never present: following one would walk the 2x Avatar to them and give their position away
+    // a hidden or cloaked admin is never present: never the leader the voice tracks, so never named in a line
     private LeaderCandidate DescribeLive(Player p) => new LeaderCandidate(p.Guid.Full, p.Level ?? 0, !(IsDown ?? DefaultIsDown)(p), (IsPresentSeam ?? IsPresent)(p) && !AvatarFighterVoice.IsHidden(p));
 
     /// <summary>
@@ -349,17 +443,15 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
 
     /// <summary>
     /// In the world, not mid-teleport, in this fighter's instance and on its tick thread (CombatPet's own follow rule, so a
-    /// member who left the landblock is never chosen), and inside the leash circle when there is one.
+    /// member who left the landblock is never chosen). A private event's participants are already only those near its anchor
+    /// (AvatarEventFighterHost.People); the Gauntlet's are the copy's members.
     /// </summary>
     private bool IsPresent(Player p)
     {
         if (p.PhysicsObj == null || p.Location == null || p.Teleporting || Location == null)
             return false;
 
-        if (p.Location.Instance != Location.Instance || !SharesTickThreadWith(p))
-            return false;
-
-        return Anchor == null || p.Location.DistanceTo(Anchor) <= LeashRadius;
+        return p.Location.Instance == Location.Instance && SharesTickThreadWith(p);
     }
 
     // ---- overrides ----------------------------------------------------------------------------------------------------
@@ -370,9 +462,11 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
     }
 
     /// <summary>
-    /// The leader first, then CombatPet.HandleFindTarget: assist the leader's last attacked monster, else the nearest
-    /// admitted monster in the standard pet range (with or without a leader), else none. A fighter with an
-    /// <see cref="Anchor"/> (a private event) also drops a target, or a chase, that leaves the leash circle.
+    /// The leader (for the voice), the aura and the voice, then CombatPet.HandleFindTarget, which keeps a valid target or
+    /// picks one (<see cref="FindNextTarget"/>: the nearest admitted monster within <see cref="EngageRadius"/> of the anchor,
+    /// none while the fighter is past <see cref="LeashRadius"/>). A held target more than <see cref="EngageRadius"/> +
+    /// <see cref="DropMargin"/> from the anchor, or a chase that carries the fighter past <see cref="LeashRadius"/>, is dropped,
+    /// so the next idle tick walks it home. Only a target that survives that check ends a walk home.
     /// </summary>
     public override void HandleFindTarget()
     {
@@ -382,19 +476,250 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
 
         base.HandleFindTarget();
 
-        if (Anchor == null || Location == null)
-            return;
+        var anchor = Anchor;
 
-        if (AttackTarget is not Creature target || target.Location == null)
-            return;
-
-        if (ShouldDropTarget(Location.DistanceTo(Anchor), target.Location.DistanceTo(Anchor), LeashRadius))
+        if (anchor != null && Location != null && AttackTarget is Creature target && target.Location != null
+            && ShouldDropTarget(Location.DistanceTo(anchor), target.Location.DistanceTo(anchor), LeashRadius, EngageRadius, DropMargin))
         {
             StopMovingForTeleport();
             PhysicsObj?.unstick_from_object();
             ResetAttack();
             AttackTarget = null;
         }
+
+        // the attack branch continues an IsMoving MoveTo (Monster_Tick calls Movement()), which would carry the fighter on to
+        // the anchor instead of turning toward the new target. After the drop check: a target dropped this tick must not
+        // cancel the walk, or a fighter past the leash would stop, drop, re-issue and stop again every tick.
+        if (AttackTarget != null && returningToAnchor)
+            EndAnchorReturn(cancelMove: true);
+    }
+
+    /// <summary>
+    /// The anchored target pick: the nearest admitted monster (CombatPet's own admission, GetNearbyMonsters) whose distance
+    /// from the ANCHOR is within <see cref="EngageRadius"/> (<see cref="PickAnchoredTarget"/>). It replaces the pet pick's
+    /// own awareness-range test, which measures from the fighter. Nothing while the fighter itself is past
+    /// <see cref="LeashRadius"/>. Without an anchor, the pet pick as before.
+    /// </summary>
+    public override bool FindNextTarget()
+    {
+        var anchor = Anchor;
+
+        if (anchor == null || Location == null)
+            return base.FindNextTarget();
+
+        // past the leash it takes nothing: it is walking home, and a pick here would only be dropped by the leash check
+        if (Location.DistanceTo(anchor) > LeashRadius)
+            return false;
+
+        var monsters = GetNearbyMonsters(NeverInitiates);
+        var candidates = new List<AnchoredCandidate>(monsters.Count);
+
+        for (var i = 0; i < monsters.Count; i++)
+        {
+            var m = monsters[i];
+
+            if (m.Location == null || m.Location.Instance != anchor.Instance)
+                continue;
+
+            candidates.Add(new AnchoredCandidate(i, Location.DistanceTo(m.Location), m.Location.DistanceTo(anchor)));
+        }
+
+        var picked = PickAnchoredTarget(candidates, EngageRadius);
+
+        if (picked < 0)
+            return false;
+
+        AttackTarget = monsters[picked];
+        return true;
+    }
+
+    // ---- holding the anchor (owner ruling 2026-12-03) ------------------------------------------------------------------------
+
+    private bool returningToAnchor;
+    private double nextAnchorIssueAt;
+
+    /// <summary>Seconds a walk home may go without closing on the anchor before the fighter is teleported there.</summary>
+    public const double AnchorStuckSeconds = 10.0;
+
+    /// <summary>Seconds between teleport attempts after one is refused.</summary>
+    public const double AnchorTeleportRetrySeconds = 5.0;
+
+    /// <summary>Seconds between the "walk home blocked" warnings of one fighter.</summary>
+    public const double AnchorStuckLogIntervalSeconds = 60.0;
+
+    private readonly PetFollowProgressTracker anchorProgress = new PetFollowProgressTracker();
+    private double nextAnchorTeleportAt;
+    private double? lastAnchorStuckLogAt;
+
+    /// <summary>Test seam: the clock the walk home reads (Timers.RunningTime when null).</summary>
+    internal Func<double> NowSeam { get; set; }
+
+    private double AnchorNow() => NowSeam?.Invoke() ?? Timers.RunningTime;
+
+    /// <summary>Test seam: puts the fighter at the anchor (<see cref="TeleportToAnchor"/> when null). True when placed.</summary>
+    internal Func<Position, bool> TeleportToAnchorSeam { get; set; }
+
+    /// <summary>Test seam: where the stuck warning goes (log.Warn when null).</summary>
+    internal Action<string> StuckLogSeam { get; set; }
+
+    /// <summary>True while the fighter is walking back to its anchor.</summary>
+    internal bool ReturningToAnchor => returningToAnchor;
+
+    /// <summary>
+    /// Monster_Tick's idle step (no target): walk back to the anchor and stand there. In place of CombatPet's follow, which
+    /// would follow a player. Without an anchor (never placed) it stands still, as the pet follow does with no one to follow.
+    /// </summary>
+    public override void TickFollowOwner()
+    {
+        var anchor = Anchor;
+
+        if (anchor == null || PhysicsObj == null || Location == null || Location.Instance != anchor.Instance)
+        {
+            if (returningToAnchor)
+                EndAnchorReturn(cancelMove: true);
+            return;
+        }
+
+        // advance the physics MoveTo and broadcast the new position; in State.Awake this also clears IsMoving once
+        // MoveToManager has no pending actions (Monster_Navigation.UpdatePosition), which the decision reads
+        if (IsMoving)
+            UpdatePosition();
+
+        var now = AnchorNow();
+
+        // stuck: a walk home (however many re-issues) that has not closed on the anchor for AnchorStuckSeconds - geometry in
+        // the way, or a MoveTo that keeps ending short - is ended by a teleport (the pet follow's stuck rule, same tracker)
+        if (returningToAnchor && anchorProgress.Update(now, Location.ToGlobal(), anchor.ToGlobal(), AnchorStuckSeconds) && now >= nextAnchorTeleportAt)
+        {
+            TryTeleportHome(anchor, now);
+            return;
+        }
+
+        switch (DecideAnchorReturn(Location.DistanceTo(anchor), returningToAnchor, IsMoving, now >= nextAnchorIssueAt))
+        {
+            case AnchorReturnStep.Issue:
+                if ((IssueAnchorMoveSeam ?? IssueAnchorMove)(anchor, now) && !returningToAnchor)
+                {
+                    returningToAnchor = true;
+                    anchorProgress.Reset();
+                    anchorProgress.Update(now, Location.ToGlobal(), anchor.ToGlobal(), AnchorStuckSeconds);
+                }
+                break;
+
+            case AnchorReturnStep.Arrived:
+                EndAnchorReturn(cancelMove: false);
+                break;
+        }
+    }
+
+    /// <summary>A walk home that made no progress: teleport to the anchor, with one rate-limited warning.</summary>
+    private void TryTeleportHome(Position anchor, double now)
+    {
+        if (!lastAnchorStuckLogAt.HasValue || now - lastAnchorStuckLogAt.Value >= AnchorStuckLogIntervalSeconds)
+        {
+            lastAnchorStuckLogAt = now;
+            var text = $"[AVATAR] fighter 0x{Guid}: the walk to its anchor made no progress for {AnchorStuckSeconds} s (at 0x{Location.Cell:X8} {Location.Pos}, anchor 0x{anchor.Cell:X8} {anchor.Pos}); teleporting it there (this warning at most every {AnchorStuckLogIntervalSeconds} s)";
+
+            if (StuckLogSeam != null)
+                StuckLogSeam(text);
+            else
+                log.Warn(text);
+        }
+
+        bool placed;
+
+        try
+        {
+            placed = (TeleportToAnchorSeam ?? TeleportToAnchor)(anchor);
+        }
+        catch (Exception ex)
+        {
+            log.Error($"[AVATAR] fighter 0x{Guid}: the teleport to its anchor threw", ex);
+            placed = false;
+        }
+
+        if (placed)
+        {
+            EndAnchorReturn(cancelMove: false);
+            return;
+        }
+
+        // refused: keep walking, try again after the retry interval
+        nextAnchorTeleportAt = now + AnchorTeleportRetrySeconds;
+    }
+
+    /// <summary>The live teleport to the anchor (the pet follow's physics teleport, then a position sync to clients).</summary>
+    private bool TeleportToAnchor(Position anchor)
+    {
+        if (IsMoving)
+            CancelPhysicsMoveTo();
+
+        if (PhysicsTeleport(anchor) != ACE.Server.Physics.Common.SetPositionError.OK)
+            return false;
+
+        SyncTeleportedPosition();
+        return true;
+    }
+
+    /// <summary>Test seam: issues the walk to the anchor (<see cref="IssueAnchorMove"/> when null). True when it went out.</summary>
+    internal Func<Position, double, bool> IssueAnchorMoveSeam { get; set; }
+
+    /// <summary>
+    /// Starts a run to the anchor (the wire MoveToPosition and the server MoveTo carry the same speed, as the pet follow's do).
+    /// False, issuing nothing, while the fighter is not ready to move (an attack's recovery, mid-animation).
+    /// </summary>
+    private bool IssueAnchorMove(Position anchor, double now)
+    {
+        if (!MoveReady())
+            return false;
+
+        if (MoveSpeed == 0.0f)
+            GetMovementSpeed();
+
+        var speed = MovementSpeedFactor;
+
+        var motion = GetMoveToPosition(anchor, RunRate, 0.0f, speed);
+        motion.MoveToParameters.DistanceToObject = AnchorArriveDistance;
+        motion.RunRate = RunRate;
+
+        CurrentMotionState = motion;
+        EnqueueBroadcastMotion(motion);
+
+        var mvp = new ACE.Server.Physics.Animation.MovementParameters
+        {
+            DistanceToObject = AnchorArriveDistance,
+            WalkRunThreshold = 0.0f,
+            Speed = speed,
+        };
+
+        PhysicsObj.MoveToPosition(new ACE.Server.Physics.Common.Position(anchor), mvp);
+
+        // prevent snap forward
+        PhysicsObj.UpdateTime = ACE.Server.Physics.Common.PhysicsTimer.CurrentTime;
+
+        IsMoving = true;
+        LastMoveTime = now;
+        nextAnchorIssueAt = now + AnchorReissueSeconds;
+
+        return true;
+    }
+
+    /// <summary>
+    /// Ends a walk back to the anchor. <paramref name="cancelMove"/> also cancels a MoveTo still in flight and stops the run on
+    /// the clients (as CombatPet's StopFollowingOwner does); the attack branch broadcasts its own MoveTo toward a new target.
+    /// </summary>
+    private void EndAnchorReturn(bool cancelMove)
+    {
+        returningToAnchor = false;
+        anchorProgress.Reset();
+
+        if (!cancelMove)
+            return;
+
+        if (IsMoving)
+            CancelPhysicsMoveTo();
+
+        EnqueueBroadcastMotion(new Motion(CurrentMotionState.Stance, MotionCommand.Ready));
     }
 
     // ---- the Warden taunt (owner ruling 2026-11-25) -----------------------------------------------------------------------
@@ -680,14 +1005,28 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
     /// <summary>
     /// The three damage paths' hook (Creature.TakeDamage, SpellProjectile.DamageTarget, the life-magic Harm in
     /// WorldObject_Magic): a hit on the fighter comes back capped, any other target unchanged after one type test.
+    /// A hit whose <paramref name="source"/> is a player or a player's pet comes back 0: the backstop behind
+    /// Player.CanDamage and <see cref="RefusesPlayerHarm"/>, for any path that reaches the write without asking them
+    /// (owner ruling 2026-12-03: players cannot attack the fighter).
     /// </summary>
-    public static float CapGauntletFighterHit(Creature target, float amount)
+    public static float CapGauntletFighterHit(Creature target, WorldObject source, float amount)
     {
         if (target is not GauntletAvatarFighter fighter)
             return amount;
 
+        if (amount > 0 && IsPlayerSource(source))
+            return 0;
+
         return fighter.CapIncomingHit(amount, ACE.Common.Time.GetUnixTime());
     }
+
+    /// <summary>
+    /// True for a hit's source that is a player or belongs to one: a Player, a combat pet with a player owner
+    /// (WorldEventHooks.ResolveAttackingPlayer, the combat credit's resolution), or any other pet with a player owner. The
+    /// fighter itself (no owner) and every monster are false.
+    /// </summary>
+    public static bool IsPlayerSource(WorldObject source) =>
+        source is Player || WorldEventHooks.ResolveAttackingPlayer(source) != null || (source is Pet pet && pet.P_PetOwner != null);
 
     /// <summary>
     /// A hit re-sized by WorldEventHoldRules.CapProtectedHit: at most max health over the stamp's min_death_seconds, with
@@ -739,22 +1078,78 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
             return false;
         }
 
-        invalid = IsInvalidFighterSpell(fighter.AcceptsBeneficialSpells, spell != null && spell.IsBeneficial);
+        invalid = IsInvalidFighterSpell(fighter.AcceptsBeneficialSpells, IsSupportSpell(spell));
         return true;
     }
 
-    /// <summary>Pure core of <see cref="IsInvalidFighterSpellTarget"/>: valid only when beneficial and the copy is live.</summary>
-    public static bool IsInvalidFighterSpell(bool acceptsBeneficial, bool isBeneficial) => !(acceptsBeneficial && isBeneficial);
+    /// <summary>Pure core of <see cref="IsInvalidFighterSpellTarget"/>: valid only when a support spell and the copy is live.</summary>
+    public static bool IsInvalidFighterSpell(bool acceptsBeneficial, bool isSupport) => !(acceptsBeneficial && isSupport);
+
+    /// <summary>
+    /// Pure: a Transfer that only ever ADDS health to its target and takes nothing from the target's health, the "X to Health
+    /// Other" family on the fighter (owner ruling 2026-12-03). The target is the destination (TargetDestination, never
+    /// CasterDestination), the destination vital is Health, and the source is either the caster (Infuse Health Other:
+    /// CasterSource) or a target vital other than Health (Stamina to Health Other, Mana to Health Other: TargetSource on
+    /// Stamina or Mana, which the dat flags harmful because they spend the target's own stamina or mana). A Drain
+    /// (TargetSource, CasterDestination) and every Boost, Enchantment or Projectile is false.
+    /// </summary>
+    public static bool IsHealTransfer(SpellType type, TransferFlags flags, PropertyAttribute2nd source, PropertyAttribute2nd destination)
+    {
+        if (type != SpellType.Transfer || destination != PropertyAttribute2nd.Health)
+            return false;
+
+        if (!flags.HasFlag(TransferFlags.TargetDestination) || flags.HasFlag(TransferFlags.CasterDestination))
+            return false;
+
+        if (flags.HasFlag(TransferFlags.CasterSource))
+            return !flags.HasFlag(TransferFlags.TargetSource);
+
+        return flags.HasFlag(TransferFlags.TargetSource) && source != PropertyAttribute2nd.Health;
+    }
+
+    /// <summary><see cref="IsHealTransfer(SpellType, TransferFlags, PropertyAttribute2nd, PropertyAttribute2nd)"/> on a spell. False for null.</summary>
+    public static bool IsHealTransfer(ACE.Server.Entity.Spell spell) =>
+        spell != null && IsHealTransfer(spell.MetaSpellType, spell.TransferFlags, spell.Source, spell.Destination);
+
+    /// <summary>
+    /// A spell a member may cast ON THE FIGHTER: any beneficial spell, plus a heal transfer (<see cref="IsHealTransfer(ACE.Server.Entity.Spell)"/>,
+    /// harmful in the dat but a heal here). Only ever asked about a fighter target; nowhere else does a heal transfer change rules.
+    /// </summary>
+    public static bool IsSupportSpell(ACE.Server.Entity.Spell spell) => spell != null && (spell.IsBeneficial || IsHealTransfer(spell));
+
+    /// <summary>
+    /// <see cref="IsSupportSpell"/> when <paramref name="target"/> is a fighter, otherwise the spell's own Beneficial flag
+    /// (unchanged for every other target). Player.IsInvalidTarget's death-hold refusal reads it, so a held member cannot feed
+    /// the fighter a heal transfer either.
+    /// </summary>
+    public static bool IsSupportSpellOn(WorldObject target, ACE.Server.Entity.Spell spell) =>
+        target is GauntletAvatarFighter ? IsSupportSpell(spell) : spell != null && spell.IsBeneficial;
+
+    /// <summary>True when <paramref name="target"/> is a fighter and <paramref name="spell"/> is a heal transfer. One type test otherwise.</summary>
+    public static bool IsHealTransferOnFighter(WorldObject target, ACE.Server.Entity.Spell spell) =>
+        target is GauntletAvatarFighter && IsHealTransfer(spell);
 
     /// <summary>
     /// Player.CheckPKStatusVsTarget, ahead of the creature PK-type rule: true when <paramref name="target"/> is a fighter and
-    /// <paramref name="spell"/> is a non-harmful spell. The fighter is RubberGlue (its NPC presentation), so without this a
-    /// heal or buff from any caster of a different PK status was refused as NotSamePKType. Harmful spells and a null spell
-    /// (the melee and missile probes) stay with the rules as before, as does every other target, after one type test.
-    /// Whether the fighter is a valid spell target at all (a live run's copy) is Player.IsInvalidTarget's call, not this one.
+    /// <paramref name="spell"/> is a non-harmful spell or a heal transfer. The fighter is RubberGlue (its NPC presentation), so
+    /// without this a heal or buff from any caster of a different PK status was refused as NotSamePKType. Harmful spells and a
+    /// null spell (the melee and missile probes) are refused earlier by <see cref="RefusesPlayerHarm"/>; every other target is
+    /// decided as before, after one type test. Whether the fighter is a valid spell target at all (a live run's copy) is
+    /// Player.IsInvalidTarget's call, not this one.
     /// </summary>
     public static bool SkipsPkTypeRule(WorldObject target, ACE.Server.Entity.Spell spell) =>
-        target is GauntletAvatarFighter && spell != null && !spell.IsHarmful;
+        target is GauntletAvatarFighter && spell != null && (!spell.IsHarmful || IsHealTransfer(spell));
+
+    /// <summary>
+    /// Player.CheckPKStatusVsTarget, beside the Hold knight's RefusesPlayerHarm: true when <paramref name="target"/> is a fighter
+    /// and the action is harmful (a null spell, the melee and missile probe, or a harmful spell that is not a heal transfer).
+    /// The fighter is shown to clients as attackable, so this is the gate every player harm path asks: Player.DamageTarget
+    /// (melee, missile, multi-shot arrows, Riposte), the cleave and multi-shot candidate filters, SpellProjectile's collision,
+    /// the AoE class abilities (with CanDamage) and the cast's own PK check. Independent of the caster's PK status, Free
+    /// included. One type test for every other target.
+    /// </summary>
+    public static bool RefusesPlayerHarm(WorldObject target, ACE.Server.Entity.Spell spell) =>
+        target is GauntletAvatarFighter && (spell == null || (spell.IsHarmful && !IsHealTransfer(spell)));
 
     /// <summary>True while this fighter belongs to a live run (Staging, Active or Intermission) and is alive.</summary>
     public bool AcceptsBeneficialSpells => !IsDead && Owner?.IsLiveCopy == true;
@@ -920,6 +1315,84 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
         return WorldEventHooks.RawPointsForHealth(room, Health.MaxValue);
     }
 
+    /// <summary>
+    /// Pure: a Transfusion surplus skips a fighter BECAUSE ITS BUDGET IS DRY (owner ruling 2026-12-03: say so, instead of a
+    /// silent skip): it accepts heals and is hurt, but the kit bucket has no room. False when it is full, refuses heals, or
+    /// would take a share.
+    /// </summary>
+    internal static bool TransfusionBudgetDry(bool acceptsBeneficial, uint max, uint current, uint demand)
+        => acceptsBeneficial && demand == 0 && current < max;
+
+    /// <summary>
+    /// <see cref="TransfusionBudgetDry(bool, uint, uint, uint)"/> on this fighter, for a <paramref name="demand"/> just read
+    /// from <see cref="TransfusionDemand"/>. The caster's thread (same landblock, as TransfusionDemand).
+    /// </summary>
+    internal bool TransfusionBudgetDry(uint demand) => TransfusionBudgetDry(AcceptsBeneficialSpells, Health.MaxValue, Health.Current, demand);
+
+    /// <summary>
+    /// The line a Blood Mage gets when a Drain's surplus could not reach a hurt fighter because its heal budget is dry: the
+    /// kit and heal-spell refusal verbatim (WorldEventHoldRules.PlayerHealLine, BudgetSpent), so the three heal paths read alike.
+    /// </summary>
+    internal static string TransfusionBudgetDryLine(string name) =>
+        WorldEventHooks.PlayerHealLine(name, 0, ACE.Server.WorldEvents.Hold.HoldHealOutcome.BudgetSpent, false, null);
+
+    /// <summary>WorldObject_Magic's Transfusion recipient scan: true for a fighter that bid nothing because its budget is dry (collect it).</summary>
+    public static bool IsTransfusionBudgetDry(Creature recipient, uint demand) =>
+        recipient is GauntletAvatarFighter fighter && fighter.TransfusionBudgetDry(demand);
+
+    /// <summary>Seconds a caster waits between two budget-dry lines (owner review 2026-12-03: one per 10 s).</summary>
+    public const double TransfusionDryLineSeconds = 10.0;
+
+    /// <summary>Pure: a dry line may be sent at <paramref name="now"/> after one sent at <paramref name="lastAt"/> (0 = never).</summary>
+    internal static bool DryLineDue(double lastAt, double now, double seconds) => !(lastAt > 0) || now - lastAt >= seconds;
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Player, System.Runtime.CompilerServices.StrongBox<double>> dryLineAt = new();
+
+    /// <summary>Test seam: where the line goes (the caster's session by default).</summary>
+    internal static Action<Player, string> SendDryLine = (caster, text) =>
+        caster?.Session?.Network.EnqueueSend(new ACE.Server.Network.GameMessages.Messages.GameMessageSystemChat(text, ChatMessageType.Magic));
+
+    /// <summary>
+    /// The Drain payout, once per cast: tells <paramref name="caster"/> that a hurt fighter's heal budget is dry, with the kit
+    /// line verbatim, when the cast really offered a surplus (<paramref name="offeredSurplus"/> above 0) and the caster has not
+    /// been told in the last <see cref="TransfusionDryLineSeconds"/>. One line per cast (the first dry fighter). The scan that
+    /// fills <paramref name="dryFighters"/> runs on the primary strike only, so a Crimson Harvest secondary sends nothing.
+    /// True when the line was sent. The caster's thread.
+    /// </summary>
+    public static bool TryTellTransfusionBudgetDry(Player caster, List<Creature> dryFighters, uint offeredSurplus, double now)
+    {
+        if (caster == null || offeredSurplus == 0 || dryFighters == null || dryFighters.Count == 0)
+            return false;
+
+        var last = dryLineAt.GetValue(caster, _ => new System.Runtime.CompilerServices.StrongBox<double>(0));
+
+        if (!DryLineDue(last.Value, now, TransfusionDryLineSeconds))
+            return false;
+
+        last.Value = now;
+        SendDryLine(caster, TransfusionBudgetDryLine(dryFighters[0].Name));
+        return true;
+    }
+
+    /// <summary>
+    /// What a heal transfer (Infuse / Stamina / Mana to Health Other) on this fighter may heal right now, in raw heal points:
+    /// the points whose conversion fits the kit bucket's room. Unlike <see cref="TransfusionDemand"/> there is no 250-point
+    /// ceiling (code review 2026-12-03): kits and heal spells have none, so the 25% per ten seconds bucket is the only limit.
+    /// 0 when it cannot take a heal. Reads only Health and, under the cap lock, the bucket.
+    /// </summary>
+    internal uint HealTransferDemand(double now)
+    {
+        if (!AcceptsBeneficialSpells)
+            return 0;
+
+        int room;
+
+        lock (capLock)
+            room = KitRoom(Health.MaxValue, Health.Current, KitHealSharePerTenSeconds, kitTokens, kitLastAt, now);
+
+        return WorldEventHooks.RawPointsForHealthUncapped(room, Health.MaxValue);
+    }
+
     /// <summary>Pure: a fighter is a Transfusion recipient when it accepts beneficial spells (live copy, alive) and is on the caster's landblock within reach.</summary>
     internal static bool TransfusionFighterQualifies(bool acceptsBeneficial, double? distanceOnSameLandblock, double reach)
         => acceptsBeneficial && distanceOnSameLandblock.HasValue && distanceOnSameLandblock.Value <= reach;
@@ -990,18 +1463,18 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
     private readonly Dictionary<uint, int> authoredWeaponDamage = new Dictionary<uint, int>();
 
     /// <summary>
-    /// Applies a wave's stamp: clears the members' buffs (so no stacks carry across waves), sets the shown level, skills,
-    /// attributes, body-part and weapon damage, then the new maximum health at the old health fraction (measured before the
-    /// buffs came off), and refills the damage cap. A null stamp (a refused wave) only clears the buffs and refills the cap.
+    /// Applies a wave's stamp: sets the shown level, skills, attributes, body-part and weapon damage, then the new maximum
+    /// health at the old health fraction, and refills the damage cap. A null stamp (a refused wave) only refills the cap.
+    /// The members' buffs and heals over time are never touched: they carry from one wave to the next (owner ruling
+    /// 2026-12-16, Discord 1582034006466367578; they used to be wiped here), and the new maximum health is set against the
+    /// maximum without enchantments (<see cref="EnchantmentHealthBonus"/>), so a max-health buff still adds its points on top
+    /// of the stamp instead of being absorbed into the base health by the restamp.
     /// Its landblock thread.
     /// </summary>
-    public void ApplyStamp(GauntletFighterStamp stamp, bool fullHealth = false, bool clearBuffs = true)
+    public void ApplyStamp(GauntletFighterStamp stamp, bool fullHealth = false)
     {
         var oldMax = Health.MaxValue;
         var oldCurrent = Health.Current;
-
-        if (clearBuffs)
-            ClearMemberBuffs();
 
         if (stamp != null)
         {
@@ -1033,7 +1506,7 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
         var newMax = stamp?.MaxHealth ?? 0;
 
         if (newMax > 0)
-            ACE.Server.WorldEvents.WorldEventSpawner.ApplyHealth(this, (int)Math.Min(newMax, int.MaxValue));
+            ACE.Server.WorldEvents.WorldEventSpawner.ApplyHealth(this, (int)Math.Min((long)newMax + EnchantmentHealthBonus(), int.MaxValue));
 
         var max = Health.MaxValue;
         Health.Current = fullHealth ? max : Math.Min(max, GauntletFighterStats.KeptHealth(oldCurrent, oldMax, max));
@@ -1046,6 +1519,13 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
 
         ResetCap();
     }
+
+    /// <summary>
+    /// The max health the fighter's enchantments add (negative for a debuff) at this moment: its enchanted maximum less its
+    /// unenchanted one. ApplyStamp adds it to the stamp's maximum, so a members' max-health or Endurance buff is not absorbed
+    /// into the base health by each restamp (and then lost when it expires).
+    /// </summary>
+    private int EnchantmentHealthBonus() => (int)Health.MaxValue - (int)Health.GetMaxValue(false);
 
     /// <summary>
     /// Body parts from the AUTHORED set each time (no drift over many restamps): the hit onto <paramref name="target"/> and
@@ -1087,33 +1567,6 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
             item.SetProperty(PropertyInt.Damage, DungeonCombatNormalizer.WeaponDamageTarget(authored, damageMod, target, 1.0));
         }
     }
-
-    /// <summary>
-    /// Removes every beneficial timed enchantment (the members' heals over time and buffs). Cooldowns, item spells
-    /// (duration -1) and harmful enchantments stay.
-    /// </summary>
-    internal int ClearMemberBuffs()
-    {
-        var registry = Biota.PropertiesEnchantmentRegistry;
-
-        if (registry == null)
-            return 0;
-
-        var all = registry.Clone(BiotaDatabaseLock);
-        var keep = all.Where(e => !IsMemberBuff(e)).Select(e => e.SpellId).ToHashSet();
-        var removed = all.Count(IsMemberBuff);
-
-        if (removed == 0)
-            return 0;
-
-        EnchantmentManager.RemoveAllEnchantmentsExcept(keep);
-
-        return removed;
-    }
-
-    /// <summary>A beneficial, timed, castable enchantment (the members' buffs), never a cooldown or an item spell.</summary>
-    internal static bool IsMemberBuff(PropertiesEnchantmentRegistry e) =>
-        e != null && e.StatModType.HasFlag(EnchantmentTypeFlags.Beneficial) && e.Duration != -1 && e.SpellId <= short.MaxValue;
 
     // ---- weenie shaping (pure) ----------------------------------------------------------------------------------------
 
@@ -1183,7 +1636,8 @@ public class GauntletAvatarFighter : CombatPet, IAvatarFigure
 
         // NPC presentation (owner ruling 2026-11-23): a yellow NPC blip and the shopkeepers' PK status, as the Hold knights
         // wear. Neither is read by monster targeting (ObjectMaint excludes only PK-only creatures), so monsters still take it
-        // as a target. The client is also told it is not attackable (ClientAttackable), while the server keeps Attackable.
+        // as a target. The client is told it is attackable (ClientAttackable), so heal spells can be cast on it; the server
+        // refuses every player attack (Player.CanDamage, RefusesPlayerHarm).
         clone.PropertiesInt[PropertyInt.RadarBlipColor] = (int)ACE.Entity.Enum.RadarColor.Yellow;
         clone.PropertiesInt[PropertyInt.PlayerKillerStatus] = (int)PlayerKillerStatus.RubberGlue;
 

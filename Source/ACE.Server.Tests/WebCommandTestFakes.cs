@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using System.Threading.Tasks;
 
 using ACE.Entity.Enum;
 using ACE.Server.Command;
@@ -248,6 +249,26 @@ namespace ACE.Server.Tests
 
         /// <summary>An identity-only Session: no constructor ran, so only reference comparisons are safe on it.</summary>
         public static Session BareSession() => (Session)RuntimeHelpers.GetUninitializedObject(typeof(Session));
+
+        /// <summary>
+        /// A <see cref="WebCommandDispatcher.CompletionWait"/> whose FIRST wait ends as a timeout the moment
+        /// the probe's handler has been entered (and the run is still unfinished), so a test needs no real
+        /// timeout to expire and cannot lose the race against a loaded runner. Later waits are the normal
+        /// timed wait.
+        /// </summary>
+        public static Func<Task, int, bool> TimeoutOnceEntered(WebCmdHandlerProbe probe)
+        {
+            var first = 0;
+
+            return (task, ms) =>
+            {
+                if (Interlocked.Exchange(ref first, 1) != 0)
+                    return task.Wait(ms);
+
+                Microsoft.VisualStudio.TestTools.UnitTesting.Assert.IsTrue(probe.Entered.Wait(10_000), "the handler must have been entered");
+                return task.IsCompleted;
+            };
+        }
 
         public static bool WaitUntil(Func<bool> condition, int timeoutMs = 10_000)
         {

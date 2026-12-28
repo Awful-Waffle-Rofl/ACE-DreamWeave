@@ -8,8 +8,8 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 namespace ACE.Server.Tests
 {
     /// <summary>
-    /// Covers Tailoring.CopyObjDescRows, which carries a source item's instance-level texture_map and
-    /// palette rows onto the tailoring target.
+    /// Covers Tailoring.CopyObjDescRows, which carries a source item's instance-level texture_map, palette and
+    /// anim_part rows onto the tailoring target.
     ///
     /// The helper is exercised directly rather than through SetCommonProperties / UpdateCommonProps.
     /// Those two are not reachable from a unit test: SetCommonProperties calls
@@ -31,6 +31,11 @@ namespace ACE.Server.Tests
         private static PropertiesPalette Palette(uint subPaletteId, ushort offset, ushort length)
         {
             return new PropertiesPalette { SubPaletteId = subPaletteId, Offset = offset, Length = length };
+        }
+
+        private static PropertiesAnimPart AnimPart(byte index, uint animationId)
+        {
+            return new PropertiesAnimPart { Index = index, AnimationId = animationId };
         }
 
         [TestMethod]
@@ -99,6 +104,40 @@ namespace ACE.Server.Tests
 
             Assert.AreEqual(0, target.Biota.PropertiesTextureMap.Count);
             Assert.AreEqual(0, target.Biota.PropertiesPalette.Count);
+        }
+
+        [TestMethod]
+        public void CopyObjDescRows_CopiesAnimPartRowsAsIndependentInstances()
+        {
+            var source = TestCreatures.CreateQuestBearer("eye source");
+            var target = TestCreatures.CreateQuestBearer("eye target");
+
+            source.Biota.PropertiesAnimPart = new List<PropertiesAnimPart> { AnimPart(0, 0x010012A4) };
+            target.Biota.PropertiesAnimPart = new List<PropertiesAnimPart> { AnimPart(3, 0x01000999) };
+
+            Tailoring.CopyObjDescRows(source, target);
+
+            Assert.AreEqual(1, target.Biota.PropertiesAnimPart.Count, "replacement, not merge");
+            Assert.AreEqual((byte)0, target.Biota.PropertiesAnimPart[0].Index);
+            Assert.AreEqual(0x010012A4u, target.Biota.PropertiesAnimPart[0].AnimationId);
+            Assert.AreNotSame(source.Biota.PropertiesAnimPart[0], target.Biota.PropertiesAnimPart[0], "clone, not shared");
+
+            source.Biota.PropertiesAnimPart[0].AnimationId = 0x0100FFFF;
+            Assert.AreEqual(0x010012A4u, target.Biota.PropertiesAnimPart[0].AnimationId);
+        }
+
+        [TestMethod]
+        public void CopyObjDescRows_SourceWithNoAnimParts_ClearsTarget()
+        {
+            var source = TestCreatures.CreateQuestBearer("plain source");
+            var target = TestCreatures.CreateQuestBearer("eye target");
+
+            source.Biota.PropertiesAnimPart = null;
+            target.Biota.PropertiesAnimPart = new List<PropertiesAnimPart> { AnimPart(0, 0x010012A4) };
+
+            Tailoring.CopyObjDescRows(source, target);
+
+            Assert.IsNull(target.Biota.PropertiesAnimPart, "null, not empty: BiotaUpdater removes every child row for null");
         }
 
         [TestMethod]

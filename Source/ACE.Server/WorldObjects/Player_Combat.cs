@@ -816,6 +816,20 @@ namespace ACE.Server.WorldObjects
 
             if (Invincible || IsDead) return 0;
 
+            // Drift Tier level gate, chokepoint C: a gated creature (or its projectile) never damages a player below its level,
+            // on any route that names it as the source - melee, arrows, damage riders, reflect, riposte (enchantment DoT ticks
+            // arrive with no source and are gated per caster in EnchantmentManager.ApplyDamageTick). The DamageEvent overload above
+            // forwards here, and the Hunter's Echo re-entry above comes back through here, so this one line covers every
+            // entry. Ahead of SetCurrentAttacker, so a refused hit records nothing.
+            if (TargetLevelGate.RefusesHit(source, this))
+                return 0;
+
+            // Fighting Mules: a mule NEVER damages a player (the owner, a PK player, another mule's owner), whatever route its blow took - melee, an
+            // arrow or bolt it launched, a splash. The routes are already refused earlier (Creature.CanDamage for every projectile and area spell,
+            // the pet target filter for melee and missiles); this is the backstop that holds if one of them is ever missed. Ahead of
+            // SetCurrentAttacker, so a refused hit records nothing.
+            if (source is FightingMule || source?.ProjectileSource is FightingMule) return 0;
+
             if (source is Creature creatureAttacker)
                 SetCurrentAttacker(creatureAttacker);
 
@@ -1438,7 +1452,9 @@ namespace ACE.Server.WorldObjects
         public override bool CanDamage(Creature target)
         {
             // WaffleACE fork, World Events Hold: a knight is never damageable by a player (see CheckPKStatusVsTarget).
-            return target.Attackable && !target.Teleporting && !(target is CombatPet) && !ACE.Server.WorldEvents.WorldEventHooks.RefusesPlayerHarm(target);
+            // Fighting Mules: a combat mule is a CombatPet, so it is already refused by the pet test; the mule rule is named on its own too
+            // (FightingMule.RefusesPlayerHarm), because every AoE, cleave and class-ability target collection asks this method.
+            return target.Attackable && !target.Teleporting && !(target is CombatPet) && !FightingMule.RefusesPlayerHarm(this, target) && !ACE.Server.WorldEvents.WorldEventHooks.RefusesPlayerHarm(target);
         }
 
         // http://acpedia.org/wiki/Announcements_-_2002/04_-_Betrayal
@@ -1733,6 +1749,13 @@ namespace ACE.Server.WorldObjects
             // as in CanDamage because the cleave, multi-shot and AoE candidate filters ask this method. Beneficial spells
             // (a heal) fall through to the rules below.
             if (ACE.Server.WorldEvents.WorldEventHooks.RefusesPlayerHarm(targetCreature) && IsHarmfulAction(spell))
+                return BattlegroundObjectiveRefusalErrors();
+
+            // WaffleACE fork, Allegiance Gauntlet: the Avatar fighter is shown to clients as attackable (so heals can be cast on
+            // it), and no player may harm it: melee and missile (a null spell) and every harmful spell except a heal transfer
+            // (Stamina/Mana to Health Other, which only heal it). Refused whatever the caster's PK status, Free included. The
+            // cleave, multi-shot, projectile and AoE paths all ask here. One type test for every other target.
+            if (ACE.Server.Avatars.Gauntlet.GauntletAvatarFighter.RefusesPlayerHarm(targetCreature, spell))
                 return BattlegroundObjectiveRefusalErrors();
 
             // Open World Threads R12: a player past an outdoor run's circle cannot harm its creatures (melee, missile,

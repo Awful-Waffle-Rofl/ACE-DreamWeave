@@ -677,9 +677,9 @@ namespace ACE.Server.Tests
                 finally
                 {
                     PropertyManager.ModifyDouble("weapon_mod_special_chance_1", prior1);
-                    PropertyManager.ModifyDouble("weapon_mod_special_chance_2", 0.60);
-                    PropertyManager.ModifyDouble("weapon_mod_special_chance_3", 0.30);
-                    PropertyManager.ModifyDouble("weapon_mod_special_chance_4", 0.10);
+                    PropertyManager.ModifyDouble("weapon_mod_special_chance_2", 0.35);
+                    PropertyManager.ModifyDouble("weapon_mod_special_chance_3", 0.15);
+                    PropertyManager.ModifyDouble("weapon_mod_special_chance_4", 0.05);
                 }
 
                 Assert.AreEqual(reachable, WeaponModTinkerSet.SpecialCount(weapon), $"{weaponClass}: the forced reroll did not fill to the reachable pool depth");
@@ -1255,9 +1255,9 @@ namespace ACE.Server.Tests
 
         /// <summary>
         /// The reroll's special-count distribution measured through the REAL application path rather than the
-        /// pure odds function. RECOMPUTED 2026-08-06 for the v3 magnitude pass's special-chance retune
-        /// (1.00 / 0.60 / 0.30 / 0.10, from 0.35 / 0.10 / 0.02 / 0.00): none 0 / one 40 / two 30 / three 20 /
-        /// four 10, derived as P(exactly n) = P(at least n) - P(at least n+1) over the cumulative bands. 4000
+        /// pure odds function. RECOMPUTED 2026-12-24 when the defaults moved to the live odds
+        /// (1.00 / 0.35 / 0.15 / 0.05, from 1.00 / 0.60 / 0.30 / 0.10): none 0 / one 65 / two 20 / three 10 /
+        /// four 5, derived as P(exactly n) = P(at least n) - P(at least n+1) over the cumulative bands. 4000
         /// samples with a wide tolerance - this is a regression tripwire against the cumulative bands being
         /// read as conditional, not a precision measurement. The melee Tier A pool is 7 deep (v3 expansion),
         /// well above the special cap of 4, so a draw of four is never truncated by pool depth here.
@@ -1279,10 +1279,10 @@ namespace ACE.Server.Tests
             }
 
             Assert.AreEqual(0.00, counts[0] / (double)samples, 0.01, "P(no special) over the real reroll path - unreachable now that chance_1 defaults to 1.00");
-            Assert.AreEqual(0.40, counts[1] / (double)samples, 0.03, "P(exactly one)");
-            Assert.AreEqual(0.30, counts[2] / (double)samples, 0.03, "P(exactly two)");
-            Assert.AreEqual(0.20, counts[3] / (double)samples, 0.03, "P(exactly three)");
-            Assert.AreEqual(0.10, counts[4] / (double)samples, 0.02, "P(exactly four)");
+            Assert.AreEqual(0.65, counts[1] / (double)samples, 0.03, "P(exactly one)");
+            Assert.AreEqual(0.20, counts[2] / (double)samples, 0.03, "P(exactly two)");
+            Assert.AreEqual(0.10, counts[3] / (double)samples, 0.03, "P(exactly three)");
+            Assert.AreEqual(0.05, counts[4] / (double)samples, 0.02, "P(exactly four)");
         }
 
         /// <summary>

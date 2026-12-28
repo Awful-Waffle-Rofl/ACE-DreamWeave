@@ -22,6 +22,9 @@ namespace ACE.Server.Pinnacles
         /// </summary>
         bool OwnerSettled { get; }
 
+        /// <summary>The owner has a session and is between a teleport's start and their client's arrival, wherever it leads.</summary>
+        bool OwnerInPortalSpace { get; }
+
         /// <summary>The owner has a live session (anywhere). False while logged out.</summary>
         bool OwnerOnline { get; }
 
@@ -179,6 +182,12 @@ namespace ACE.Server.Pinnacles
         /// core calls it inside its own try/catch, so a throw never ends the fight.
         /// </summary>
         void LiftPlayersUnderPlateFloor(double now) { }
+
+        /// <summary>
+        /// The World Event shelter as it applies to this fight's owner right now (see <see cref="PinnacleShelterSample"/>). Read once per
+        /// tick on the fight thread. A default of no shelter, so a world with no shelter needs nothing.
+        /// </summary>
+        PinnacleShelterSample SampleShelter() => PinnacleShelterSample.None;
 
         void ReleaseInstance(bool ownerInside);
 

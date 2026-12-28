@@ -659,10 +659,10 @@ namespace ACE.Server.WorldEvents
         }
 
         /// <summary>
-        /// A boss's adds: <paramref name="count"/> ordinary (role 0) members drawn at random, from those in
-        /// <paramref name="band"/> when any are, else all of them; never the boss's own monster.
+        /// A boss's adds: <paramref name="count"/> ordinary (role 0) members drawn at random from all of them, whatever their level
+        /// (owner ruling 2026-12-20: monster selection does not read the crowd); never the boss's own monster.
         /// </summary>
-        public static List<uint> PickAdds(IEnumerable<FamilyMember> members, LevelBand? band, uint bossWcid, int count, Random rng)
+        public static List<uint> PickAdds(IEnumerable<FamilyMember> members, uint bossWcid, int count, Random rng)
         {
             var result = new List<uint>();
 
@@ -670,9 +670,6 @@ namespace ACE.Server.WorldEvents
                 return result;
 
             var ordinary = members.Where(m => m != null && m.Wcid != 0 && m.Role == 0 && m.Wcid != bossWcid).ToList();
-
-            if (band != null && ordinary.Any(m => band.Value.Contains(m.Level)))
-                ordinary = ordinary.Where(m => band.Value.Contains(m.Level)).ToList();
 
             var pool = ordinary.Select(m => m.Wcid).Distinct().ToList();
 
@@ -687,51 +684,35 @@ namespace ACE.Server.WorldEvents
             return result;
         }
 
-        /// <summary>A level band moved by <paramref name="offset"/> levels, kept within 1 to <see cref="WorldEventRosterSelector.MaxConsideredLevel"/>.</summary>
-        public static LevelBand ShiftBand(LevelBand band, int offset)
-        {
-            var low = Math.Clamp(band.Low + offset, 1, WorldEventRosterSelector.MaxConsideredLevel);
-            var high = Math.Clamp(band.High + offset, low, WorldEventRosterSelector.MaxConsideredLevel);
-
-            return new LevelBand(low, high);
-        }
-
         /// <summary>
-        /// Role level offsets: every slot with an offset, not in <paramref name="keep"/>, redrawn from the pool for its offset
-        /// (a slot whose pool is empty keeps its monster). Returns the new trash and the slots that moved.
+        /// Role level offsets: every slot with a non-zero offset that is not in <paramref name="keep"/>, mapped to its offset (pure).
+        /// The slot keeps its monster; only its level moves (see <see cref="MovedSlotLevel"/>).
         /// </summary>
-        public static List<uint> RedrawForLevelOffsets(IReadOnlyList<uint> trash, ISet<int> keep, Func<int, int> offsetForSlot,
-            Func<int, IReadOnlyList<uint>> poolForSlot, Random rng, out Dictionary<int, int> moved)
+        public static Dictionary<int, int> SlotsMovedByLevelOffsets(int slotCount, ISet<int> keep, Func<int, int> offsetForSlot)
         {
-            moved = new Dictionary<int, int>();
-            var result = trash?.ToList() ?? new List<uint>();
-            rng ??= new Random();
+            var moved = new Dictionary<int, int>();
 
-            for (var i = 0; i < result.Count; i++)
+            for (var i = 0; i < slotCount; i++)
             {
                 if (keep != null && keep.Contains(i))
                     continue;
 
                 var offset = offsetForSlot?.Invoke(i) ?? 0;
 
-                if (offset == 0)
-                    continue;
-
-                var pool = poolForSlot?.Invoke(i);
-
-                if (pool == null || pool.Count == 0)
-                    continue;
-
-                result[i] = pool[rng.Next(pool.Count)];
-                moved[i] = offset;
+                if (offset != 0)
+                    moved[i] = offset;
             }
 
-            return result;
+            return moved;
         }
 
-        /// <summary>A slot level moved by a role level offset; "no slot level" (<paramref name="none"/>) stays as it is.</summary>
+        /// <summary>
+        /// A slot level moved by a role level offset; "no slot level" (<paramref name="none"/>) stays as it is. The result is
+        /// kept within 1 and <see cref="WorldEventRosterSelector.LevelCeilingFor"/> of the ORIGINAL slot level (400 for a slot
+        /// at or below 400, 600 above it), so a 400-and-under slot never moves past the 400 it was capped at before the raise.
+        /// </summary>
         public static int MovedSlotLevel(int slotLevel, int offset, int none = 0) =>
-            offset == 0 || slotLevel == none ? slotLevel : Math.Clamp(slotLevel + offset, 1, WorldEventRosterSelector.MaxConsideredLevel);
+            offset == 0 || slotLevel == none ? slotLevel : Math.Clamp(slotLevel + offset, 1, WorldEventRosterSelector.LevelCeilingFor(slotLevel));
 
         /// <summary>The tuning role of a wave monster from its wave role: breach, seekers and hunters are melee; a ranged slot is a caster when <paramref name="isCaster"/>.</summary>
         public static HoldDamageRole DamageRoleFor(HoldRole role, bool isCaster)

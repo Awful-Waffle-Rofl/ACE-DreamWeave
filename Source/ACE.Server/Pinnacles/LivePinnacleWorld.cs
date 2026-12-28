@@ -126,11 +126,16 @@ namespace ACE.Server.Pinnacles
 
         public bool OwnerPresent => FindOwnerOnCopy() != null;
 
+        /// <summary>The World Event shelter for this fight's owner (WorldEventShelter.SampleForOwner), read on the fight thread each tick.</summary>
+        public PinnacleShelterSample SampleShelter() => ACE.Server.WorldEvents.WorldEventShelter.SampleForOwner(ownerGuid, DateTime.UtcNow);
+
         // a cross-instance teleport puts the player on the copy's landblock at once; Teleporting stays set until the
         // client's arrival (OnTeleportComplete), the portal-space window in which they cannot move
         public bool OwnerSettled => FindOwnerOnCopy() is Player p && !p.Teleporting;
 
         public bool OwnerOnline => PlayerManager.GetOnlinePlayer(ownerGuid) != null;
+
+        public bool OwnerInPortalSpace => PlayerManager.GetOnlinePlayer(ownerGuid)?.Teleporting == true;
 
         public bool OwnerAliveElsewhere
         {
@@ -722,6 +727,7 @@ namespace ACE.Server.Pinnacles
             entry.StartTime = 0;
             entry.Duration = seconds;
             owner.ChangesDetected = true;
+            (owner as Creature)?.MarkDebuffFeedDirty(); // Add bumped before the rewrite; see NetherBloomAbility.ApplyBloom
 
             return entry;
         }

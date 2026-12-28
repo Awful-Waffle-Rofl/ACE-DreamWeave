@@ -58,6 +58,8 @@ namespace ACE.Server.WorldObjects
 
             if (offlineActive)
                 Send($"  Offline bonus: +{offline * 100:0.#}% ({OfflineExperienceBonusDisplay} remaining)");
+            else if (OfflineExperienceBonusDisabled)
+                Send($"  Offline bonus: off - disabled by you ({OfflineExperienceBonusDisplay} banked; /offlinebonus on to use it)");
             else
                 Send("  Offline bonus: +0% (none banked)");
 

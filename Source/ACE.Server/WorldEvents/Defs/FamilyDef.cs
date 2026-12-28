@@ -61,6 +61,23 @@ namespace ACE.Server.WorldEvents.Defs
         public List<string> BiomeTags { get; set; } = new List<string>();
 
         /// <summary>
+        /// Optional kin group (World Events Battle): families that are variants of one kind share a kin string, and a
+        /// RANDOM Battle never fields two families of the same kin against each other. Absent means the family is its own
+        /// kin (its id). Lower-case [a-z0-9_]. Read through <see cref="ACE.Server.WorldEvents.WorldEventAxisStore.KinOf"/>.
+        /// </summary>
+        [JsonPropertyName("kin")]
+        public string Kin { get; set; }
+
+        /// <summary>
+        /// Admin-only family: a RANDOM composition (the scheduler, <c>random</c>, a random Battle) never draws it, as the
+        /// first or the second family of a pair. A pinned family (a boss's <c>minionFamilyIds</c>, an explicit <c>--family</c>)
+        /// still resolves. The same idea as <see cref="BossDef.ManualOnly"/>, for the families a manual-only boss fields as minions.
+        /// Absent means false.
+        /// </summary>
+        [JsonPropertyName("manualOnly")]
+        public bool ManualOnly { get; set; }
+
+        /// <summary>
         /// Roster slot filled later by the WP-02 catalog scan. NEVER read from JSON - see class remarks.
         /// </summary>
         [JsonIgnore]

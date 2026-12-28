@@ -639,16 +639,37 @@ namespace ACE.Server.Tests
             Assert.AreEqual(0, Items(json).Count);
         }
 
-        /// <summary>
-        /// A mule shared with the caller's ALT is not shared with this character, even when the grant read hands
-        /// every row back unfiltered; and a grant owned by the caller's own account is never a shared mule.
-        /// </summary>
+        /// <summary>A grant is account-wide: a mule shared with the caller's ALT is listed for this character too.</summary>
         [TestMethod]
-        public async Task Shared_AGrantToTheCallersAlt_IsNotCounted_NorOneOwnedByTheCallersAccount()
+        public async Task Shared_AGrantToTheCallersAlt_IsListedForThisCharacter()
         {
             Grant(OwnerA, grantee: AltCharacter);
-            Grant(AccountId);
+            store.CharacterAccounts[AltCharacter] = AccountId;
             store.SeedItem(OwnerA, Armor());
+
+            var (status, json) = await Shared(CharacterGuid);
+
+            Assert.AreEqual(HttpStatusCode.OK, status);
+            Assert.AreEqual("ready", Vaults(json).Single().GetProperty("state").GetString());
+            Assert.AreEqual(1, Items(json).Count, "the alt's grant shows the mule's armor to this character");
+        }
+
+        /// <summary>
+        /// A grant naming a character on ANOTHER account, or one whose account is not known, never counts, even when
+        /// the grant read hands every row back unfiltered and even for a cold mule, which is listed on the row alone;
+        /// and a grant owned by the caller's own account is never a shared mule.
+        /// </summary>
+        [TestMethod]
+        public async Task Shared_AGrantToAnotherAccount_IsNotCounted_NorOneOwnedByTheCallersAccount()
+        {
+            const uint Stranger = 0x50000977;
+
+            Grant(OwnerA, grantee: Stranger);
+            Grant(OwnerB, grantee: AltCharacter);   // the alt's account is not known: exact guid only
+            Grant(AccountId);
+            store.CharacterAccounts[Stranger] = AccountId + 1;
+            store.NotReadyAccounts.Add(OwnerA);
+            store.NotReadyAccounts.Add(OwnerB);
             store.SeedItem(AccountId, Armor("Own"));
             store.GranteeReadOverride = _ => store.Grants.ToList();
 
@@ -763,9 +784,10 @@ namespace ACE.Server.Tests
 
             var real = new VaultMarketItemStore(
                 storeResolver: id => { constructions++; return null; },
-                grantsResolver: _ => new List<ACE.Database.Models.Shard.AccountVaultGrant> { grant },
+                grantsResolver: (_, _) => new List<ACE.Database.Models.Shard.AccountVaultGrant> { grant },
                 existingStoreResolver: _ => null,
-                requestWarm: id => { warmed.Add(id); return true; });
+                requestWarm: id => { warmed.Add(id); return true; },
+                characterAccountResolver: _ => 0);
 
             MarketManager.Shutdown();
             MarketManager.Initialize(real, wallet, repo);
@@ -1180,6 +1202,40 @@ namespace ACE.Server.Tests
             var pack = CharacterSheetProjector.ProjectPackForSuit(new WorldObject[] { inMain, side }, new HashSet<uint>(), CharacterGuid, "Tester");
 
             CollectionAssert.AreEquivalent(new[] { "Main Pack Plate", "Side Pack Ring" }, pack.Select(p => p.Name).ToArray());
+        }
+
+        [TestMethod]
+        public void PackForSuit_FlagsEachRowMainOrSidePack_AndTheFlagReachesTheWire()
+        {
+            var inMain = Armor("Main Pack Plate");
+            var inSide = Item(RingWcid, "Side Pack Ring", ItemType.Jewelry, EquipMask.FingerWearLeft | EquipMask.FingerWearRight);
+            var side = SidePack(inSide);
+
+            var pack = CharacterSheetProjector.ProjectPackForSuit(new WorldObject[] { inMain, side }, new HashSet<uint>(), CharacterGuid, "Tester");
+
+            Assert.AreEqual(false, pack.Single(p => p.Name == "Main Pack Plate").InSidePack, "a main-pack item says false");
+            Assert.AreEqual(true, pack.Single(p => p.Name == "Side Pack Ring").InSidePack, "a side-pack item says true");
+
+            // the wire: both values are written (false is not a null, so it is not omitted)
+            var rows = JsonDocument.Parse(JsonSerializer.Serialize(pack, MarketApiHost.Json)).RootElement.EnumerateArray().ToList();
+            Assert.IsFalse(rows.Single(r => r.GetProperty("name").GetString() == "Main Pack Plate").GetProperty("in_side_pack").GetBoolean());
+            Assert.IsTrue(rows.Single(r => r.GetProperty("name").GetString() == "Side Pack Ring").GetProperty("in_side_pack").GetBoolean());
+        }
+
+        [TestMethod]
+        public void OwnerGear_PackRowsCarryInSidePack_ButEquippedAndVaultRowsDoNot()
+        {
+            var worn = Armor("Worn Plate");
+            var inSide = Item(RingWcid, "Side Pack Ring", ItemType.Jewelry, EquipMask.FingerWearLeft | EquipMask.FingerWearRight);
+            var side = SidePack(inSide);
+            var sheet = new List<SheetItem> { new SheetItem { ItemGuid = worn.Guid.Full, Name = "Worn Plate", Slot = "x" } };
+
+            var gear = CharacterSheetProjector.ProjectOwnerGear(new[] { worn }, new WorldObject[] { side }, "Tester", sheet, CharacterGuid);
+
+            Assert.AreEqual(true, gear.Pack.Single().InSidePack);
+            Assert.IsNull(gear.Equipped.Single().InSidePack, "an equipped row has no pack");
+            Assert.IsNull(SuitItemProjector.FromItem(inSide).InSidePack, "a vault projection has no pack");
+            Assert.IsFalse(JsonSerializer.Serialize(gear.Equipped, MarketApiHost.Json).Contains("in_side_pack"), "omitted from an equipped row");
         }
 
         [TestMethod]

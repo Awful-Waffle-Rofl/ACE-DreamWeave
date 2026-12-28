@@ -143,9 +143,12 @@ namespace ACE.Server.Tests
             var writes = 0L;
 
             // Start every worker on a dedicated thread and hold it at a gate until all four are
-            // actually running, so a starved CI thread pool cannot eat into the churn window below.
-            // Only after the gate opens does the 2s deadline start.
+            // actually running, so a starved CI thread pool cannot eat into the churn below. The churn is
+            // bounded by work, not by time: each writer does a fixed number of register/unregister pairs and
+            // the readers keep reading until both writers are done, so every read overlaps live churn.
             const int workerCount = 4;
+            const int writesPerWriter = 100_000;
+            var writersRemaining = 2;
 
             using (var cts = new CancellationTokenSource())
             using (var startGate = new CountdownEvent(workerCount))
@@ -160,7 +163,7 @@ namespace ACE.Server.Tests
                     startGate.Signal();
                     go.Wait();
 
-                    while (!token.IsCancellationRequested)
+                    for (var n = 0; n < writesPerWriter && !token.IsCancellationRequested; n++)
                     {
                         var id = 0x81000000u | (uint)rng.Next(1, churnCount + 1);
 
@@ -169,6 +172,8 @@ namespace ACE.Server.Tests
 
                         Interlocked.Increment(ref writes);
                     }
+
+                    Interlocked.Decrement(ref writersRemaining);
                 };
 
                 Action reader = () =>
@@ -176,7 +181,7 @@ namespace ACE.Server.Tests
                     startGate.Signal();
                     go.Wait();
 
-                    while (!token.IsCancellationRequested)
+                    while (!token.IsCancellationRequested && Volatile.Read(ref writersRemaining) > 0)
                     {
                         for (var i = 0; i < stableCount; i++)
                         {
@@ -213,9 +218,17 @@ namespace ACE.Server.Tests
                 }
 
                 go.Set();
-                cts.CancelAfter(TimeSpan.FromSeconds(2));
 
-                Task.WaitAll(tasks);
+                var finished = Task.WaitAll(tasks, TimeSpan.FromSeconds(30));
+
+                if (!finished)
+                {
+                    // stop the spinning workers before the using blocks dispose what they wait on
+                    cts.Cancel();
+                    Task.WaitAll(tasks, TimeSpan.FromSeconds(5));
+                }
+
+                Assert.IsTrue(finished, "the churn did not finish within 30s");
             }
 
             Assert.AreEqual(0, misses.Count,

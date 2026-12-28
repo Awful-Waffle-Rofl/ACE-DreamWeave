@@ -92,6 +92,11 @@ namespace ACE.Server.WorldObjects
 
             var owner = P_PetOwner;
 
+            // a mule that lands a hit is fighting: the owner cannot swap it for a fresh one (MuleCombatLockout). Before the session test
+            // below, which is the chat feed's and has nothing to do with the rule.
+            if (this is FightingMule)
+                owner?.StampMuleCombat(Time.GetUnixTime());
+
             if (owner?.Session == null || !owner.SummonDamageMessages)
                 return;
 
@@ -121,7 +126,8 @@ namespace ACE.Server.WorldObjects
         /// </summary>
         public void ApplyUmbralSiphonLeech(int amount)
         {
-            if (amount <= 0)
+            // Fighting Mules: a pet-buff class ability never applies to the mule (design rule 12)
+            if (amount <= 0 || this is FightingMule)
                 return;
 
             var owner = P_PetOwner;
@@ -157,7 +163,8 @@ namespace ACE.Server.WorldObjects
         /// </summary>
         public void ApplyEmpoweredSummonsLeech(int amount)
         {
-            if (amount <= 0)
+            // Fighting Mules: a pet-buff class ability never applies to the mule (design rule 12)
+            if (amount <= 0 || this is FightingMule)
                 return;
 
             var owner = P_PetOwner;

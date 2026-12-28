@@ -283,7 +283,7 @@ namespace ACE.Server.ThreadDungeons
 
         /// <summary>
         /// The outdoor perimeter binding every outdoor run creature gets before EnterWorld (perimeter, HomeRadius,
-        /// awareness clamp). A no-op for a dungeon run. Call before EnterWorld.
+        /// awareness clamp). On a dungeon run it raises a short authored leash to the default instead. Call before EnterWorld.
         /// </summary>
         public void BindToRunPerimeter(Creature creature, DungeonSpawnPointDef point)
             => ThreadDungeonSpawner.BindToRunPerimeter(creature, Context?.OutdoorPerimeter, point);

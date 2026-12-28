@@ -36,16 +36,18 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             public double Radius => 60;
             public bool Throw;
             public readonly List<(Player Member, int Wave, bool Active)> Contacts = new List<(Player, int, bool)>();
+            public readonly List<uint> Damage = new List<uint>();
 
             public IEnumerable<Player> OnlineMembersInside() => new List<Player>();
             public void OnGauntletCreatureDied(Creature creature) { }
 
-            public void OnMemberContact(Player member, int wave, bool active)
+            public void OnMemberContact(Player member, int wave, bool active, uint damage)
             {
                 if (Throw)
                     throw new InvalidOperationException("fake sink fault");
 
                 Contacts.Add((member, wave, active));
+                Damage.Add(damage);
             }
         }
 
@@ -61,7 +63,7 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             public void OnGauntletCreatureDied(Creature creature) { }
         }
 
-        private static Creature MakeCreature(IGauntletCreatureOwner owner, int wave)
+        internal static Creature MakeCreature(IGauntletCreatureOwner owner, int wave)
         {
             var wcid = 0x7E100000u + (nextGuid & 0xFFFF);
 
@@ -90,7 +92,7 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             field.SetValue(target, value);
         }
 
-        private static T MakeBare<T>(string name) where T : WorldObject
+        internal static T MakeBare<T>(string name) where T : WorldObject
         {
             var wo = (T)RuntimeHelpers.GetUninitializedObject(typeof(T));
 
@@ -282,6 +284,19 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
 
             Assert.AreEqual(2, owner.Contacts.Count, "an absorbed hit (OnCombatContact)");
             Assert.AreEqual(9, owner.Contacts[1].Wave);
+            CollectionAssert.AreEqual(new[] { 25u, 0u }, owner.Damage, "the recorded amount travels with the hit");
+        }
+
+        [TestMethod]
+        public void GauntletCreatureHitsMember_PassesNoDamage()
+        {
+            var owner = new SinkOwner();
+            var creature = MakeCreature(owner, 4);
+            var member = MakePlayer("Tank");
+
+            ACE.Server.WorldEvents.WorldEventHooks.OnDamageRecorded(member, creature, 500);
+
+            CollectionAssert.AreEqual(new[] { 0u }, owner.Damage, "damage a member takes is not damage a member dealt");
         }
 
         private sealed class OtherHold : IEphemeralHold

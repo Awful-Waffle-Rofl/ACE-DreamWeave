@@ -264,6 +264,67 @@ namespace ACE.Server.Tests.WorldEvents
             Assert.AreEqual(0, c.Allegiance.Count);
         });
 
+        // ---- an announced Avatar event names the allegiance that called it --------------------------------------
+
+        private const string Caller = "the allegiance Iron Order";
+        private const string CalledBy = " Called by the allegiance Iron Order.";
+
+        /// <summary>Drives a run through Stage, Active and Finish and returns the start, active and outcome lines it sent.</summary>
+        private static List<string> StartActiveOutcome(uint? avatarId, bool serverWide, string caller, Func<List<string>> sent)
+        {
+            var run = new WorldEvent(1, null, new WorldEventRequest
+            {
+                AvatarId = avatarId, AnnounceServerWide = serverWide, AvatarCallerLabel = caller, AnnounceLeadSeconds = 0,
+            }, null, () => new AudienceEstimate(1, 100, 100), () => 1000d, deathProtectionFlag: () => false);
+
+            run.Stage(1000d);
+            Assert.AreEqual(WorldEventState.Announced, run.State);
+            run.Tick(1000d);
+            Assert.AreEqual(WorldEventState.Active, run.State);
+            run.Finish(WorldEventOutcome.FailedTimeout);
+
+            var lines = sent();
+            Assert.AreEqual(3, lines.Count, "start, active, outcome: " + string.Join(" / ", lines));
+            StringAssert.Contains(lines[1], "pour in!");
+            StringAssert.Contains(lines[2], "time ran out");
+            return lines;
+        }
+
+        [TestMethod]
+        public void AnnouncedAvatarEvent_StartActiveAndOutcomeLines_NameTheAllegiance() => WithSinks(c =>
+        {
+            InitAvatar();
+
+            foreach (var line in StartActiveOutcome(AvatarId, serverWide: true, Caller, () => c.Broadcasts))
+                StringAssert.EndsWith(line, CalledBy);
+
+            Assert.AreEqual(2, c.Discord.Count, "active and outcome are relayed");
+            foreach (var line in c.Discord)
+                StringAssert.EndsWith(line, CalledBy);
+        });
+
+        [TestMethod]
+        public void QuietAvatarEvent_LinesDoNotNameTheAllegiance() => WithSinks(c =>
+        {
+            InitAvatar();
+
+            foreach (var line in StartActiveOutcome(AvatarId, serverWide: false, Caller, () => c.Allegiance.Select(a => a.Text).ToList()))
+                Assert.IsFalse(line.Contains("Called by"), line);
+        });
+
+        [TestMethod]
+        public void OrdinaryOrUnnamedRun_LinesDoNotNameAnAllegiance() => WithSinks(c =>
+        {
+            foreach (var line in StartActiveOutcome(null, serverWide: true, Caller, () => c.Broadcasts))
+                Assert.IsFalse(line.Contains("Called by"), line);
+
+            c.Broadcasts.Clear();
+            InitAvatar();
+
+            foreach (var line in StartActiveOutcome(AvatarId, serverWide: true, null, () => c.Broadcasts))
+                Assert.IsFalse(line.Contains("Called by"), line);
+        });
+
         [TestMethod]
         public void PublicEvent_Unchanged() => WithSinks(c =>
         {

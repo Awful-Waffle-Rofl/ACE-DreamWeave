@@ -80,15 +80,18 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
         }
 
         [TestMethod]
-        public void GauntletProfiles_PoolWeightsSumTo100_PerDraw()
+        public void GauntletProfiles_PoolWeightsSumToTheApprovedTotals_PerDraw()
         {
             var store = ShippedStore();
+
+            // Weights are relative. The Diamond Scarab entry (10 in t0-t1, 6 in t2-t3, 4 in t4-t6) left every pool.
+            var totals = new[] { 90.0, 90.0, 94.0, 94.0, 96.0, 96.0, 96.0 };
 
             for (var tier = 0; tier <= 6; tier++)
             {
                 var id = GauntletCrateTier.ProfilePrefix + tier;
 
-                Assert.AreEqual(100.0, store.Rewards[id].Pool.Sum(e => e.Weight), 1e-9, id);
+                Assert.AreEqual(totals[tier], store.Rewards[id].Pool.Sum(e => e.Weight), 1e-9, id);
             }
         }
 
@@ -127,7 +130,8 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
         /// <summary>
         /// Golden values computed by origin/master's ORIGINAL WorldEventRewardRoller.Roll (run from a throwaway harness built from
         /// `git show origin/master:...WorldEventRewardRoller.cs`) against the live standard pool, never derived from this branch's roller.
-        /// A moved or extra rng draw anywhere on the standard path changes them.
+        /// A moved or extra rng draw anywhere on the standard path changes them. Four rows (m 1.5 and 2.0, seeds 42 and 2026) were
+        /// re-taken from the roller (unchanged by that commit) after the Diamond Scarab left the standard pool; the other twelve are the original values.
         /// </summary>
         [TestMethod]
         public void StandardProfile_RollsMatchOriginMasterGoldenValues()
@@ -135,12 +139,19 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             var golden = new (double M, int Seed, string Rows)[]
             {
                 (1.0, 1, "1008001:1"), (1.0, 7, "6331:1"), (1.0, 42, "43901:25"), (1.0, 2026, "1001912:1"),
-                (1.5, 1, "1008001:1,1001756:5"), (1.5, 7, "6331:1,20630:12"), (1.5, 42, "43901:25,1001752:5"), (1.5, 2026, "1001912:1,20630:12"),
+                (1.5, 1, "1008001:1,1001756:5"), (1.5, 7, "6331:1,20630:12"), (1.5, 42, "43901:25,1001756:5"), (1.5, 2026, "1001912:1,1008002:5"),
                 (0.37, 1, "1008002:4"), (0.37, 7, "43901:10"), (0.37, 42, "43901:10"), (0.37, 2026, "1001752:4"),
-                (2.0, 1, "1008001:1,1001911:1"), (2.0, 7, "6331:1,20630:25"), (2.0, 42, "43901:25,1001912:1"), (2.0, 2026, "1001912:1,6331:1"),
+                (2.0, 1, "1008001:1,1001911:1"), (2.0, 7, "6331:1,20630:25"), (2.0, 42, "43901:25,1001911:1"), (2.0, 2026, "1001912:1,1008001:1"),
             };
 
-            var pool = ShippedStore().Rewards["standard"].Pool;
+            // The goldens were taken against the standard pool as it stood before the 2026-12-06 rare drops (Perennial dyes,
+            // Drift Lock, tier-4 rare armor) were appended; those entries are left out here so the pin stays on the roller's draws.
+            // The Mule's Gem of Knowledge (1009355, added 2026-12-24) is left out for the same reason.
+            var shipped = ShippedStore().Rewards["standard"].Pool;
+            Assert.AreEqual(1, shipped.Count(e => e.Wcid == 1009355), "exactly the one later entry left out");
+            var pool = shipped.Where(e => !EventCrateRareDropsTests.IsRareDrop(e) && e.Wcid != 1009355).ToList();
+
+            Assert.AreEqual(23, pool.Count, "the pre-rare-drop standard pool, less the Diamond Scarab");
 
             foreach (var (m, seed, rows) in golden)
             {
@@ -157,7 +168,9 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
 
             Assert.IsNull(standard.Draws);
             Assert.IsTrue(standard.Pool.Count > 0);
-            Assert.IsTrue(standard.Pool.All(e => (e.Wcids == null || e.Wcids.Count == 0) && e.ItemMaxLevel == null && e.Wcid != 0));
+            Assert.IsTrue(standard.Pool.All(e => e.ItemMaxLevel == null && e.KnotItem == null));
+            Assert.IsTrue(standard.Pool.All(e => e.Wcid != 0 || (e.Wcids != null && e.Wcids.Count > 0)), "every entry names an item");
+            Assert.IsTrue(standard.Pool.Where(e => e.Wcids != null && e.Wcids.Count > 0).All(EventCrateRareDropsTests.IsRareDrop), "only the rare drops use a wcids list");
         }
 
         [TestMethod]
@@ -207,7 +220,7 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
                     rows.RemoveAt(i);
 
             var noStandard = WorldEventAxisStore.Parse(Read("sources.json"), Read("families.json"), Read("goals.json"), rewards.ToJsonString(), Read("anchors.json"), Read("bosses.json"));
-            Assert.AreEqual(7, noStandard.Rewards.Count);
+            Assert.AreEqual(11, noStandard.Rewards.Count);
 
             Assert.IsFalse(WorldEventComposer.TryCompose(noStandard, catalog, Request(), out _, out var refusal));
             StringAssert.Contains(refusal, "reward");

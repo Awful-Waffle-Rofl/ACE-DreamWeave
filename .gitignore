@@ -305,6 +305,14 @@ AppVeyor/
 log4net.config
 Database/tools/password.txt
 docker.env
+# dw-relay's env file (holds BRIDGE_METRICS_TOKEN); the committed one is dw-relay.env.template
+dw-relay.env
+# the webclient image pins (DW_RELAY_IMAGE / DW_WEB_IMAGE); the committed one is webclient.env.template
+webclient.env
+# the web client's chargen preview set, copied to the host by hand (never in git; see deploy/stage/docker-compose.yml)
+chargen-set/
+# the web client's world map set, copied to the host by hand (never in git; see deploy/stage/docker-compose.yml)
+worldmap-set/
 # compose's own variable file - the stage deploy workflow writes the deployed image ref here
 .env
 docker-compose.yml
@@ -341,3 +349,6 @@ Content/events/settings-presets/
 
 # Build output of the vendored Dereth.Network mod (its Directory.Build.props targets ../../target/ace-mod)
 third_party/dereth/target/
+
+# Quest guide tools: fetched Fandom wikitext (CC-BY-SA, never committed)
+tools/quest-guides/.cache/

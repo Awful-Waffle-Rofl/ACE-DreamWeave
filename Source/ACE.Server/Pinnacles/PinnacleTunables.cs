@@ -22,6 +22,14 @@ namespace ACE.Server.Pinnacles
         public const long DefaultHoldSeconds = 600;
         public const long DefaultResumeGraceSeconds = 10;
 
+        /// <summary>
+        /// Held: a return issued through the Knot is given up on, and /knot lower works again, once the owner has been
+        /// neither in the copy nor in portal space for this long in a row (offline counts as neither). They arrived and left,
+        /// died again, lost their connection or were never moved. Long enough for the queued teleport to have started
+        /// (WorldManager.ThreadSafeTeleport), short against the hold. A code constant, not a server setting.
+        /// </summary>
+        public const double ReturnAbandonedSeconds = 10;
+
         /// <summary>The longest hold or grace accepted, in seconds (a day); a garbled huge value cannot pin a copy forever.</summary>
         public const long MaxSeconds = 86400;
 
@@ -160,6 +168,18 @@ namespace ACE.Server.Pinnacles
                         ThreadDungeons.DungeonPopulationLimits.DefaultHealthCurveTopLevel);
             }
         }
+
+        /// <summary>
+        /// The four raw Threads dials the Drift Tiers' Threads ceilings depend on (PinnacleScaling.LiveThreadsCeilings), read with
+        /// the same keys and fallbacks ThreadDungeonSpawner.ReadLimits uses. Unsanitized (ThreadsCeilings.From sanitizes). Does
+        /// NOT catch: a failed read must reach ThreadsCeilingsMemo, which falls back to the Threads defaults, logs once and retries.
+        /// </summary>
+        internal static ThreadsCeilingDials ThreadsCeilingDials()
+            => new ThreadsCeilingDials(
+                PropertyManager.GetDouble("dynamic_dungeons_magic_attack_skill_cap", ThreadDungeons.DungeonPopulationLimits.DefaultMagicAttackSkillCap).Item,
+                PropertyManager.GetDouble("dynamic_dungeons_missile_defense_skill_cap", ThreadDungeons.DungeonPopulationLimits.DefaultMissileDefenseSkillCap).Item,
+                PropertyManager.GetBool("dynamic_dungeons_strip_combat_traits", ThreadDungeons.DungeonPopulationLimits.DefaultStripCombatTraits).Item,
+                PropertyManager.GetDouble("dynamic_dungeons_defense_skill_cap_offset", ThreadDungeons.DungeonPopulationLimits.DefaultDefenseSkillCapOffset).Item);
 
         public const string HazardPctMinKey = "pinnacle_hazard_pct_min";
         public const string HazardPctMaxKey = "pinnacle_hazard_pct_max";

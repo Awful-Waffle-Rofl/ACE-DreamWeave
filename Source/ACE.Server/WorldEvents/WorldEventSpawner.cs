@@ -509,6 +509,13 @@ namespace ACE.Server.WorldEvents
             get { lock (sync) return bossGuid; }
         }
 
+        /// <summary>Test seam: records a Kill Boss champion's guid without a placement.</summary>
+        internal void SetBossGuidForTest(uint guid)
+        {
+            lock (sync)
+                bossGuid = guid;
+        }
+
         /// <summary>
         /// True from the moment a boss is adopted until its death is recorded (world_events_boss_phase_trash_multiplier).
         /// <see cref="BossGuid"/> stays non-zero after the boss dies, so liveness is bossGuid != 0 with no
@@ -630,11 +637,17 @@ namespace ACE.Server.WorldEvents
                 lock (sync)
                     creature = boss;
 
-                if (creature == null)
-                    return false;
-
-                return BossDamageWriteReady(creature.IsDestroyed || creature.IsDead, creature.CurrentLandblock != null);
+                return DamageWriteAvailableFor(creature);
             }
+        }
+
+        /// <summary><see cref="BossDamageWriteAvailable"/> for any named creature (a Battle warlord): standing, with a landblock.</summary>
+        public static bool DamageWriteAvailableFor(Creature creature)
+        {
+            if (creature == null)
+                return false;
+
+            return BossDamageWriteReady(creature.IsDestroyed || creature.IsDead, creature.CurrentLandblock != null);
         }
 
         /// <summary>
@@ -811,7 +824,23 @@ namespace ACE.Server.WorldEvents
             if (pick == null)
                 return;
 
+            var entries = BuildWaveEntries(pick, ACE.Server.WorldEvents.Battle.BattleSide.None);
+
+            Spawn(evt, entries, anchors, WorldEventSpawnKind.Wave, waveIndex, band, healthMult);
+        }
+
+        /// <summary>
+        /// The spawn entries of one wave pick (pure): trash with the elite slot marked, then the overflow champions, every one
+        /// stamped with <paramref name="side"/>. <see cref="ACE.Server.WorldEvents.Battle.BattleSide.None"/> (every goal but
+        /// Battle) stamps nothing, so the ordinary wave is exactly what it was.
+        /// </summary>
+        internal static List<SpawnEntry> BuildWaveEntries(WavePick pick, ACE.Server.WorldEvents.Battle.BattleSide side,
+            double armyAwarenessRange = 0, double armyFirstSeconds = 0)
+        {
             var entries = new List<SpawnEntry>();
+
+            if (pick == null)
+                return entries;
 
             for (var i = 0; i < pick.Trash.Count; i++)
             {
@@ -821,7 +850,10 @@ namespace ACE.Server.WorldEvents
 
                 entries.Add(new SpawnEntry(pick.Trash[i], overflowChampion: false,
                     isElite ? WorldEventWaveEntryKind.Elite : WorldEventWaveEntryKind.Trash,
-                    isElite && pick.EliteSynthetic, pick.TrashUpliftAt(i), SlotLevelFor(pick, pick.TrashSlotLevelAt(i))));
+                    isElite && pick.EliteSynthetic, pick.TrashUpliftAt(i), SlotLevelFor(pick, pick.TrashSlotLevelAt(i)))
+                {
+                    Side = side, ArmyAwarenessRange = armyAwarenessRange, ArmyFirstSeconds = armyFirstSeconds
+                });
             }
 
             for (var i = 0; i < pick.Champions.Count; i++)
@@ -829,10 +861,13 @@ namespace ACE.Server.WorldEvents
                 var synthetic = i < pick.ChampionsSynthetic.Count && pick.ChampionsSynthetic[i];
 
                 entries.Add(new SpawnEntry(pick.Champions[i], overflowChampion: true,
-                    WorldEventWaveEntryKind.Champion, synthetic, pick.ChampionUpliftAt(i), SlotLevelFor(pick, pick.ChampionSlotLevelAt(i))));
+                    WorldEventWaveEntryKind.Champion, synthetic, pick.ChampionUpliftAt(i), SlotLevelFor(pick, pick.ChampionSlotLevelAt(i)))
+                {
+                    Side = side, ArmyAwarenessRange = armyAwarenessRange, ArmyFirstSeconds = armyFirstSeconds
+                });
             }
 
-            Spawn(evt, entries, anchors, WorldEventSpawnKind.Wave, waveIndex, band, healthMult);
+            return entries;
         }
 
         /// <summary>
@@ -967,7 +1002,7 @@ namespace ACE.Server.WorldEvents
         /// synthetic marker: it defaults Kind from <paramref name="overflowChampion"/> and Synthetic false,
         /// so their behaviour is unchanged.
         /// </summary>
-        private readonly struct SpawnEntry
+        internal readonly struct SpawnEntry
         {
             public readonly uint Wcid;
             public readonly bool OverflowChampion;
@@ -1027,6 +1062,27 @@ namespace ACE.Server.WorldEvents
             /// it depends on the constructed creature's ranged check.
             /// </summary>
             public readonly ACE.Server.WorldEvents.Hold.WorldEventHoldTag Tag;
+
+            /// <summary>
+            /// Battle: the army this entry's creature fights for, stamped (Faction1Bits) right after the hostility
+            /// normalization and before EnterWorld. None (the default, and every goal's value today) stamps nothing.
+            /// </summary>
+            public ACE.Server.WorldEvents.Battle.BattleSide Side { get; init; }
+
+            /// <summary>
+            /// Battle: this entry is a side's warlord. Carried to the placement so the spawner records the creature as that side's
+            /// boss once it is adopted (WorldEventSpawner.Battle.cs). False for every other entry.
+            /// </summary>
+            public bool Boss { get; init; }
+
+            /// <summary>
+            /// Battle: the VisualAwarenessRange (metres) a WAVE creature of a side is stamped with before EnterWorld; 0 (every other
+            /// entry, the warlords included) stamps nothing. See <see cref="SpawnedCreatureHostility.StampBattleArmy"/>.
+            /// </summary>
+            public double ArmyAwarenessRange { get; init; }
+
+            /// <summary>Battle: seconds from its spawn that a wave creature prefers the other army; 0 (the default) is off.</summary>
+            public double ArmyFirstSeconds { get; init; }
         }
 
         /// <summary>One constructed creature and the entry it came from.</summary>
@@ -1041,6 +1097,12 @@ namespace ACE.Server.WorldEvents
             }
 
             public Creature Creature { get; }
+
+            /// <summary>Battle: this creature is a side's warlord (the entry's Boss flag), recorded once it is adopted.</summary>
+            public bool BattleBoss { get; set; }
+
+            /// <summary>Battle: the opening-window length to start counting once the creature is placed (0 = none).</summary>
+            public double ArmyFirstSeconds { get; set; }
 
             public bool OverflowChampion { get; }
 
@@ -2025,6 +2087,18 @@ namespace ACE.Server.WorldEvents
                 {
                     SpawnedCreatureHostility.MakeHostileToPlayers(creature);
 
+                    // Battle: AFTER the line above, which clears Faction1Bits, so the army's faction is what survives.
+                    // A no-op for Side None, so every other goal keeps the stripped faction.
+                    SpawnedCreatureHostility.StampBattleSide(creature, entry.Side);
+
+                    // Battle: hold the army inside the battlefield (the Threads outdoor perimeter, centred on the anchor). Null for an
+                    // indoor anchor or no arena, and a no-op for Side None. Before EnterWorld: the field is read on landblock threads.
+                    SpawnedCreatureHostility.StampBattlePerimeter(creature, entry.Side, evt.BattlePerimeter);
+
+                    // Battle: the army's wide awareness and its opening window, in the same construction step (nothing has read the
+                    // cached VisualAwarenessRangeSq yet). A no-op for every entry without a side or without those values.
+                    SpawnedCreatureHostility.StampBattleArmy(creature, entry.ArmyAwarenessRange, entry.ArmyFirstSeconds, ACE.Server.Entity.Timers.RunningTime);
+
                     if (SpawnedCreatureHostility.ReleaseImmobileWithoutRangedAttack(creature))
                         log.Info($"[WORLDEVENT] run={evt.RunId} wcid {wcid} AiImmobile cleared: no ranged attack");
                 }
@@ -2063,6 +2137,8 @@ namespace ACE.Server.WorldEvents
                     ceilingLowered++;
 
                 var candidate = new SpawnCandidate(creature, entry.OverflowChampion, entry.Kind, entry.Synthetic);
+                candidate.BattleBoss = entry.Boss;
+                candidate.ArmyFirstSeconds = entry.ArmyFirstSeconds;
 
                 // bosses.json's optional baseHealth, applied first so the numbers captured below are the
                 // boss's REAL base and the multiplier below is applied to that.
@@ -2094,7 +2170,7 @@ namespace ACE.Server.WorldEvents
                 // creature enters the world at full health rather than at its unscaled value.
                 ApplyHealthMultiplier(evt, creature, healthMult);
 
-                // WP-24: a synthetic elite/champion (a role-0 member promoted because the band had no real
+                // WP-24: a synthetic elite/champion (a role-0 member promoted because the roster had no real
                 // one) is renamed and given a further health multiplier ON TOP of healthMult, here - before
                 // EnterWorld, so the create packet the client first sees already carries the new name.
                 if (entry.Synthetic)
@@ -2304,6 +2380,13 @@ namespace ACE.Server.WorldEvents
 
                     placed++;
 
+                    // Battle: the opening window runs from placement, not from construction, so a slow or retried placement does not eat it.
+                    if (candidateEntry.ArmyFirstSeconds > 0)
+                        creature.StampBattleArmyFirst(Timers.RunningTime, candidateEntry.ArmyFirstSeconds);
+
+                    // Recorded or not decides the intro below: a duplicate warlord (the retry race) is destroyed here and stays silent.
+                    var recordedAsSideBoss = !candidateEntry.BattleBoss || NoteBattleBossPlaced(creature);
+
                     log.Info($"[WORLDEVENT] run={evt.RunId} spawn wcid={creature.WeenieClassId} guid=0x{creature.Guid.Full:X8} loc={creature.Location?.ToLOCString()}");
 
                     if (skyDropDz > 0f)
@@ -2313,8 +2396,10 @@ namespace ACE.Server.WorldEvents
                     // EmoteCategory.Generation set on the weenie. WorldObject.EnterWorld only fires that
                     // category when Generator != null, and a world-event spawn never has a generator, so
                     // the set would otherwise never run. Fired here, once, immediately after adoption -
-                    // and only for the boss, because a wave of twenty would broadcast twenty lines.
-                    if (kind == WorldEventSpawnKind.Boss)
+                    // and only for the boss, because a wave of twenty would broadcast twenty lines. A Battle warlord is a
+                    // Wave-kind named boss, so its entry's boss flag stands in for the kind: its authored intro plays too,
+                    // unless it is the duplicate of its side's boss (FiresBossIntro).
+                    if (FiresBossIntro(kind, candidateEntry.BattleBoss, recordedAsSideBoss))
                     {
                         try
                         {
@@ -2349,13 +2434,14 @@ namespace ACE.Server.WorldEvents
             if (creature.IsDestroyed || candidate == null)
                 return false;
 
-            try
+            // The snap, reused when a house barrier moves the candidate.
+            void Snap(Position spot)
             {
                 // Outdoor anchors carry the centre's Z, which is only right at the centre. Snapping to the
                 // terrain here (and not in the geometry) is what keeps WorldEventGeometry pure.
-                if (!candidate.Indoors)
+                if (!spot.Indoors)
                 {
-                    candidate.AdjustMapCoords();
+                    spot.AdjustMapCoords();
 
                     // WP-17 sky-drop, the WP-15 npc Dz pattern exactly: AdjustMapCoords overwrites Z with the
                     // terrain height, so the drop height is re-applied ON TOP of the snapped ground rather
@@ -2364,12 +2450,26 @@ namespace ACE.Server.WorldEvents
                     //
                     // Indoors gets nothing: there is no terrain to fall to and no sky to fall from, and the
                     // one theme that sets spawnDz is an open-sky scene.
-                    candidate.PositionZ = SkyDropZ(candidate.PositionZ, skyDropDz);
+                    spot.PositionZ = SkyDropZ(spot.PositionZ, skyDropDz);
 
                     // WP-21: the fixed-offset objective's dz, the WP-15 npc rule exactly (PlaceNpcs
                     // re-applies def.Dz on top of the snapped ground) - see ObjectiveSnapZ's remarks. 0 for
                     // every kind but Source spawned via SpawnObjectives.
-                    candidate.PositionZ = ObjectiveSnapZ(candidate.PositionZ, postSnapDz);
+                    spot.PositionZ = ObjectiveSnapZ(spot.PositionZ, postSnapDz);
+                }
+            }
+
+            try
+            {
+                Snap(candidate);
+
+                // Never inside a house barrier: the spot moves to the nearest open ground, or the attempt is refused.
+                if (!WorldEventHouseBarrier.TryKeepOutside(ref candidate, evt.Composition?.AnchorPosition?.Indoors ?? false,
+                        p => WorldEventHouseBarrier.Blocks(p), p => evt.IsHeldLandblock(p.InstancedLandblock), Snap,
+                        NextBarrierPick))
+                {
+                    log.Debug($"[WORLDEVENT] run={evt.RunId} candidate {candidate.ToLOCString()} is behind a house barrier; retrying");
+                    return false;
                 }
             }
             catch (Exception ex)
@@ -3270,14 +3370,36 @@ namespace ACE.Server.WorldEvents
             return bandMedian > currentMax ? bandMedian : 0u;
         }
 
-        internal static DungeonStatProfile LiveProfileOf(uint wcid)
+        /// <summary>
+        /// Test and offline-tool seam for where the band standard's per-wcid profiles come from: the cached world weenie by
+        /// default. ACE.Content.Tools' bakelevel and its tests reassign it (and restore it) so the SAME uplift code can run
+        /// without a live server; the server itself never touches it.
+        /// </summary>
+        internal static Func<uint, DungeonStatProfile> ProfileSource = DefaultLiveProfileOf;
+
+        private static DungeonStatProfile DefaultLiveProfileOf(uint wcid)
             => DungeonStatProfile.FromWeenie(DatabaseManager.World.GetCachedWeenie(wcid));
+
+        internal static DungeonStatProfile LiveProfileOf(uint wcid) => ProfileSource(wcid);
+
+        /// <summary>
+        /// Seam for the species tables the band standard and median are measured over: the loaded axis store's by default
+        /// (same contract as <see cref="ProfileSource"/>).
+        /// </summary>
+        internal static Func<IReadOnlyDictionary<string, SpeciesTableDef>> SpeciesTablesSource = () => WorldEventManager.Store?.SpeciesTables;
+
+        /// <summary>
+        /// Seam for the damage ceiling's per-slot-level baseline (the median per-hit): the WE-owned cached Threads construction by default.
+        /// Same contract as <see cref="ProfileSource"/>.
+        /// </summary>
+        internal static Func<IReadOnlyDictionary<string, SpeciesTableDef>, int, DamageCeilingBaseline> DamageBaselineSource =
+            (tables, level) => WorldEventDamageCeiling.ComputeLiveCached(tables, level);
 
         /// <summary>
         /// The level the ONE per-creature band standard is measured at (pure): the uplift level when the entry
         /// is uplifted, else the slot level. Every current construction sets an uplifted entry's UpliftLevel to
-        /// its SlotLevel (WorldEventRosterSelector.UpliftLevelFor returns the slot level; a Hold level offset
-        /// zeroes the uplift), so the uplift and the combat guard measure at the same level either way.
+        /// its SlotLevel (WorldEventRosterSelector.UpliftLevelFor returns the slot level, and a Hold level offset's
+        /// MovedSlotUplift uses the moved slot level, which is also that entry's SlotLevel), so the uplift and the combat guard measure at the same level either way.
         /// </summary>
         internal static int StandardLevelFor(int upliftLevel, int slotLevel) => upliftLevel > 0 ? upliftLevel : slotLevel;
 
@@ -3307,11 +3429,11 @@ namespace ACE.Server.WorldEvents
         /// exactly today's WorldEventBandMemo.StandardFor. Computed ONCE per creature and handed to the uplift,
         /// its top-up and the combat guard, so all three read the same object.
         /// </summary>
-        private static DungeonBandStandard SlotStandardAt(int level, WorldEventUpliftDials upliftDials)
+        internal static DungeonBandStandard SlotStandardAt(int level, WorldEventUpliftDials upliftDials)
         {
             var (low, high) = WorldEventRosterSelector.EffectiveTrashMultipliers();
 
-            return WorldEventBandMemo.CurveStandardFor(WorldEventManager.Store?.SpeciesTables, level, low, high,
+            return WorldEventBandMemo.CurveStandardFor(SpeciesTablesSource(), level, low, high,
                 WorldEventRosterSelector.CurrentUpliftDials().LowFloor, LiveProfileOf, upliftDials.StatCurve);
         }
 
@@ -3417,7 +3539,7 @@ namespace ACE.Server.WorldEvents
         /// effective-skill top-up and defense-ceiling re-check (only when the attribute raise ran, as Threads
         /// gates it); then health SET to max(authored, floor) against the live max.
         /// </summary>
-        private void ApplyBandUplift(WorldEvent evt, Creature creature, int upliftLevel, WorldEventSpawnKind kind,
+        internal static void ApplyBandUplift(WorldEvent evt, Creature creature, int upliftLevel, WorldEventSpawnKind kind,
             DungeonBandStandard standard, WorldEventUpliftDials upliftDials)
         {
             if (creature == null || upliftLevel <= 0)
@@ -3430,7 +3552,7 @@ namespace ACE.Server.WorldEvents
 
             try
             {
-                var tables = WorldEventManager.Store?.SpeciesTables;
+                var tables = SpeciesTablesSource();
                 var (low, high) = WorldEventRosterSelector.EffectiveTrashMultipliers();
                 standard ??= DungeonBandStandard.Empty;
 
@@ -3527,7 +3649,7 @@ namespace ACE.Server.WorldEvents
         /// clamp is read-time (CreatureSkill.Base/Current), so its position after the uplift only keeps the uplift
         /// measuring the creature's uncapped skill. Returns the ceiling set, or null for none.
         /// </summary>
-        private uint? ApplyWorldEventMagicAttackCeiling(WorldEvent evt, Creature creature, int slotLevel, WorldEventSpawnKind kind, WorldEventUpliftDials upliftDials)
+        internal static uint? ApplyWorldEventMagicAttackCeiling(WorldEvent evt, Creature creature, int slotLevel, WorldEventSpawnKind kind, WorldEventUpliftDials upliftDials)
         {
             if (creature == null || creature is Player || slotLevel < 0)
                 return null;
@@ -3553,7 +3675,7 @@ namespace ACE.Server.WorldEvents
         /// summary is Spawn's). A level whose baseline compute threw is tried and logged once per WorldEventBandMemo
         /// generation (DamageCeilingFor's failed set); its creatures then spawn uncapped.
         /// </summary>
-        private DamageCeilingResult ApplyWorldEventDamageCeiling(WorldEvent evt, Creature creature, int slotLevel, WorldEventSpawnKind kind, WorldEventUpliftDials upliftDials)
+        internal static DamageCeilingResult ApplyWorldEventDamageCeiling(WorldEvent evt, Creature creature, int slotLevel, WorldEventSpawnKind kind, WorldEventUpliftDials upliftDials)
         {
             if (creature == null || creature is Player)
                 return null;
@@ -3565,8 +3687,8 @@ namespace ACE.Server.WorldEvents
 
             try
             {
-                var tables = WorldEventManager.Store?.SpeciesTables;
-                var baseline = WorldEventBandMemo.DamageCeilingFor(tables, slotLevel, () => WorldEventDamageCeiling.ComputeLiveCached(tables, slotLevel));
+                var tables = SpeciesTablesSource();
+                var baseline = WorldEventBandMemo.DamageCeilingFor(tables, slotLevel, () => DamageBaselineSource(tables, slotLevel));
                 var result = WorldEventDamageCeiling.Apply(creature, baseline, upliftDials);
 
                 // Debug per creature, as Threads logs its own ceiling (ThreadDungeonSpawner.ApplyDamageCeiling); Spawn writes
@@ -3602,7 +3724,7 @@ namespace ACE.Server.WorldEvents
         /// level (0) gets the empty standard, which skips only the ceiling - the trait strip and the category
         /// guard need no standard.
         /// </summary>
-        private void ApplyCombatGuard(WorldEvent evt, Creature creature, int slotLevel, WorldEventSpawnKind kind, DungeonBandStandard slotStandard)
+        internal static void ApplyCombatGuard(WorldEvent evt, Creature creature, int slotLevel, WorldEventSpawnKind kind, DungeonBandStandard slotStandard)
         {
             // No slot level at all (the wcid-list SpawnWave overload): skip, see that overload's remarks.
             if (creature == null || slotLevel < 0)
@@ -3802,6 +3924,15 @@ namespace ACE.Server.WorldEvents
             lock (sync)
                 creature = boss;
 
+            return ApplyBossDamageRating(evt, creature, newRating);
+        }
+
+        /// <summary>
+        /// <see cref="ApplyBossDamageRating(WorldEvent, int)"/> for a named creature of the caller's choosing: the single boss of
+        /// a Kill Boss run (the overload above) or one of a Battle's two warlords. Same queue discipline, same refusals.
+        /// </summary>
+        public bool ApplyBossDamageRating(WorldEvent evt, Creature creature, int newRating)
+        {
             var runId = evt?.RunId ?? 0;
 
             if (creature == null)
@@ -4075,6 +4206,17 @@ namespace ACE.Server.WorldEvents
 
                 spawned.Add(wo);
 
+                // Every adopted creature, whatever its kind, is marked as owned by a run (in-memory only). An add is the one kind
+                // with neither the stamp nor P_WorldEvent, so it also records its run in WorldEventAddRun (NOT P_WorldEvent:
+                // participation and the alive counts read that and an add must change neither). Set before the kind split below.
+                if (wo is Creature ownedCreature)
+                {
+                    ownedCreature.WorldEventOwned = true;
+
+                    if (kind == WorldEventSpawnKind.Add)
+                        ownedCreature.WorldEventAddRun = evt;
+                }
+
                 if (!CountsAsLive(kind))
                 {
                     // Decor, npcs and inert objectives: their own bookkeeping, and none of the creature
@@ -4160,6 +4302,10 @@ namespace ACE.Server.WorldEvents
                 {
                     bossGuid = creature.Guid.Full;
 
+                    // Recorded on the creature itself: Finish nulls P_WorldEvent, after which the run's boss lookup is
+                    // unreachable from the creature, and a boss killed in the claim window must still keep its corpse.
+                    creature.WorldEventBoss = true;
+
                     boss = creature;
                     bossAuthoredStartingValue = authoredStartingValue;
                     bossAuthoredBaseMax = authoredBaseMax;
@@ -4197,6 +4343,24 @@ namespace ACE.Server.WorldEvents
         }
 
         /// <summary>
+        /// Keep or remove one generated add (pure). A <paramref name="walled"/> add (behind a house barrier) is never adopted
+        /// and is removed; otherwise it is kept when <paramref name="adopt"/> takes it, and counted stray and removed when
+        /// the run is already cleaning up.
+        /// </summary>
+        internal static void SettleGeneratedAdd(bool walled, Func<bool> adopt, Action countStray, Action remove)
+        {
+            if (!walled)
+            {
+                if (adopt())
+                    return;
+
+                countStray();
+            }
+
+            remove();
+        }
+
+        /// <summary>
         /// Takes ownership of an object a generator belonging to this run put into the world (2026-09-05).
         /// Called from WorldObject.OnGeneration by way of WorldEventManager.OnGeneratedIntoWorld, i.e. from
         /// inside EnterWorld on a landblock action queue - the object is already placed by the time this
@@ -4219,11 +4383,23 @@ namespace ACE.Server.WorldEvents
             if (evt == null || wo == null)
                 return;
 
-            bool adopted;
+            // A generator scatters its children around the parent, which can reach over a house barrier: such an add is
+            // removed. What the generator does next depends on the profile's WhenCreate, because the removal reaches it as
+            // Destruction: a Destruction, PickUp or Undef profile spawns a replacement after its Delay (at a freshly drawn
+            // spot, removed again if that is walled too); a Death profile keeps the slot filled and never replaces it.
+            // Roster creature generators use all of Destruction, PickUp and Death. Either way adds count for nothing.
+            var walled = WorldEventHouseBarrier.Blocks(wo.Location);
+            var remove = false;
 
             try
             {
-                adopted = Adopt(evt, wo, WorldEventSpawnKind.Add);
+                SettleGeneratedAdd(walled, () => Adopt(evt, wo, WorldEventSpawnKind.Add),
+                    () =>
+                    {
+                        lock (sync)
+                            addsStray++;
+                    },
+                    () => remove = true);
             }
             catch (Exception ex)
             {
@@ -4231,11 +4407,11 @@ namespace ACE.Server.WorldEvents
                 return;
             }
 
-            if (adopted)
+            if (!remove)
                 return;
 
-            lock (sync)
-                addsStray++;
+            if (walled)
+                log.Debug($"[WORLDEVENT] run={evt.RunId} generated add wcid={wo.WeenieClassId} at {wo.Location?.ToLOCString()} is behind a house barrier; removed");
 
             var landblock = wo.CurrentLandblock;
 
@@ -4254,6 +4430,13 @@ namespace ACE.Server.WorldEvents
             {
                 log.Error($"[WORLDEVENT] run={evt.RunId} could not destroy the late generated add guid=0x{wo.Guid.Full:X8}", ex);
             }
+        }
+
+        /// <summary>Random.Next(count) from this spawner's own rng, for the house barrier's choice among open spots.</summary>
+        private int NextBarrierPick(int count)
+        {
+            lock (sync)
+                return rng.Next(count);
         }
 
         private Position NextJitter(Position basePosition, float metres = RetryJitterMetres)

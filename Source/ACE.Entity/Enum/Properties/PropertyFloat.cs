@@ -540,8 +540,9 @@ namespace ACE.Entity.Enum.Properties
         // Custom Summons: on a Tank summon pet, the interval in seconds between its taunt pulses.
         SummonTauntInterval             = 9021,
 
-        // Cloak Mantle: on a cloak (or the Amplifier gem that stamps it), the fraction its existing proc's MAGNITUDE is
-        // raised by (0.25 = +25%, factor 1 + value); never chance or cooldown. PvE only.
+        // Cloak Mantle: on a cloak (or the Amplifier gem that stamps it), the fraction its existing proc is amplified by
+        // (0.25 = +25%, factor 1 + value): magnitude, or DURATION for a multiplicative debuff proc; never chance or
+        // cooldown. PvE only.
         CloakProcAmplifier              = 9022,
 
         // Knot treasure tables (ACE.Server.KnotLoot): Harbinger's Guard trait position u in [0,1] on the Harbinger wands and heavy weapons.

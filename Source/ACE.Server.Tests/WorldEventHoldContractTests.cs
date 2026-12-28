@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 
 using ACE.Server.WorldEvents;
@@ -174,21 +175,60 @@ namespace ACE.Server.Tests
             Assert.AreEqual(0, run.RecentHealers(200).Count);
         }
 
+        /// <summary>
+        /// Eight dedicated writer threads, released together, race three readers on the run's view members. The race is
+        /// the lock around the healer dictionary and it shows within the first few hundred writes (removing that lock
+        /// fails this test every time), so the earlier 64 x 200 volume bought nothing: RecentHealers sorts every healer
+        /// under the lock, which made the run quadratic, 2 to 3 s on a many-core box and a median of 2.1 s (worst 11.4 s)
+        /// across 136 CI runs. This form measured 0.12 to 1 s across boxes (0.12-0.27 s pinned to 2 cores, 0.229 s on
+        /// the CI runner, up to 1 s on a loaded shared build machine).
+        /// </summary>
         [TestMethod]
         public void Run_ViewMembers_AreSafeUnderConcurrentWritersAndReaders()
         {
+            const int writers = 8;
+            const int perWriter = 250;
+
             var run = new WorldEventHoldRun(1);
             var boss = BareCreature();
             var errors = 0;
+            var writersDone = 0;
 
-            Parallel.For(0, 64, i =>
+            // dedicated readers keep RecentHealers (sort + stale removal under the lock) racing the writers
+            var readers = Enumerable.Range(0, 3).Select(r => Task.Factory.StartNew(() =>
             {
                 try
                 {
-                    for (var n = 0; n < 200; n++)
+                    // Yield between reads: back-to-back sorts under the lock starve the writers on a small runner.
+                    while (Volatile.Read(ref writersDone) == 0)
+                    {
+                        _ = run.RecentHealers(101);
+                        Thread.Yield();
+                    }
+                }
+                catch
+                {
+                    System.Threading.Interlocked.Increment(ref errors);
+                }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+
+            // One thread per writer (not Parallel.For, which sizes its worker count from the machine and so does not
+            // promise the writers overlap), all held on a start gate so the writes begin together.
+            using var start = new ManualResetEventSlim(false);
+
+            var writerTasks = Enumerable.Range(0, writers).Select(i => Task.Factory.StartNew(() =>
+            {
+                try
+                {
+                    start.Wait();
+
+                    for (var n = 0; n < perWriter; n++)
                     {
                         run.NoteKnightHealer((uint)(i * 1000 + n + 1), 100);
-                        _ = run.RecentHealers(101);
+                        // RecentHealers sorts every healer under the run's lock, so calling it on every pass makes the
+                        // test quadratic; every tenth pass still interleaves it with the writes.
+                        if (n % 10 == 0)
+                            _ = run.RecentHealers(101);
                         _ = run.FinaleEnrageMult(boss, 100);
                         _ = run.Tuning.HealerMemorySeconds;
                         _ = run.Knights.Count;
@@ -201,10 +241,17 @@ namespace ACE.Server.Tests
                 {
                     System.Threading.Interlocked.Increment(ref errors);
                 }
-            });
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+
+            start.Set();
+            var writersFinished = Task.WaitAll(writerTasks, TimeSpan.FromSeconds(60));
+
+            Volatile.Write(ref writersDone, 1);
+            Assert.IsTrue(Task.WaitAll(readers, TimeSpan.FromSeconds(30)), "the readers did not stop");
+            Assert.IsTrue(writersFinished, "the writers did not finish");
 
             Assert.AreEqual(0, errors);
-            Assert.AreEqual(64 * 200, run.RecentHealers(101).Count, "no write was lost");
+            Assert.AreEqual(writers * perWriter, run.RecentHealers(101).Count, "no write was lost");
         }
 
         [TestMethod]

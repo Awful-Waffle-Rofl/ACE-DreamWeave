@@ -21,13 +21,36 @@ using ACE.Server.Network.Managers;
 
 namespace ACE.Server.Network
 {
-    public class Session
+    public partial class Session
     {
         private static readonly ILog log = LogManager.GetLogger(System.Reflection.MethodBase.GetCurrentMethod().DeclaringType);
 
         public IPEndPoint EndPointC2S { get; }
 
         public IPEndPoint EndPointS2C { get; private set; }
+
+        /// <summary>
+        /// The client's real IP address, which every per-IP policy reads (session cap, account IPs, IP limit households,
+        /// reward, World Event and puzzle keys). For a session from a Server.Network.TrustedProxyAddresses relay it is the
+        /// Simple Proxy Protocol header's client address; otherwise it is EndPointC2S.Address. Set once, in the
+        /// constructor. EndPointC2S stays the transport endpoint (the relay's, when proxied).
+        /// </summary>
+        public IPAddress ClientAddress { get; }
+
+        /// <summary>The proxy header received on the C2S listener, echoed in front of every reply sent there. Null when not proxied.</summary>
+        public SimpleProxyProtocolHeader ProxyHeaderC2S { get; }
+
+        /// <summary>The proxy header received with the ConnectResponse on the S2C listener, echoed in front of every reply sent there.</summary>
+        public SimpleProxyProtocolHeader ProxyHeaderS2C { get; private set; }
+
+        /// <summary>True when this session arrived through a trusted proxy.</summary>
+        public bool ViaProxy => ProxyHeaderC2S != null;
+
+        /// <summary>
+        /// ClientAddress for displays and log lines: the bare address, exactly as EndPointC2S.Address printed before, or
+        /// "203.0.113.7 via proxy 172.30.0.10:50000" for a proxied session. Empty when there is no address.
+        /// </summary>
+        public string ClientAddressText => ViaProxy ? $"{ClientAddress} via proxy {EndPointC2S}" : ClientAddress?.ToString();
 
         public NetworkSession Network { get; set; }
 
@@ -145,9 +168,13 @@ namespace ACE.Server.Network
         /// <summary>When this session object was created (the client's first packet). Logging only.</summary>
         public DateTime CreatedUtc { get; } = DateTime.UtcNow;
 
-        public Session(ConnectionListener connectionListener, IPEndPoint endPoint, ushort clientId, ushort serverId)
+        /// <param name="proxyHeader">The Simple Proxy Protocol header the session's first datagram carried, or null when the
+        /// endpoint is not a trusted proxy. Login rejections build a temporary session with it, so they carry it too.</param>
+        public Session(ConnectionListener connectionListener, IPEndPoint endPoint, ushort clientId, ushort serverId, SimpleProxyProtocolHeader proxyHeader = null)
         {
             EndPointC2S = endPoint;
+            ProxyHeaderC2S = proxyHeader;
+            ClientAddress = proxyHeader?.ClientAddress ?? endPoint?.Address;
             Network = new NetworkSession(this, connectionListener, clientId, serverId);
         }
 
@@ -469,8 +496,10 @@ namespace ACE.Server.Network
         }
 
 
-        public void SetS2CEndpoint(IPEndPoint endPoint)
+        /// <summary>Sets the S2C endpoint and the proxy header that arrived with the ConnectResponse (null when not proxied).</summary>
+        public void SetS2CEndpoint(IPEndPoint endPoint, SimpleProxyProtocolHeader proxyHeader)
         {
+            ProxyHeaderS2C = proxyHeader;
             EndPointS2C = endPoint;
         }
       

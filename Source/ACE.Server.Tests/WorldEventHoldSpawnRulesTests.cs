@@ -92,20 +92,20 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void FinaleBossFallback_TakesTheMemberNearestTheEliteCentre_NeverANamedBoss()
+        public void FinaleBossFallback_TakesTheHighestMember_NeverANamedBoss_WhateverTheCrowd()
         {
             var members = new List<FamilyMember>
             {
                 new FamilyMember { Wcid = 1, Level = 40, Role = 0 },
                 new FamilyMember { Wcid = 2, Level = 98, Role = 1 },
                 new FamilyMember { Wcid = 3, Level = 102, Role = 0 },
-                new FamilyMember { Wcid = 4, Level = 100, Role = WorldEventRosterSelector.NamedBossRole },
+                new FamilyMember { Wcid = 4, Level = 500, Role = WorldEventRosterSelector.NamedBossRole },
+                new FamilyMember { Wcid = 5, Level = 102, Role = 0 },
             };
 
-            Assert.AreEqual(3u, WorldEventRosterSelector.FinaleBossFallbackMember(members, 100).Wcid, "98 and 102 tie at 2 levels: the higher one");
-            Assert.AreEqual(1u, WorldEventRosterSelector.FinaleBossFallbackMember(members, 10).Wcid);
-            Assert.IsNull(WorldEventRosterSelector.FinaleBossFallbackMember(new[] { members[3] }, 100), "a named boss only: none");
-            Assert.IsNull(WorldEventRosterSelector.FinaleBossFallbackMember(null, 100));
+            Assert.AreEqual(3u, WorldEventRosterSelector.FinaleBossFallbackMember(members).Wcid, "102 ties between 3 and 5: the lower wcid; the level-500 named boss is never picked");
+            Assert.IsNull(WorldEventRosterSelector.FinaleBossFallbackMember(new[] { members[3] }), "a named boss only: none");
+            Assert.IsNull(WorldEventRosterSelector.FinaleBossFallbackMember(null));
         }
 
         [TestMethod]
@@ -201,6 +201,8 @@ namespace ACE.Server.Tests
         {
             Assert.AreEqual(120, WorldEventHoldRules.MovedSlotLevel(100, 20, -1));
             Assert.AreEqual(WorldEventRosterSelector.MaxConsideredLevel, WorldEventHoldRules.MovedSlotLevel(WorldEventRosterSelector.MaxConsideredLevel - 5, 20, -1));
+            Assert.AreEqual(WorldEventRosterSelector.LegacyBandCeiling, WorldEventHoldRules.MovedSlotLevel(WorldEventRosterSelector.LegacyBandCeiling - 5, 20, -1),
+                "a slot at or below 400 never moves past the 400 it was capped at before the 600 raise");
             Assert.AreEqual(1, WorldEventHoldRules.MovedSlotLevel(5, -20, -1));
             Assert.AreEqual(-1, WorldEventHoldRules.MovedSlotLevel(-1, 20, -1));
             Assert.AreEqual(100, WorldEventHoldRules.MovedSlotLevel(100, 0, -1));
@@ -348,9 +350,9 @@ namespace ACE.Server.Tests
                 new FamilyMember { Wcid = 3, Level = 90 },
             };
 
-            CollectionAssert.AreEqual(new uint[] { 2 }, WorldEventRangedMembers.Pool(members, new LevelBand(45, 55), m => m.Wcid >= 2));
-            CollectionAssert.AreEqual(new uint[] { 3 }, WorldEventRangedMembers.Pool(members, new LevelBand(45, 55), m => m.Wcid == 3), "none in band: every ranged member");
-            Assert.AreEqual(0, WorldEventRangedMembers.Pool(members, new LevelBand(45, 55), m => false).Count);
+            CollectionAssert.AreEqual(new uint[] { 2, 3 }, WorldEventRangedMembers.Pool(members, m => m.Wcid >= 2), "every ranged member, whatever its level");
+            CollectionAssert.AreEqual(new uint[] { 3 }, WorldEventRangedMembers.Pool(members, m => m.Wcid == 3));
+            Assert.AreEqual(0, WorldEventRangedMembers.Pool(members, m => false).Count);
         }
     }
 }

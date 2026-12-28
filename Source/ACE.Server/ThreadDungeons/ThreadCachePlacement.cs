@@ -60,6 +60,12 @@ namespace ACE.Server.ThreadDungeons
 
         public static readonly IReadOnlyList<float> RingRadii = new[] { 1.5f, 3.0f };
 
+        /// <summary>The Wandering Peddler forms at least this far from a Thread Exit when the space allows.</summary>
+        public const float PeddlerExitClearance = 5.0f;
+
+        /// <summary>The extra ring radii the peddler tries, beyond <see cref="RingRadii"/>.</summary>
+        public static readonly IReadOnlyList<float> PeddlerRingRadii = new[] { 5.0f, 7.0f };
+
         /// <summary>
         /// Stage 1: 2 m in front. Stage 2: 8 headings at 1.5 m and 3 m, nearest to the facing first (equal
         /// offsets: positive first; within a heading, 1.5 m first). Stage 3: curated points on the owner's
@@ -102,6 +108,52 @@ namespace ACE.Server.ThreadDungeons
             TryAdd(result, new CacheCandidate(CacheCandidateStage.OwnerSpot, ownerCell, ownerX, ownerY, ownerZ, ownerQZ, ownerQW, recomputeCell: false), exclusions);
 
             return result;
+        }
+
+        /// <summary>Outdoor landblock side in metres; a local X or Y outside [0, 192) is off the landblock.</summary>
+        public const float LandblockSide = 192.0f;
+
+        /// <summary>True when a landblock-local (x, y) lies inside [0, 192) on both axes. Pure.</summary>
+        public static bool IsWithinLandblock(float x, float y)
+            => x >= 0f && x < LandblockSide && y >= 0f && y < LandblockSide;
+
+        /// <summary>
+        /// The Wandering Peddler's candidate order: <see cref="BuildCandidates"/> plus extra rings at
+        /// <see cref="PeddlerRingRadii"/> (inserted after the existing rings), then every candidate at least
+        /// <see cref="PeddlerExitClearance"/> from the nearest exit first (original relative order), then the rest
+        /// farthest-from-an-exit first (stable). No exits: the extra rings are the only difference. Pure.
+        /// </summary>
+        public static List<CacheCandidate> OrderPeddlerCandidates(uint ownerCell, float x, float y, float z, float qz, float qw,
+            IReadOnlyList<DungeonSpawnPointDef> curated, IReadOnlyList<(float X, float Y, float Z)> exclusions,
+            IReadOnlyList<(float X, float Y, float Z)> exits)
+        {
+            var baseList = BuildCandidates(ownerCell, x, y, z, qz, qw, curated, exclusions);
+
+            var heading = Math.Atan2(2 * qw * qz, 1 - 2 * qz * qz);
+            var step = 2 * Math.PI / RingHeadings;
+            var extra = new List<CacheCandidate>();
+
+            foreach (var k in RingStepOrder())
+            {
+                foreach (var radius in PeddlerRingRadii)
+                    TryAdd(extra, Offset(CacheCandidateStage.Ring, ownerCell, x, y, z, qz, qw, heading + k * step, radius), exclusions);
+            }
+
+            var at = baseList.FindIndex(c => c.Stage > CacheCandidateStage.Ring);
+            baseList.InsertRange(at < 0 ? baseList.Count : at, extra);
+
+            if (exits == null || exits.Count == 0)
+                return baseList;
+
+            double NearestExit(CacheCandidate c)
+                => exits.Min(e => Math.Sqrt(DistanceSquared(c.X, c.Y, c.Z, e.X, e.Y, e.Z)));
+
+            var scored = baseList.Select(c => (Candidate: c, Dist: NearestExit(c))).ToList();
+
+            var clear = scored.Where(t => t.Dist >= PeddlerExitClearance).Select(t => t.Candidate);
+            var near = scored.Where(t => t.Dist < PeddlerExitClearance).OrderByDescending(t => t.Dist).Select(t => t.Candidate);
+
+            return clear.Concat(near).ToList();
         }
 
         /// <summary>0, +1, -1, +2, -2, +3, -3, +4: heading steps by angular distance from the facing.</summary>

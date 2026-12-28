@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Threading;
 
 using ACE.Common;
 using ACE.Entity.Enum.Properties;
@@ -129,6 +130,101 @@ namespace ACE.Server.WorldEvents
             return true;
         }
 
+        /// <summary>The two operator switches the claim inputs read, taken once so a caller can gather inputs for many characters.</summary>
+        internal readonly record struct ClaimSettings(bool PresencePayoutEnabled, bool ParticipationPayoutEnabled);
+
+        /// <summary>The two PropertyManager reads of the claim pipeline, outside any lock (neither touches event state).</summary>
+        internal static ClaimSettings ReadClaimSettings()
+        {
+            return new ClaimSettings(
+                PropertyManager.GetBool("world_events_presence_payout_enabled", true).Item,
+                PropertyManager.GetBool("world_events_participation_payout_enabled").Item);
+        }
+
+        /// <summary>
+        /// Every plain value the eligibility stage reads for one claimant, moved verbatim out of <see cref="Handle"/>.
+        /// The participation switch is consulted only while the presence switch is off, exactly as before.
+        /// <paramref name="recordsSnapshot"/> is an optional <see cref="WorldEventParticipation.Records"/> snapshot a caller that walks many
+        /// claimants takes once; null (the claim handler) reads a fresh snapshot, exactly as before.
+        /// </summary>
+        internal static ClaimInputs GatherClaimInputs(WorldEvent evt, uint characterGuid, Defs.RewardDef reward, WorldEventClaimPolicy policy, bool paysSuccess, ClaimSettings settings,
+            IEnumerable<ParticipantRecord> recordsSnapshot = null)
+        {
+            // Participation payout (repo owner decision, 2026-09-07; widened 2026-10-04): a claimant who
+            // neither dealt damage to nor took damage from a run creature during the fight - so has no
+            // ledger record at all - gets the reward axis's coal booby prize instead of the outcome crate,
+            // never a different set of claimants (2.7's claim gate above is unchanged). Neither read touches
+            // event state, so both stay OUTSIDE the lock, next to the other PropertyManager reads and the
+            // account sibling snapshot. A null ledger (should not happen - WorldEvent always constructs one -
+            // but guarded anyway) reads as "credit unknown", which resolves to hasCredit true so the fallback
+            // is fail-open toward the ordinary crate, never toward coal.
+            //
+            // Presence payout (repo owner rulings 2026-10-19): while world_events_presence_payout_enabled is on,
+            // presence inside the arena REPLACES the credit rule - a known presence of 0 pays coal, anything else
+            // pays the outcome crate, stamped below with its multiplier. Switched off, ResolvePresencePayout says
+            // UsesCreditRule and the credit rule runs exactly as it did before. The ledger read is lock-protected
+            // inside WorldEventPresence and the window is closed by the time the run reaches Rewarding, so the
+            // answer is stable for the whole claim window.
+            //
+            // The threshold inputs (present seconds, damage share) are read only while their threshold is on.
+            var presencePayoutEnabled = settings.PresencePayoutEnabled;
+            var presenceFraction = 0.0;
+            var presenceKnown = presencePayoutEnabled && evt.Presence != null && evt.Presence.TryGetFraction(characterGuid, out presenceFraction);
+
+            var creditEnabled = false;
+            var hasCredit = true;
+
+            if (!presencePayoutEnabled)
+            {
+                creditEnabled = settings.ParticipationPayoutEnabled;
+                hasCredit = WorldEventParticipation.HasCreditOrUnknown(evt.Participation, characterGuid);
+            }
+
+            var presentSeconds = 0.0;
+            var presentSecondsKnown = policy.Thresholds.PresenceOn && evt.Presence != null && evt.Presence.TryGetPresentSeconds(characterGuid, out presentSeconds);
+
+            var damageShare = 0.0;
+            var damageShareKnown = policy.Thresholds.ContributionOn && evt.Participation != null
+                && WorldEventClaimRules.TryComputeDamageShare(recordsSnapshot ?? evt.Participation.Records, characterGuid, out damageShare);
+
+            return new ClaimInputs
+            {
+                PresenceEnabled = presencePayoutEnabled,
+                PresenceKnown = presenceKnown,
+                PresenceFraction = presenceFraction,
+                PresentSecondsKnown = presentSecondsKnown,
+                PresentSeconds = presentSeconds,
+                CreditEnabled = creditEnabled,
+                HasCredit = hasCredit,
+                DamageShareKnown = damageShareKnown,
+                DamageShare = damageShare,
+                PaysSuccess = paysSuccess,
+                CoalWcid = reward.CoalWcid,
+                Policy = policy
+            };
+        }
+
+        /// <summary>
+        /// True when <paramref name="characterGuid"/> would be paid the OUTCOME crate by a Weave Cache claim right now: not withheld by a
+        /// quiet private run, the pipeline does not refuse the outcome, and the claimant is not paid coal. Same stages, same inputs as
+        /// <see cref="Handle"/> (the gates on account, IP and character are not evaluated here: they depend on who claims first), and the axis has a crate for the outcome.
+        /// Reads only the run's ledgers and the two switches in <paramref name="settings"/>; touches no world object.
+        /// </summary>
+        internal static bool QualifiesForReward(WorldEvent evt, uint characterGuid, Defs.RewardDef reward, WorldEventClaimPolicy policy, ClaimSettings settings,
+            IEnumerable<ParticipantRecord> recordsSnapshot = null)
+        {
+            if (evt == null || reward == null || evt.ExcludesFromRewards(characterGuid))
+                return false;
+
+            var inputs = GatherClaimInputs(evt, characterGuid, reward, policy, WorldEvent.PaysSuccessCrate(evt.Outcome), settings, recordsSnapshot);
+            var payout = WorldEventClaimRules.ResolvePayout(WorldEventClaimRules.ResolveEligibility(inputs), reward, evt.Outcome, policy);
+
+            // Handle refuses a payout whose crate wcid is 0 (a misconfigured axis) before it gives anything, so such a claimant is no qualifier.
+            return payout.Denial == ClaimDenial.None && !payout.PayCoal && payout.CrateWcid != 0;
+        }
+
+        private static int keyClampLogged;
+
         private static bool Handle(WorldObject cache, Player player)
         {
             var runId = cache.GetProperty(PropertyInt.WorldEventId);
@@ -154,7 +250,7 @@ namespace ACE.Server.WorldEvents
 
             var characterGuid = player.Guid.Full;
             var accountId = player.Session?.AccountId ?? 0;
-            var ip = player.Session?.EndPointC2S?.Address?.ToString();
+            var ip = player.Session?.ClientAddress?.ToString();
             var householdKey = IpLimitManager.HouseholdKey(player.Session);
 
             // 1. The window. Rewarding is the only state a claim is legal in, and ClaimWindowEndsAt is set
@@ -192,58 +288,13 @@ namespace ACE.Server.WorldEvents
             var policy = ClaimPolicyFor(evt);
             var paysSuccess = WorldEvent.PaysSuccessCrate(evt.Outcome);
 
-            // Participation payout (repo owner decision, 2026-09-07; widened 2026-10-04): a claimant who
-            // neither dealt damage to nor took damage from a run creature during the fight - so has no
-            // ledger record at all - gets the reward axis's coal booby prize instead of the outcome crate,
-            // never a different set of claimants (2.7's claim gate above is unchanged). Neither read touches
-            // event state, so both stay OUTSIDE the lock, next to the other PropertyManager reads and the
-            // account sibling snapshot. A null ledger (should not happen - WorldEvent always constructs one -
-            // but guarded anyway) reads as "credit unknown", which resolves to hasCredit true so the fallback
-            // is fail-open toward the ordinary crate, never toward coal.
-            //
-            // Presence payout (repo owner rulings 2026-10-19): while world_events_presence_payout_enabled is on,
-            // presence inside the arena REPLACES the credit rule - a known presence of 0 pays coal, anything else
-            // pays the outcome crate, stamped below with its multiplier. Switched off, ResolvePresencePayout says
-            // UsesCreditRule and the credit rule runs exactly as it did before. The ledger read is lock-protected
-            // inside WorldEventPresence and the window is closed by the time the run reaches Rewarding, so the
-            // answer is stable for the whole claim window.
-            //
-            // The threshold inputs (present seconds, damage share) are read only while their threshold is on.
-            var presencePayoutEnabled = PropertyManager.GetBool("world_events_presence_payout_enabled", true).Item;
-            var presenceFraction = 0.0;
-            var presenceKnown = presencePayoutEnabled && evt.Presence != null && evt.Presence.TryGetFraction(characterGuid, out presenceFraction);
-
-            var creditEnabled = false;
-            var hasCredit = true;
-
-            if (!presencePayoutEnabled)
-            {
-                creditEnabled = PropertyManager.GetBool("world_events_participation_payout_enabled").Item;
-                hasCredit = WorldEventParticipation.HasCreditOrUnknown(evt.Participation, characterGuid);
-            }
-
-            var presentSeconds = 0.0;
-            var presentSecondsKnown = policy.Thresholds.PresenceOn && evt.Presence != null && evt.Presence.TryGetPresentSeconds(characterGuid, out presentSeconds);
-
-            var damageShare = 0.0;
-            var damageShareKnown = policy.Thresholds.ContributionOn && evt.Participation != null
-                && WorldEventClaimRules.TryComputeDamageShare(evt.Participation.Records, characterGuid, out damageShare);
-
-            var eligibility = WorldEventClaimRules.ResolveEligibility(new ClaimInputs
-            {
-                PresenceEnabled = presencePayoutEnabled,
-                PresenceKnown = presenceKnown,
-                PresenceFraction = presenceFraction,
-                PresentSecondsKnown = presentSecondsKnown,
-                PresentSeconds = presentSeconds,
-                CreditEnabled = creditEnabled,
-                HasCredit = hasCredit,
-                DamageShareKnown = damageShareKnown,
-                DamageShare = damageShare,
-                PaysSuccess = paysSuccess,
-                CoalWcid = reward.CoalWcid,
-                Policy = policy
-            });
+            // The participation, presence, threshold and damage-share inputs are gathered by GatherClaimInputs (shared with
+            // the Test Your Might hand-off, so a contest qualifier is exactly a Weave Cache claimant who would be paid the
+            // outcome crate). Its comment carries the rules; nothing about them changed in the extraction.
+            var claimInputs = GatherClaimInputs(evt, characterGuid, reward, policy, paysSuccess, ReadClaimSettings());
+            var eligibility = WorldEventClaimRules.ResolveEligibility(claimInputs);
+            var presenceKnown = claimInputs.PresenceKnown;
+            var presenceFraction = claimInputs.PresenceFraction;
 
             var payout = WorldEventClaimRules.ResolvePayout(eligibility, reward, evt.Outcome, policy);
 
@@ -265,6 +316,39 @@ namespace ACE.Server.WorldEvents
             }
 
             var payCoal = payout.PayCoal;
+
+            // Claim bonus (owner request 2026-12-09): a claimant who is paid a crate (success OR the consolation crate of a failed
+            // event, owner ruling 2026-12-09) also gets experience on the Drift curve (plus luminance of a small fraction of that XP, world_events_claim_xp_luminance_fraction, like the Drift claims) and, when the run latched trash corpses OFF,
+            // legendary key uses, both prorated by presence (WorldEventClaimBonus). The keys stand in for the corpses trash no longer
+            // leaves; the XP does not depend on that latch. Decided here from plain values, BEFORE the lock, like every other stage.
+            // An unknown presence (the presence rule is off, or no record for this character) pays nothing extra and says so in the
+            // log. Coal, and a coal that fell back to the crate, never reach it (Pays reads the DECISION).
+            var bonusXpOn = false;
+            var bonusParticipation = 0.0;
+            var bonusKeyUses = 0L;
+            var keysGiven = 0L;
+            var keysBanked = 0L;
+
+            if (WorldEventClaimBonus.Pays(payout.PayCoal))
+            {
+                bonusXpOn = PropertyManager.GetBool("world_events_claim_xp_enabled", true).Item;
+
+                var keyMaxConfigured = PropertyManager.GetLong("world_events_claim_key_uses", WorldEventClaimBonus.DefaultKeyUses).Item;
+                var keyMax = WorldEventClaimBonus.ClampKeyMax(keyMaxConfigured);
+
+                if (keyMax != keyMaxConfigured && Interlocked.Exchange(ref keyClampLogged, 1) == 0)
+                    log.Warn($"[WORLDEVENT] world_events_claim_key_uses is {keyMaxConfigured}; clamped to {WorldEventClaimBonus.MaxKeyUsesCeiling} (keys are not stackable)");
+
+                if (presenceKnown)
+                {
+                    bonusParticipation = WorldEventClaimBonus.ClampParticipation(presenceFraction);
+
+                    if (WorldEventClaimBonus.PaysKeys(payout.PayCoal, evt.TrashCorpseless))
+                        bonusKeyUses = WorldEventClaimBonus.KeyUses(bonusParticipation, keyMax);
+                }
+                else if (bonusXpOn || keyMax > 0)
+                    log.Info($"[WORLDEVENT] run={evt.RunId} claim-bonus char={player.Name} guid=0x{characterGuid:X8} skipped=presence-unknown");
+            }
 
             // Bonus crates (owner ruling 2026-11-01). A run outside a chain is its own final stage. Empty for every
             // reward profile that ships today.
@@ -389,6 +473,12 @@ namespace ACE.Server.WorldEvents
                         // room precheck above makes a failure here rare (a unique item, a template gate); one that
                         // fails or throws is logged and dropped, and the claim stays marked.
                         extrasGiven = GiveExtras(evt, cache, player, extras);
+
+                        // The keys, still inside the lock and after the mark, so a retry can never pay them twice. They are NOT part
+                        // of the room precheck above: as many as fit are created and the rest is banked (GiveLegendaryKeyUses), so a
+                        // crowded pack never refuses the crate.
+                        if (bonusKeyUses > 0 && !payCoal)
+                            (keysGiven, keysBanked) = GiveClaimKeys(evt, player, bonusKeyUses);
                     }
                 }
             }
@@ -472,6 +562,36 @@ namespace ACE.Server.WorldEvents
                     TrySendTransientError(player, presenceMessage);
             }
 
+            // Claim XP (WorldEventClaimBonus), outside the lock: the claim is already marked, so it cannot be paid twice. A player
+            // GrantXP would drop (mule, PvP template, Olthoi) is skipped, so no XP is reported that was not credited. Paid
+            // through the plain quest XP path (xp_modifier and quest_xp_modifier apply, like the Drift claims). A throw here
+            // must not undo a claim that is already granted, so it is logged and the claim carries on.
+            var xpGranted = 0L;
+            var lumGranted = 0L;
+
+            if (bonusXpOn && bonusParticipation > 0 && !payCoal && player.CanReceiveXpGrant)
+            {
+                try
+                {
+                    var anchor = (int)Math.Max(0, Math.Min(int.MaxValue, PropertyManager.GetLong("world_events_claim_xp_anchor_level", WorldEventClaimBonus.DefaultAnchorLevel).Item));
+                    var growth = PropertyManager.GetDouble("world_events_claim_xp_growth", WorldEventClaimBonus.DefaultGrowth).Item;
+
+                    var lumFraction = WorldEventClaimBonus.ClampLuminanceFraction(PropertyManager.GetDouble("world_events_claim_xp_luminance_fraction", WorldEventClaimBonus.DefaultLuminanceFraction).Item);
+
+                    xpGranted = player.GrantDecayingLevelXp(anchor, growth, 0, lumFraction, bonusParticipation);
+                    lumGranted = ACE.Server.Entity.EnlightenmentXpCurve.LuminanceFromXp(xpGranted, lumFraction);
+                }
+                catch (Exception ex)
+                {
+                    log.Error($"[WORLDEVENT] run={evt.RunId} claim xp threw for {player.Name} (0x{characterGuid:X8})", ex);
+                }
+            }
+
+            var bonusMessage = WorldEventClaimBonus.Message(bonusParticipation, xpGranted, keysGiven + keysBanked, keysBanked, lumGranted);
+
+            if (bonusMessage != null)
+                TrySendTransientError(player, bonusMessage);
+
             // payout= is a SEPARATE field appended after result=granted - never fold it into that token, or
             // "result=granted:coal" would break the monitoring queries that parse result= as exactly
             // granted or denied:<ClaimDenial name> (see ClaimDenial's doc comment). The presence suffix
@@ -483,7 +603,7 @@ namespace ACE.Server.WorldEvents
             var presenceLogSuffix = WorldEventClaimRules.PresenceLogSuffix(payout.Presence, stamp);
             var pipelineLogSuffix = WorldEventClaimRules.PipelineLogSuffix(payout, payCoal, extrasGiven, extras.Count);
 
-            log.Info($"[WORLDEVENT] run={evt.RunId} claim char={player.Name} guid=0x{characterGuid:X8} account={accountId} ip={FormatIp(ip)} result=granted payout={(payCoal ? "coal" : "crate")}{presenceLogSuffix}{pipelineLogSuffix}");
+            log.Info($"[WORLDEVENT] run={evt.RunId} claim char={player.Name} guid=0x{characterGuid:X8} account={accountId} ip={FormatIp(ip)} result=granted payout={(payCoal ? "coal" : "crate")}{presenceLogSuffix}{pipelineLogSuffix}{WorldEventClaimBonus.LogSuffix(xpGranted, keysGiven + keysBanked)}");
 
             // Pooled loot (world_events_pooled_loot_enabled): the claimant's share, built into their own chest. AFTER the
             // crate is given and OUTSIDE the claim lock - the fill is a multi-tick chain and must never hold the lock
@@ -499,6 +619,27 @@ namespace ACE.Server.WorldEvents
             WorldEventShareDelivery.TryDeliver(evt, cache, player);
 
             return true;
+        }
+
+        /// <summary>
+        /// Gives the claim's legendary key uses (see <see cref="WorldEventClaimBonus"/>). Called under the claim lock after the
+        /// claim is marked. Returns the uses delivered as keys and the uses banked instead; a throw is logged and reads as
+        /// nothing delivered, because the key creator may have created some keys and guessing a refund could pay twice.
+        /// </summary>
+        private static (long Given, long Banked) GiveClaimKeys(WorldEvent evt, Player player, long uses)
+        {
+            try
+            {
+                var (given, banked, _, _) = player.GiveLegendaryKeyUses(uses);
+
+                return (given, banked);
+            }
+            catch (Exception ex)
+            {
+                log.Error($"[WORLDEVENT] run={evt.RunId} claim keys threw for {player.Name} (0x{player.Guid.Full:X8}) uses={uses}", ex);
+
+                return (0, 0);
+            }
         }
 
         /// <summary>

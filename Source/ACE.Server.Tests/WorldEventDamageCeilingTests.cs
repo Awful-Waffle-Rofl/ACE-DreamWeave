@@ -79,7 +79,8 @@ namespace ACE.Server.Tests
 
         private static DungeonGemSpec Spec(int level, int seed) => new DungeonGemSpec("filos_doom", level, 6, "any", seed, null, 0, 0);
 
-        private static readonly int[] Levels = { 200, 300, 326, 375, 390, 400 };
+        // 450 to 600 are above the Threads 400 knee and past the 500 gem ceiling: the WE baseline still equals the Threads construction.
+        private static readonly int[] Levels = { 200, 300, 326, 375, 390, 400, 450, 500, 550, 600 };
 
         // ---- the baseline ---------------------------------------------------------------------------------------
 
@@ -128,6 +129,33 @@ namespace ACE.Server.Tests
             Assert.IsTrue(at390.Median > 0 && at400.Median > 0, "reach-up projection fields a pool above the authored top");
             Assert.IsTrue(at390.Members.Any(m => m.Placement == DamageCeilingPlacement.Stamped), "positive control: some member is stamped above its authored level");
             Assert.IsTrue(at400.Median >= at390.Median && at390.Median >= at375.Median, $"median rises with level: 375 {at375.Median}, 390 {at390.Median}, 400 {at400.Median}");
+        }
+
+        [TestMethod]
+        public void Baseline_PastTheGemCeiling_IsFiniteAndRises_To600()
+        {
+            // Threads' gem ceiling is 500 (DungeonGemSpec.MaxGemLevel) but its baseline construction carries any level (no clamp), so a
+            // World Events slot at 500 to 600 needs no clamp or extension of its own. With a profile read (the live path: the stat curve
+            // stamps members above the authored top) the median is positive, finite and strictly rising; without one members above the
+            // roster are carried by level alone, so the median only has to stay positive and never fall.
+            var levels = new[] { 400, 450, 500, 550, 600 };
+
+            var stamped = levels.Select(l => (Level: l, Median: WorldEventDamageCeiling.Compute(Tables(), l, ShippedRosterFixture.LevelOf, SyntheticPerHit,
+                SyntheticProfile, null).Median)).ToList();
+            var plain = levels.Select(l => (Level: l, Median: We(l).Median)).ToList();
+            var text = string.Join(", ", stamped.Select(m => $"{m.Level}: {m.Median:0.##}"));
+
+            foreach (var (level, median) in stamped.Concat(plain))
+            {
+                Assert.IsTrue(median > 0, $"level {level}: a median was measured ({text})");
+                Assert.IsFalse(double.IsNaN(median) || double.IsInfinity(median), $"level {level}: finite");
+            }
+
+            for (var i = 1; i < levels.Length; i++)
+            {
+                Assert.IsTrue(stamped[i].Median > stamped[i - 1].Median, $"stamped median rises {stamped[i - 1].Level} -> {stamped[i].Level} ({text})");
+                Assert.IsTrue(plain[i].Median >= plain[i - 1].Median, $"unstamped median never falls {plain[i - 1].Level} -> {plain[i].Level}");
+            }
         }
 
         [TestMethod]
@@ -360,7 +388,7 @@ namespace ACE.Server.Tests
         public void Logging_IsDebugPerCreature_AndOneInfoSummaryPerBatch()
         {
             var lines = Lines("WorldEvents", "WorldEventSpawner.cs");
-            var method = Body(lines, "private DamageCeilingResult ApplyWorldEventDamageCeiling(");
+            var method = Body(lines, "internal static DamageCeilingResult ApplyWorldEventDamageCeiling(");
 
             Assert.IsFalse(method.Contains("log.Info("), "no Info per creature");
             Assert.IsTrue(method.Contains("log.Debug($\"[WORLDEVENT] run={evt?.RunId} damage ceiling wcid="));
@@ -540,7 +568,7 @@ namespace ACE.Server.Tests
         [TestMethod]
         public void SpawnerMethod_GatesBeforeItReadsTheMemoOrWrites()
         {
-            var body = Body(Lines("WorldEvents", "WorldEventSpawner.cs"), "private DamageCeilingResult ApplyWorldEventDamageCeiling(");
+            var body = Body(Lines("WorldEvents", "WorldEventSpawner.cs"), "internal static DamageCeilingResult ApplyWorldEventDamageCeiling(");
 
             int At(string code)
             {
@@ -550,7 +578,7 @@ namespace ACE.Server.Tests
             }
 
             var gate = At("if (!WorldEventDamageCeiling.Applies(upliftDials, kind, named, slotLevel))");
-            var memo = At("WorldEventBandMemo.DamageCeilingFor(tables, slotLevel, () => WorldEventDamageCeiling.ComputeLiveCached(tables, slotLevel))");
+            var memo = At("WorldEventBandMemo.DamageCeilingFor(tables, slotLevel, () => DamageBaselineSource(tables, slotLevel))");
             var apply = At("WorldEventDamageCeiling.Apply(creature, baseline, upliftDials)");
 
             Assert.IsTrue(gate < memo && memo < apply);

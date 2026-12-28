@@ -22,7 +22,7 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
         private const string DieSig = "protected virtual void Die(DamageHistoryInfo lastDamager, DamageHistoryInfo topDamager)";
 
         internal const string FeedsGate = "var feedsProgress = FeedsKillProgressHooks(P_SpeedCourseCreature || P_TrialRep != null);";
-        internal const string FeedsExclusion = "if (P_Gauntlet != null)\n                    feedsProgress = false;";
+        internal const string FeedsExclusion = "if (P_Gauntlet != null)\n                feedsProgress = false;";
         internal const string CorpseTerm = "|| IsGauntletCorpselessDeath(P_Gauntlet != null) ||";
         internal const string TrialHook = "if (P_TrialRep != null)\n                ACE.Server.BalanceTrials.TrialManager.OnTrialCreatureDied(this);";
         internal const string GauntletHook = "if (P_Gauntlet != null)\n                ACE.Server.Avatars.Gauntlet.GauntletSpawner.OnCreatureDied(this);";
@@ -122,8 +122,8 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             Assert.IsNull(FeedsFault(src));
 
             Assert.IsNotNull(FeedsFault(src.Replace(FeedsExclusion, "")), "mutation: the exclusion dropped");
-            Assert.IsNotNull(FeedsFault(src.Replace(FeedsExclusion, "if (P_Gauntlet == null)\n                    feedsProgress = false;")), "mutation: the exclusion inverted");
-            Assert.IsNotNull(FeedsFault(src.Replace(FeedsExclusion, "if (P_Gauntlet != null)\n                    feedsProgress = true;")), "mutation: the exclusion forces true");
+            Assert.IsNotNull(FeedsFault(src.Replace(FeedsExclusion, "if (P_Gauntlet == null)\n                feedsProgress = false;")), "mutation: the exclusion inverted");
+            Assert.IsNotNull(FeedsFault(src.Replace(FeedsExclusion, "if (P_Gauntlet != null)\n                feedsProgress = true;")), "mutation: the exclusion forces true");
 
             // Moved after the vessel hook.
             var vessel = "if (feedsProgress)\n                    killingPlayer.ApplyKillFillVesselCreatureDeath(this);";

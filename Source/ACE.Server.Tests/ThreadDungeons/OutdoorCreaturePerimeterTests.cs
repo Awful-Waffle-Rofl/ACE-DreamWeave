@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 
 using ACE.Entity;
 using ACE.Entity.Enum;
@@ -92,6 +93,22 @@ namespace ACE.Server.Tests.ThreadDungeons
         }
 
         [TestMethod]
+        public void RefusesOutsideDamage_defaults_on_and_false_lets_a_player_past_R_through()
+        {
+            var settings = Def();
+            var threads = new OutdoorCreaturePerimeter(150, 96, R, interior: false, settings);
+            var open = new OutdoorCreaturePerimeter(150, 96, R, interior: false, settings, refusedStrikeLine: null, refusesOutsideDamage: false);
+
+            Assert.IsTrue(threads.RefusesOutsideDamage, "the Threads default must not change");
+            Assert.IsTrue(threads.ShouldRefuseDamage(true, East_Of_Centre(61)), "default: still refuses a player past R");
+
+            Assert.IsFalse(open.RefusesOutsideDamage);
+            Assert.IsFalse(open.ShouldRefuseDamage(true, East_Of_Centre(61)), "false: no refusal even past R");
+            Assert.IsFalse(open.IsValidTarget(true, East_Of_Centre(61)), "false leaves every other rule alone: a player past R is still not a target");
+            Assert.IsTrue(open.ShouldReturnHome(East_Of_Centre(58.01)), "and the creature still goes home");
+        }
+
+        [TestMethod]
         public void The_refusal_line_is_rate_limited_to_one_per_5_s()
         {
             Assert.IsTrue(OutdoorCreaturePerimeter.RefusedStrikeNoticeDue(100, double.NegativeInfinity), "the first refusal");
@@ -176,6 +193,89 @@ namespace ACE.Server.Tests.ThreadDungeons
             Assert.IsFalse(outdoor.P_OutdoorPerimeter.Interior);
             Assert.AreEqual(30.0, outdoor.VisualAwarenessRange.Value, 1e-4, "50 m from the drop: the 45 m drop cap does not bite");
             Assert.IsNull(outdoor.AuralAwarenessRange, "an unauthored aural range is left alone");
+        }
+
+        // ---- the indoor leash floor ----
+
+        private static Creature WithLeash(double? homeRadius)
+        {
+            var creature = Seeded<Creature>(PlayerKillerStatus.NPK, East_Of_Centre(0));
+
+            if (homeRadius.HasValue)
+                creature.HomeRadius = homeRadius.Value;
+
+            return creature;
+        }
+
+        [TestMethod]
+        public void A_dungeon_run_raises_a_short_weenie_leash_to_the_default()
+        {
+            // 1004016 Duskstone Golem authors 15 m for its open-world placements
+            var golem = WithLeash(15);
+
+            ThreadDungeonSpawner.BindToRunPerimeter(golem, null, Point(150, 96));
+
+            Assert.AreEqual(Creature.DefaultHomeRadius, golem.HomeRadius.Value, 1e-6);
+            Assert.AreEqual(Creature.DefaultHomeRadiusSq, golem.HomeRadiusSq, 1e-3, "the value the leash check reads");
+            Assert.IsNull(golem.P_OutdoorPerimeter);
+
+            var pointless = WithLeash(15);
+            ThreadDungeonSpawner.BindToRunPerimeter(pointless, null, null);
+            Assert.AreEqual(Creature.DefaultHomeRadius, pointless.HomeRadius.Value, 1e-6, "no point is needed indoors");
+        }
+
+        [TestMethod]
+        public void A_dungeon_run_keeps_a_longer_leash_and_an_unauthored_one()
+        {
+            var far = WithLeash(500);
+            ThreadDungeonSpawner.RaiseToDefaultHomeRadius(far);
+            Assert.AreEqual(500.0, far.HomeRadius.Value, 1e-6);
+
+            var unauthored = WithLeash(null);
+            ThreadDungeonSpawner.RaiseToDefaultHomeRadius(unauthored);
+            Assert.IsNull(unauthored.HomeRadius, "no row already means the default");
+            Assert.AreEqual(Creature.DefaultHomeRadiusSq, unauthored.HomeRadiusSq, 1e-3);
+        }
+
+        [TestMethod]
+        public void An_outdoor_run_keeps_the_circle_leash_even_when_it_is_shorter_than_the_default()
+        {
+            var golem = WithLeash(15);
+
+            ThreadDungeonSpawner.BindToRunPerimeter(golem, RunPerimeter(), Point(150, 96));
+
+            Assert.IsTrue(2 * R < Creature.DefaultHomeRadius, "control: the circle leash is the shorter one here");
+            Assert.AreEqual(2 * R, golem.HomeRadius.Value, 1e-6);
+        }
+
+        [TestMethod]
+        public void Every_creature_path_binds_the_leash_before_EnterWorld()
+        {
+            var spawner = PooledLootSourceText.Read("Source/ACE.Server/ThreadDungeons/ThreadDungeonSpawner.cs");
+            var once = PooledLootSourceText.MethodBody(spawner, "private static PlaceOutcome TryPlaceOnce(");
+            var floor = Regex.Match(once, @"if \(outdoor != null\)\s*BindToOutdoorPerimeter\(creature, outdoor, p\);\s*else\s*RaiseToDefaultHomeRadius\(creature\);");
+
+            Assert.IsTrue(floor.Success, "the populate chain floors a dungeon creature's leash");
+            Assert.IsTrue(floor.Index < once.IndexOf("creature.EnterWorld()", StringComparison.Ordinal), "before EnterWorld");
+
+            foreach (var (file, signature, bind, enter) in new[]
+            {
+                ("ShrineEncounterType.cs", "private static bool TrySpawnGuardian(", "request.BindToRunPerimeter(creature, entry.Point);", "creature.EnterWorld()"),
+                ("ThreadEncounterPortalWaves.cs", "public Creature TrySpawnEnemy(", "request.BindToRunPerimeter(creature, entry.Point);", "creature.EnterWorld()"),
+                ("GolemEncounterType.cs", "private static void AwakenCore(", "request.BindToRunPerimeter(golem, point);", "golem.EnterWorld()"),
+            })
+            {
+                var body = PooledLootSourceText.MethodBody(PooledLootSourceText.Read("Source/ACE.Server/ThreadDungeons/" + file), signature);
+                var bound = body.IndexOf(bind, StringComparison.Ordinal);
+
+                Assert.IsTrue(bound >= 0 && bound < body.IndexOf(enter, StringComparison.Ordinal), file);
+            }
+
+            // the three sites above go through this forwarder, which must not gain a condition or lose its body
+            var types = PooledLootSourceText.Read("Source/ACE.Server/ThreadDungeons/ThreadEncounterTypes.cs");
+            Assert.IsTrue(Regex.IsMatch(types,
+                @"public void BindToRunPerimeter\(Creature creature, DungeonSpawnPointDef point\)\s*=>\s*ThreadDungeonSpawner\.BindToRunPerimeter\(creature, Context\?\.OutdoorPerimeter, point\);"),
+                "the encounter forwarder passes every creature on to the spawner");
         }
 
         [TestMethod]

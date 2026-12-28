@@ -82,24 +82,20 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
 
                 foreach (var line in lines)
                 {
-                    var shown = string.Format(line, "Abcdefghijklmnopqrstuvwxyzabcdef");
-                    Assert.IsTrue(shown.Length < 200, $"{t}: {shown.Length} chars: {line}");
+                    Assert.IsTrue(line.Length < 200, $"{t}: {line.Length} chars: {line}");
                     Assert.IsTrue(line.All(c => c >= 0x20 && c <= 0x7e), $"{t}: not ASCII: {line}");
                     Assert.IsFalse(line.Contains("--"), $"{t}: a dash: {line}");
-                    Assert.AreEqual(t == FighterVoiceTrigger.LeaderSwitch, line.Contains("{0}"), $"{t}: only the leader switch names the leader: {line}");
+                    Assert.IsFalse(line.Contains('{') || line.Contains('}'), $"{t}: no line names anybody (the fighter follows nobody, owner ruling 2026-12-03): {line}");
                 }
             }
         }
 
         [TestMethod]
-        public void Line_FillsTheLeadersName_AndUsesThePick()
+        public void Line_UsesThePick()
         {
             AvatarFighterVoice.PickIndex = n => n - 1;
 
-            var line = AvatarFighterVoice.Line(FighterVoiceTrigger.LeaderSwitch, "Trial Anvil");
-
-            Assert.AreEqual(string.Format(AvatarFighterVoice.Lines[FighterVoiceTrigger.LeaderSwitch].Last(), "Trial Anvil"), line);
-            StringAssert.Contains(line, "Trial Anvil");
+            Assert.AreEqual(AvatarFighterVoice.Lines[FighterVoiceTrigger.Death].Last(), AvatarFighterVoice.Line(FighterVoiceTrigger.Death));
         }
 
         // ---- the send -----------------------------------------------------------------------------------------------------
@@ -189,7 +185,7 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
         }
 
         [TestMethod]
-        public void LeaderSwitch_NamesTheNewLeader_AllDown_WhenEveryoneIsDead()
+        public void ALostLeader_SaysNothing_AllDown_WhenEveryoneIsDead()
         {
             var a = Named(0x50000021, "Aldric");
             var b = Named(0x50000022, "Brenna");
@@ -202,13 +198,13 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             Assert.AreEqual(0, sent.Count, "the first pick says nothing (the spawn line covers it)");
 
             rows[b.Guid.Full] = new C(b.Guid.Full, 275, false, true);
-            f.RefreshLeader(1.1);
-            Assert.AreEqual(string.Format(AvatarFighterVoice.Lines[FighterVoiceTrigger.LeaderSwitch][0], "Aldric"), sent.Single().Text);
+            Assert.IsTrue(f.RefreshLeader(1.1));
+            Assert.AreSame(a, f.Leader, "fixture: the next member leads");
+            Assert.AreEqual(0, sent.Count, "no line for a new leader: the fighter holds its anchor and follows nobody (owner ruling 2026-12-03)");
 
             rows[a.Guid.Full] = new C(a.Guid.Full, 200, false, true);
             f.RefreshLeader(1.2);
-            Assert.AreEqual(AvatarFighterVoice.Lines[FighterVoiceTrigger.AllDown][0], sent.Last().Text);
-            Assert.AreEqual(2, sent.Count);
+            Assert.AreEqual(AvatarFighterVoice.Lines[FighterVoiceTrigger.AllDown][0], sent.Single().Text, "the all-down line is still spoken");
         }
 
         [TestMethod]

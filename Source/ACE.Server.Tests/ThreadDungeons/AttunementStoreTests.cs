@@ -524,7 +524,7 @@ namespace ACE.Server.Tests.ThreadDungeons
         {
             var store = ThreadDungeonStoreTests.LoadShipped();
             Assert.AreEqual(0, store.Diagnostics.Count, string.Join("\n", store.Diagnostics));
-            Assert.AreEqual(75, store.Attunement.Components.Count);
+            Assert.AreEqual(86, store.Attunement.Components.Count);
         }
 
         /// <summary>
@@ -541,7 +541,7 @@ namespace ACE.Server.Tests.ThreadDungeons
                 .GroupBy(c => c.Type)
                 .ToDictionary(g => g.Key, g => g.Count());
 
-            CollectionAssert.AreEquivalent(RawFragmentRules.SlotCounts.Keys.ToArray(), byType.Keys.ToArray());
+            CollectionAssert.AreEquivalent(RawFragmentRules.BoardSlotCounts.Keys.ToArray(), byType.Keys.ToArray());
 
             // The counts the component table was built to (design doc section 1-6).
             Assert.AreEqual(10, byType["scarab"]);
@@ -550,6 +550,7 @@ namespace ACE.Server.Tests.ThreadDungeons
             Assert.AreEqual(12, byType["taper"]);
             Assert.AreEqual(12, byType["potion"]);
             Assert.AreEqual(11, byType["talisman"]);
+            Assert.AreEqual(11, byType["lure"]);
         }
 
         /// <summary>

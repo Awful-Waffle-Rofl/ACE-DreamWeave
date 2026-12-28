@@ -10,13 +10,14 @@ namespace ACE.Server.WorldEvents.Hold
 {
     /// <summary>
     /// A Hold run view owned by something other than a World Event: the Threads Defense encounter
-    /// (Docs/Threads/ENCOUNTERS.md "Defense"). It lets that encounter reuse the Hold engine (only same-run tagged monsters
+    /// (Docs/Threads/ENCOUNTERS.md "Defense") and the Drift Tier defense (DriftTiers/DriftDefenseRunner). It lets them reuse the Hold engine (only same-run tagged monsters
     /// may hurt the protected target, every such hit lands and is sized by undefended_seconds, the seeker targeting)
     /// through the engine's own interface, without a WorldEvent, a WorldEventHoldRun or the World Events
     /// runtime. It references no Threads type, so the engine never learns who hosts it.
     ///
-    /// What it does not have, by design: no waves, no healing (player heal off, no shrine), no finale boss, no defend pose,
-    /// one participant. The healer, finale and shrine members are no-ops.
+    /// What it does not have, by design: no waves, no finale boss, no defend pose, no shrine, one participant. The healer,
+    /// finale and shrine members are no-ops. Player healing of the protected target is off under the two-argument BuildTuning
+    /// (Threads Defense) and on, held to a per-ten-seconds cap, under the three-argument BuildTuning (the Drift Tier defense).
     ///
     /// THREADING: every member is safe from any thread (the IWorldEventHoldRunView contract). Single values are volatile,
     /// the lists are immutable arrays swapped whole, and nothing here writes a creature.
@@ -72,6 +73,17 @@ namespace ACE.Server.WorldEvents.Hold
                 DefendPoseEnabled = false,
                 RegenPerSecond = 0,
             };
+
+        /// <summary>
+        /// <see cref="BuildTuning(double, double)"/> with player healing of the knight ON, held to
+        /// <paramref name="playerHealCap"/> of its max health per ten seconds (player_heal_cap, the engine's own token bucket);
+        /// 0 or less keeps it off. Every per-participant knob stays as BuildTuning leaves it (0 per participant, no floor, one
+        /// participant), so the knight is static whatever the headcount. The Drift Tier defense. Pure.
+        /// </summary>
+        public static WorldEventHoldTuning BuildTuning(double undefendedSeconds, double minDeathSeconds, double playerHealCap)
+            => playerHealCap > 0 && double.IsFinite(playerHealCap)
+                ? BuildTuning(undefendedSeconds, minDeathSeconds) with { PlayerHealEnabled = true, PlayerHealCap = playerHealCap }
+                : BuildTuning(undefendedSeconds, minDeathSeconds);
 
         public uint RunId { get; }
 

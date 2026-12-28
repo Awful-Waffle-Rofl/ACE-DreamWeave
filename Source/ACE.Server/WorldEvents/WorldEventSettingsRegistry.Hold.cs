@@ -50,25 +50,41 @@ namespace ACE.Server.WorldEvents
         /// <summary>When a Hold value is first read; mapped onto <see cref="SettingApplies"/> plus a description note.</summary>
         private enum When { Live, NextWave, NextSpawn, NextRun, StageEnd }
 
+        /// <summary>The description suffix that says when a row's value is first read (shared by the Hold and Battle rows).</summary>
+        private static string WhenNote(When when)
+        {
+            switch (when)
+            {
+                case When.NextWave: return " (next wave)";
+                case When.NextSpawn: return " (next spawn)";
+                case When.StageEnd: return " (at stage end)";
+                default: return "";
+            }
+        }
+
+        /// <summary>The listing label of a finer When (null for Live and NextRun, which <see cref="SettingApplies"/> already names).</summary>
+        private static string WhenLabelOf(When when)
+        {
+            switch (when)
+            {
+                case When.NextWave: return "next wave";
+                case When.NextSpawn: return "next spawn";
+                case When.StageEnd: return "at stage end";
+                default: return null;
+            }
+        }
+
         private static WorldEventSettingRow H(string group, string key, SettingKind kind, string codeDefault, double min, double max,
             SettingUnsetRule unset, When when, string json, string description, string[] choices = null,
             System.Func<string, (string Normalized, string Error)> parse = null)
         {
-            string note;
-
-            switch (when)
-            {
-                case When.NextWave: note = " (next wave)"; break;
-                case When.NextSpawn: note = " (next spawn)"; break;
-                case When.StageEnd: note = " (at stage end)"; break;
-                default: note = ""; break;
-            }
+            var note = WhenNote(when);
 
             return new WorldEventSettingRow
             {
                 Key = key, PropertyName = K.PropertyPrefix + key, Group = group, Kind = kind, Scope = HoldScope, CodeDefault = codeDefault,
                 Min = min, Max = max, Unset = unset, JsonPath = json, Choices = choices, ParseValue = parse,
-                Applies = when == When.NextRun ? SettingApplies.NextRun : SettingApplies.Live,
+                Applies = when == When.NextRun ? SettingApplies.NextRun : SettingApplies.Live, WhenLabel = WhenLabelOf(when),
                 Description = description + note
             };
         }
@@ -223,9 +239,7 @@ namespace ACE.Server.WorldEvents
             yield return Neg(GroupWaves, K.SpawnRadius, D, 0, 80, When.NextWave, "protect.spawnRadius", "Metres from the anchor the waves spawn at (without portals).");
             yield return Pos(GroupWaves, K.PortalCount, L, 1, 8, When.NextRun, "protect.portals.count", "Spawn portals placed around the ring.");
             yield return Pos(GroupWaves, K.PortalRadius, D, 5, 80, When.NextRun, "protect.portals.radius", "Metres from the anchor the portals stand.");
-            yield return Pos(GroupWaves, K.HoldSeconds, L, 60, 3600, When.Live, "holdSeconds", "Reaching this with enough knights standing is a win (the hold timer). Must fit inside max_seconds.");
-            yield return Pos(GroupWaves, K.MaxSeconds, L, 360, 3600, When.NextRun, null,
-                "The event time limit for a Hold run. Not set: the run's own limit (WorldEvent.DefaultMaxDurationSeconds, 600). At least WorldEvent.DefaultMinDurationSeconds + 60.");
+            yield return Pos(GroupWaves, K.HoldSeconds, L, 60, 3600, When.Live, "holdSeconds", "Reaching this with enough knights standing is a win (the hold timer).");
             yield return Neg(GroupWaves, K.AbandonSeconds, L, 0, 3600, When.NextRun, null,
                 "A Hold run with nobody present ends after this long (0 = never). Not set: the run's own timer (WorldEvent.DefaultAbandonAfterSeconds, 90). --abandon still wins for one run.");
 

@@ -286,10 +286,6 @@ namespace ACE.Server.Tests.TeleportFlush
             Assert.IsTrue(flush.Contains("public ClientObjectBook ClientObjectBook => clientObjectBook ?? CreateClientObjectBook();"));
             Assert.IsFalse(flush.Contains("LazyInitializer"));
 
-            // the cull Forget is gated off under scope 1
-            var culled = MethodBody(flush, "public void OnClientObjectsCulled(List<PhysicsObj> expiredObjs)");
-            Assert.IsTrue(InOrder(culled, "if (ReadTeleportFlushScope() == TeleportFlushScope.Legacy)", "return;", "ForgetObjectAndEquipped(wo);"));
-
             // the ledger never deletes the player, its inventory or its equipment
             var owns = MethodBody(flush, "private bool OwnsClientObject(uint guid)");
             Assert.IsTrue(InOrder(owns, "guid == Guid.Full", "EquippedObjects.ContainsKey(", "Inventory.ContainsKey(", "GetInventoryItem(guid) != null"));
@@ -299,9 +295,20 @@ namespace ACE.Server.Tests.TeleportFlush
                 "public static int FireLedger(ClientObjectBook book, IReadOnlyList<ushort> landblocks, uint instance, Func<uint, bool> owns, Action<GameMessage> send, Action<uint> forget)");
             Assert.IsTrue(InOrder(fireLedger, "if (OwnsFailSafe(owns, stale.Guid))", "continue;", "send(new GameMessageDeleteObject(stale.Guid, stale.InstanceSequence));"));
             Assert.IsFalse(InOrder(fireLedger.Replace("if (OwnsFailSafe(owns, stale.Guid))", ""), "if (OwnsFailSafe(owns, stale.Guid))", "continue;", "send(new GameMessageDeleteObject("));
+        }
 
-            // discrimination
-            Assert.IsFalse(InOrder(culled.Replace("if (ReadTeleportFlushScope() == TeleportFlushScope.Legacy)", ""), "if (ReadTeleportFlushScope() == TeleportFlushScope.Legacy)", "return;", "ForgetObjectAndEquipped(wo);"));
+        /// <summary>
+        /// The 25s cull is not a teleport: every scope forgets what it culled, so no scope read may gate it
+        /// (behaviour: VisualEffectCullResendTests).
+        /// </summary>
+        [TestMethod]
+        public void CullForget_IsNotGatedByScope()
+        {
+            var flush = ReadServerSource("ACE.Server/WorldObjects/Player_TeleportFlush.cs");
+            var culled = MethodBody(flush, "public void OnClientObjectsCulled(List<PhysicsObj> expiredObjs)");
+
+            Assert.IsTrue(culled.Contains("ForgetCulledObject(wo);"));
+            Assert.IsFalse(culled.Contains("ReadTeleportFlush"), "the cull forget reads the teleport flush setting again");
         }
 
         [TestMethod]

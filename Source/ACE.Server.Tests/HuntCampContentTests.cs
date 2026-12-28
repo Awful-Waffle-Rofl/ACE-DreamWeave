@@ -371,9 +371,15 @@ namespace ACE.Server.Tests
                 // class_Name carries the hunter's OWN wcid
                 Assert.IsTrue(h.Text.Contains("VALUES (" + h.Wcid + ", 'ace" + h.Wcid + "-"), h.File + ": class_Name must start ace" + h.Wcid + "-");
 
-                // the progress hint names the exact /tell command
-                Assert.IsTrue(h.Text.Contains("'To give up this hunt, send me a tell: /tell " + h.Name + ", abandon'"), h.File + ": abandon hint");
-                Assert.IsFalse(h.Text.Contains("tell me abandon"), h.File + ": the old abandon hint must be gone");
+                // no hunter tells the player to give up or abandon a hunt, in any emote text. The only literals
+                // allowed to say it are the set's own key, its quest names and its reply to a player with no hunt.
+                var told = EmoteChunks(h.Text)
+                    .SelectMany(c => Regex.Matches(c, @"'(?<s>(?:[^'\\]|\\.|'')*)'").Cast<Match>())
+                    .Select(m => m.Groups["s"].Value)
+                    .Where(t => Regex.IsMatch(t, @"abandon|giv(e|ing)\b.*\bup\b", RegexOptions.IgnoreCase))
+                    .Where(t => t != "abandon" && t != h.Task + "@Abandon" && t != "You hold no hunt from me to abandon.")
+                    .ToList();
+                Assert.AreEqual(0, told.Count, h.File + ": tells the player to give up a hunt: " + string.Join(" | ", told));
 
                 // abandon: a ReceiveTalkDirect set keyed 'abandon' that routes through Task@Abandon
                 Assert.IsTrue(Regex.IsMatch(h.Text, @"38 /\* ReceiveTalkDirect \*/,\s+1, NULL, NULL, NULL, 'abandon',"), h.File + ": no 'abandon' ReceiveTalkDirect set");

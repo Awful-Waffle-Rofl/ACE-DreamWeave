@@ -50,6 +50,16 @@ namespace ACE.Server.ThreadDungeons.Defs
         /// </summary>
         public const string SetDifficulty = "set_difficulty";
 
+        // ---- Encounter Lures ---------------------------------------------------------------------------
+
+        /// <summary>
+        /// The ONLY op a "lure" component may carry (lint rule 25), and an op no other type may carry (rule
+        /// 26). It names an encounter kind (<see cref="OpDef.Kind"/>, absent for a Wayward Lure) and a strength
+        /// (<see cref="OpDef.Taut"/>). It is never drawn or applied on the nine-slot board: the press copies it
+        /// straight into the pressed spec's lure= field (RawFragmentRules.ResolveLure) with no Random call.
+        /// </summary>
+        public const string Lure = "lure";
+
         // "calm" and "zero_instability" were removed with the instability mechanic (owner ruling,
         // 2026-09-07). They are deliberately NOT kept as no-op constants: leaving them in Known would let
         // attunement.json declare a component whose only op does nothing at all, which is the exact failure
@@ -72,6 +82,7 @@ namespace ACE.Server.ThreadDungeons.Defs
             AddOrRaise, RaiseRandom, RaiseAll, SetMax, RemoveOne, RerollOne,
             LockOne, LevelUp, AddEntry, Nothing,
             AddRandom, Sharpen, RerollWeakest, SetDifficulty,
+            Lure,
         };
 
         /// <summary>
@@ -157,9 +168,10 @@ namespace ACE.Server.ThreadDungeons.Defs
 
         /// <summary>
         /// One of "scarab", "herb", "powder", "taper", "potion", "talisman" - the six press v2 slot types
-        /// (owner ruling, 2026-09-07). "glyph", "ink" and "quill" retired with that ruling and are no longer
-        /// valid: a file still carrying one now fails lint rule 5 and the component is dropped with a
-        /// diagnostic, which is loud rather than silent.
+        /// (owner ruling, 2026-09-07) - or "lure", the Encounter Lure slot, which sits OUTSIDE the nine-slot
+        /// RNG board (RawFragmentRules.BoardSlotCounts carries it, SlotCounts and SlotOrder do not). "glyph",
+        /// "ink" and "quill" retired with the v2 ruling and are no longer valid: a file still carrying one now
+        /// fails lint rule 5 and the component is dropped with a diagnostic, which is loud rather than silent.
         /// </summary>
         [JsonPropertyName("type")]
         public string Type { get; set; }
@@ -243,6 +255,19 @@ namespace ACE.Server.ThreadDungeons.Defs
 
         [JsonPropertyName("weight")]
         public int Weight { get; set; } = 1;
+
+        /// <summary>
+        /// Only read by "lure": the encounter kind the Lure forces, one of ThreadEncounterLure.LureableKinds
+        /// (case-sensitive). Absent (null) means a Wayward Lure, which forces one more trial of any kind. Any
+        /// other value, including "any" (the SPEC spelling, never the attunement one), "peddler" and the empty
+        /// string, fails lint rule 27.
+        /// </summary>
+        [JsonPropertyName("kind")]
+        public string Kind { get; set; }
+
+        /// <summary>Only read by "lure": a Taut Lure. Requires a <see cref="Kind"/> (lint rule 27).</summary>
+        [JsonPropertyName("taut")]
+        public bool Taut { get; set; }
     }
 
     /// <summary>

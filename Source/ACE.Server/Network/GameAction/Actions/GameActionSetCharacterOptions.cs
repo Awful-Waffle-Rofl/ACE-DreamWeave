@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.IO;
 
 using ACE.Common.Extensions;
 using ACE.Entity.Enum;
@@ -143,40 +144,9 @@ namespace ACE.Server.Network.GameAction.Actions
             if ((flags & (uint)CharacterOptionDataFlag.GenericQualitiesData) != 0)
             {
                 // GenericQualitiesData m_pPlayerOptionsData
-
-                // We're not going to use these just yet...
-                uint genericQualitiesHeader = message.Payload.ReadUInt32();
-                if ((genericQualitiesHeader & (uint)GenericQualitiesPackHeader.Packed_IntStats) != 0)
-                {
-                    uint sizeInfo = message.Payload.ReadUInt32();
-                    uint _currNum = sizeInfo & 0xFFFF;
-                    for (int i = 0; i < _currNum; ++i)
-                        message.Payload.Skip(8); // 4 bytes for key, 4 for value
-                }
-                if ((genericQualitiesHeader & (uint)GenericQualitiesPackHeader.Packed_BoolStats) != 0)
-                {
-                    uint sizeInfo = message.Payload.ReadUInt32();
-                    uint _currNum = sizeInfo & 0xFFFF;
-                    for (int i = 0; i < _currNum; ++i)
-                        message.Payload.Skip(8); // 4 bytes for key, 4 for value
-                }
-                if ((genericQualitiesHeader & (uint)GenericQualitiesPackHeader.Packed_FloatStats) != 0)
-                {
-                    uint sizeInfo = message.Payload.ReadUInt32();
-                    uint _currNum = sizeInfo & 0xFFFF;
-                    for (int i = 0; i < _currNum; ++i)
-                    {
-                        message.Payload.Skip(4); // 4 bytes for key
-                        message.Payload.ReadString16L(); // read the PStringChar
-                    }
-                }
-                if ((genericQualitiesHeader & (uint)GenericQualitiesPackHeader.Packed_StringStats) != 0)
-                {
-                    uint sizeInfo = message.Payload.ReadUInt32();
-                    uint _currNum = sizeInfo & 0xFFFF;
-                    for (int i = 0; i < _currNum; ++i)
-                        message.Payload.Skip(8); // 4 bytes for key, 4 for value
-                }
+                // We're not going to use these just yet, but the bytes must be consumed exactly,
+                // because the GameplayOptions blob below is "everything that is left".
+                SkipGenericQualitiesData(message.Payload);
             }
 
             // Window / UI Layout, Opacity, etc
@@ -189,6 +159,57 @@ namespace ACE.Server.Network.GameAction.Actions
                 gameplayOptions = message.Payload.ReadBytes(size);
                 session.Player.SetCharacterGameplayOptions(gameplayOptions);
             }
+        }
+
+        /// <summary>
+        /// Consumes a packed GenericQualitiesData (PlayerModule::m_pPlayerOptionsData) without keeping it.
+        /// Wire format, from the retail client (GenericQualitiesData::Pack @ 006b78f0, every table is a
+        /// PackableHashTable whose header is (bucketCount &lt;&lt; 16 | entryCount)):
+        ///   u32 header: 1 = int table, 2 = bool table, 4 = float table, 8 = string table (in that order)
+        ///   int    table: u32 sizeInfo, then per entry u32 key + i32 value     (PackableHashTable&lt;ulong,long&gt;::Pack @ 005692b0)
+        ///   bool   table: u32 sizeInfo, then per entry u32 key + i32 value     (shares the 005692b0 Pack through its vtable)
+        ///   float  table: u32 sizeInfo, then per entry u32 key + f64 value     (PackableHashTable&lt;ulong,double&gt;::Pack @ 00590320)
+        ///   string table: u32 sizeInfo, then per entry u32 key + PStringChar   (PackableHashTable&lt;ulong,PStringBase&lt;char&gt;&gt;::Pack @ 005915e0;
+        ///                 PStringChar = u16 length + chars, padded so the whole thing is a multiple of 4: PStringBase&lt;char&gt;::Pack @ 004fc6f0)
+        /// </summary>
+        internal static void SkipGenericQualitiesData(BinaryReader reader)
+        {
+            uint header = reader.ReadUInt32();
+
+            if ((header & (uint)GenericQualitiesPackHeader.Packed_IntStats) != 0)
+                SkipFixedSizeTable(reader, 4 + 4);
+
+            if ((header & (uint)GenericQualitiesPackHeader.Packed_BoolStats) != 0)
+                SkipFixedSizeTable(reader, 4 + 4);
+
+            if ((header & (uint)GenericQualitiesPackHeader.Packed_FloatStats) != 0)
+                SkipFixedSizeTable(reader, 4 + 8); // the retail float table holds doubles
+
+            if ((header & (uint)GenericQualitiesPackHeader.Packed_StringStats) != 0)
+            {
+                uint sizeInfo = reader.ReadUInt32();
+                uint count = sizeInfo & 0xFFFF;
+                for (uint i = 0; i < count; i++)
+                {
+                    SkipChecked(reader, 4); // key
+                    reader.ReadString16L(); // PStringChar, includes the pad to 4 bytes
+                }
+            }
+        }
+
+        private static void SkipFixedSizeTable(BinaryReader reader, uint entrySize)
+        {
+            uint sizeInfo = reader.ReadUInt32();
+            uint count = sizeInfo & 0xFFFF;
+            SkipChecked(reader, count * entrySize);
+        }
+
+        private static void SkipChecked(BinaryReader reader, uint length)
+        {
+            var stream = reader.BaseStream;
+            if (stream.CanSeek && length > stream.Length - stream.Position)
+                throw new EndOfStreamException($"Cannot skip {length} bytes, only {stream.Length - stream.Position} remain.");
+            reader.Skip(length);
         }
     }
 }

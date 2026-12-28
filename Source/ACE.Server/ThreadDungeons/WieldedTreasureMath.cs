@@ -24,8 +24,8 @@ namespace ACE.Server.ThreadDungeons
 
     /// <summary>
     /// The exact probability that a wielded-treasure table rolls a set containing an item satisfying a predicate
-    /// (here: a launcher or thrown weapon), reproducing WorldObject.GenerateWieldedTreasureSets
-    /// (WorldObject_Equipment.cs:42-110) without drawing random numbers.
+    /// (here: a launcher or thrown weapon), reproducing WorldObject.WalkWieldedTreasureSets
+    /// (WorldObject_Equipment.cs, behind GenerateWieldedTreasureSets) without drawing random numbers.
     ///
     /// The engine draws one uniform number per set and walks the rows accumulating their probabilities; the first row
     /// whose running total exceeds the number wins, and a row with SetStart (or a running total already at 1.0) opens a

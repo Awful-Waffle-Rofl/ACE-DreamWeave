@@ -591,6 +591,8 @@ namespace ACE.Server.WorldObjects
 
             container = this;
 
+            (this as Player ?? Container as Player)?.QuestStatus?.OnItemChanged(worldObject);
+            (this as Player ?? Container as Player)?.OnQuestTrackerItemChanged(worldObject);
             OnAddItem();
 
             return true;
@@ -680,6 +682,8 @@ namespace ACE.Server.WorldObjects
                 if (forceSave)
                     item.SaveBiotaToDatabase();
 
+                (this as Player ?? Container as Player)?.QuestStatus?.OnItemChanged(item);
+                (this as Player ?? Container as Player)?.OnQuestTrackerItemChanged(item);
                 OnRemoveItem(item);
 
                 return true;

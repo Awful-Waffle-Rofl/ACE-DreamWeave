@@ -319,19 +319,17 @@ public static class GauntletRecords
     /// Live lookup. In-memory only: the allegiance is read from the loaded set and the monarch's name from
     /// PlayerManager, so rendering a board never touches the database. A retired or absorbed Avatar has no monarch.
     /// </summary>
-    private static (string, string) LiveNames(uint avatarId)
+    internal static (string, string) LiveNames(uint avatarId)
     {
         var monarchGuid = AvatarManager.Get(avatarId)?.MonarchGuid;
 
         if (monarchGuid == null)
             return (null, null);
 
-        string allegianceName = null;
+        // Through the monarch's node: AllegianceManager.Allegiances is keyed by the allegiance object's own guid, not its monarch's.
+        AllegianceManager.Players.TryGetValue(new ObjectGuid(monarchGuid.Value), out var node);
 
-        if (AllegianceManager.Allegiances.TryGetValue(new ObjectGuid(monarchGuid.Value), out var allegiance))
-            allegianceName = allegiance.AllegianceName;
-
-        return (allegianceName, PlayerManager.FindByGuid(monarchGuid.Value)?.Name);
+        return (node?.Allegiance?.AllegianceName, PlayerManager.FindByGuid(monarchGuid.Value)?.Name);
     }
 
     private static AllegianceGauntletRecord Copy(AllegianceGauntletRecord r) => new()

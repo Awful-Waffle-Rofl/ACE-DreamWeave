@@ -27,8 +27,14 @@ namespace ACE.Server.ThreadDungeons
         public int AddsMin { get; init; } = 5;
         public int AddsMax { get; init; } = 8;
 
-        /// <summary>The blessing table, magnitudes already clamped to the cap the config was parsed with.</summary>
+        /// <summary>The blessing table, magnitudes already clamped to the cap the config was parsed with (the row's own cap when set).</summary>
         public IReadOnlyList<ShrineBoonRow> Boons { get; init; } = Array.Empty<ShrineBoonRow>();
+
+        /// <summary>The row's own blessing cap (config key "boonCap", ClampShrineBoonCap'd; a Taut shrine's 1.5). Null uses the run's cap.</summary>
+        public double? BoonCap { get; init; }
+
+        /// <summary>Prize rolls per member inside when the woken ambush is cleared (config key "prizeRolls"). 0, the default, pays nothing, as before.</summary>
+        public int PrizeRolls { get; init; } = 0;
 
         public const int MaxAdds = 12;
     }
@@ -44,7 +50,7 @@ namespace ACE.Server.ThreadDungeons
     /// every world-object change after it (guardians, the destroy) is queued onto the shrine's own landblock through an
     /// ActionChain on the shrine. OnRunEnded releases in-memory state only.
     /// </summary>
-    public sealed class ShrineEncounterType : IThreadEncounterType, IThreadEncounterUsable
+    public sealed class ShrineEncounterType : IThreadEncounterType, IThreadEncounterUsable, IThreadEncounterDeathAware
     {
         private static readonly ILog log = LogManager.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
 
@@ -67,6 +73,12 @@ namespace ACE.Server.ThreadDungeons
         /// <summary>Test seam: the blessing draw, uniform in [0, 1].</summary>
         internal static Func<double> Draw = () => ThreadSafeRandom.Next(0.0f, 1.0f);
 
+        /// <summary>Test seam: the online roster members inside the run. Production is ThreadRunPresence.OnlineMembersInside.</summary>
+        internal static Func<ThreadDungeonRun, List<Player>> MembersInside = run => ThreadRunPresence.OnlineMembersInside(run);
+
+        /// <summary>Test seam: the prize grant. Production is ThreadEncounterPrize.Grant.</summary>
+        internal static Func<ThreadDungeonRun, Player, string, bool> GrantPrize = ThreadEncounterPrize.Grant;
+
         /// <summary>The per-instance state: the use latch and what the guardians are built from. Released by OnRunEnded.</summary>
         internal sealed class ShrineState
         {
@@ -85,6 +97,65 @@ namespace ACE.Server.ThreadDungeons
 
             /// <summary>The Place request (run, the shrine's landblock, context, point). Null once the run ended.</summary>
             public volatile ThreadEncounterPlaceRequest Request;
+
+            private readonly object gate = new object();
+            private readonly HashSet<uint> guardians = new HashSet<uint>();
+            private bool sealedGuardians;
+            private bool ambushCleared;
+
+            /// <summary>Records a woken guardian's guid (before it enters the world, so its death can never be missed).</summary>
+            public void AddGuardian(uint guid)
+            {
+                lock (gate)
+                {
+                    if (guid != 0 && !sealedGuardians)
+                        guardians.Add(guid);
+                }
+            }
+
+            /// <summary>Forgets a guardian that failed to enter the world.</summary>
+            public void RemoveGuardian(uint guid)
+            {
+                lock (gate)
+                    guardians.Remove(guid);
+            }
+
+            /// <summary>
+            /// Ends the wake: no more guardians join. True exactly once over this and <see cref="TryMarkGuardianDead"/>,
+            /// here only when none is left standing (zero woke).
+            /// </summary>
+            public bool SealGuardians()
+            {
+                lock (gate)
+                {
+                    if (sealedGuardians)
+                        return false;
+
+                    sealedGuardians = true;
+                    return TryClearLocked();
+                }
+            }
+
+            /// <summary>A guardian died. True exactly once: when the wake is sealed and this was the last woken guardian standing.</summary>
+            public bool TryMarkGuardianDead(uint guid)
+            {
+                lock (gate)
+                {
+                    if (guid == 0 || !guardians.Remove(guid))
+                        return false;
+
+                    return sealedGuardians && TryClearLocked();
+                }
+            }
+
+            private bool TryClearLocked()
+            {
+                if (ambushCleared || guardians.Count > 0)
+                    return false;
+
+                ambushCleared = true;
+                return true;
+            }
         }
 
         // ---- config ------------------------------------------------------------------------------------------------
@@ -109,6 +180,31 @@ namespace ACE.Server.ThreadDungeons
                 error = $"config must be an object, not {config.ValueKind}";
                 return null;
             }
+
+            double? boonCap = null;
+
+            if (config.TryGetProperty("boonCap", out var bc))
+            {
+                if (bc.ValueKind != JsonValueKind.Number || !bc.TryGetDouble(out var rowCap) || !double.IsFinite(rowCap))
+                {
+                    error = "config.boonCap must be a number";
+                    return null;
+                }
+
+                boonCap = ThreadDungeonRun.ClampShrineBoonCap(rowCap);
+
+                if (boonCap.Value <= 1.0)
+                {
+                    error = "config.boonCap must be above 1.0";
+                    return null;
+                }
+
+                // The row's cap replaces the run's for this shrine's table (TryUseShrine honours it the same way).
+                cap = boonCap.Value;
+            }
+
+            if (!ThreadEncounterPrize.TryReadPrizeRolls(config, 0, 0, out var prizeRolls, out error))
+                return null;
 
             var wcid = DefaultWcid;
 
@@ -209,7 +305,7 @@ namespace ACE.Server.ThreadDungeons
             else
                 boons = DefaultBoons(cap);
 
-            return new ShrineConfig { Wcid = wcid, AddsMin = addsMin, AddsMax = addsMax, Boons = boons };
+            return new ShrineConfig { Wcid = wcid, AddsMin = addsMin, AddsMax = addsMax, Boons = boons, BoonCap = boonCap, PrizeRolls = prizeRolls };
         }
 
         private static bool TryReadInt(JsonElement obj, string name, int fallback, out int value)
@@ -379,6 +475,9 @@ namespace ACE.Server.ThreadDungeons
                     Send(player, ThreadBoons.SilentLine);
                     ScheduleAfterUse(instance, state, used, spawnGuardians: false);
                     run.RecordEncounterOutcome($"{instance}: used by {player.Name}; silent (every blessing already held)");
+
+                    // No guardians wake, so the ambush is cleared at once: a prize row (a Taut shrine) still pays.
+                    FinishGuardians(instance, state);
                     return;
 
                 case ShrineUseOutcome.Granted:
@@ -446,7 +545,7 @@ namespace ACE.Server.ThreadDungeons
         /// <summary>The Player-free core of a use: one locked grant on the run. Tests drive it with guids.</summary>
         internal static ShrineUseOutcome Activate(ThreadDungeonRun run, ShrineState state, bool userInside, IReadOnlyCollection<uint> recipients,
             out ThreadBoonKind kind, out double magnitude)
-            => run.TryUseShrine(state.Latch, userInside, recipients, state.Config.Boons, Draw, out kind, out magnitude);
+            => run.TryUseShrine(state.Latch, userInside, recipients, state.Config.Boons, Draw, out kind, out magnitude, state.Config.BoonCap);
 
         private static void Send(Player player, string line)
         {
@@ -496,7 +595,7 @@ namespace ACE.Server.ThreadDungeons
 
                 foreach (var entry in planned)
                 {
-                    if (TrySpawnGuardian(request, entry))
+                    if (TrySpawnGuardian(request, state, entry))
                         placed++;
                 }
 
@@ -506,9 +605,51 @@ namespace ACE.Server.ThreadDungeons
             {
                 log.Error($"[DYNDUNGEON] {run} {instance} guardians threw after {placed} placed", ex);
             }
+
+            // The wake is over: when no guardian woke, the ambush is already cleared and pays at once.
+            FinishGuardians(instance, state);
         }
 
-        private static bool TrySpawnGuardian(ThreadEncounterPlaceRequest request, DungeonSpawnPlanEntry entry)
+        /// <summary>Seals the wake; when no woken guardian is left standing, pays the ambush prize now. Returns the rolls granted.</summary>
+        internal static int FinishGuardians(ThreadEncounterInstance instance, ShrineState state)
+            => state != null && state.SealGuardians() ? PayAmbush(instance, state, "no guardian woke") : 0;
+
+        // ---- IThreadEncounterDeathAware -------------------------------------------------------------------------
+
+        /// <summary>
+        /// From the run's kill hook (ThreadEncounterPass.OnTrackedCreatureDied) on the dying guardian's thread: when the
+        /// last woken guardian falls, the row's prizeRolls prize rolls to every member inside at that moment.
+        /// </summary>
+        public void OnTrackedCreatureDied(ThreadEncounterInstance instance, Creature creature)
+        {
+            if (!(instance?.State is ShrineState state) || creature == null)
+                return;
+
+            if (OnGuardianDied(state, creature.Guid.Full))
+                PayAmbush(instance, state, "the last guardian fell");
+        }
+
+        /// <summary>A guardian's death: true exactly once, when the last woken guardian dies after the wake is sealed. Pure over the state.</summary>
+        internal static bool OnGuardianDied(ShrineState state, uint guid)
+            => state != null && state.TryMarkGuardianDead(guid);
+
+        /// <summary>Pays every member inside the run the row's prizeRolls prize rolls (0 pays nothing). Returns the rolls granted.</summary>
+        internal static int PayAmbush(ThreadEncounterInstance instance, ShrineState state, string why)
+        {
+            var rolls = state?.Config?.PrizeRolls ?? 0;
+
+            if (instance?.Run == null || rolls <= 0)
+                return 0;
+
+            var run = instance.Run;
+            var granted = ThreadEncounterPrize.GrantRolls(instance, MembersInside(run), rolls, w => GrantPrize(run, w, KindName));
+
+            run.RecordEncounterOutcome($"{instance}: ambush cleared ({why}); {granted} prize(s) granted");
+            log.Info($"[DYNDUNGEON] {run} {instance} ambush cleared ({why}); {granted} prize(s) granted");
+            return granted;
+        }
+
+        private static bool TrySpawnGuardian(ThreadEncounterPlaceRequest request, ShrineState state, DungeonSpawnPlanEntry entry)
         {
             var wo = CreateObject(entry.Wcid);
 
@@ -544,6 +685,9 @@ namespace ACE.Server.ThreadDungeons
             request.BindToRunPerimeter(creature, entry.Point);
             request.Instance.Track(creature);
 
+            // Before EnterWorld: a death can arrive the moment it is visible.
+            state.AddGuardian(creature.Guid.Full);
+
             bool entered;
 
             try
@@ -558,6 +702,7 @@ namespace ACE.Server.ThreadDungeons
 
             if (!entered)
             {
+                state.RemoveGuardian(creature.Guid.Full);
                 creature.P_ThreadEncounter = null;
                 try { creature.Destroy(); } catch { }
                 return false;

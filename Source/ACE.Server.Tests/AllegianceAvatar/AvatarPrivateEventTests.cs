@@ -10,6 +10,7 @@ using ACE.Entity.Enum;
 using ACE.Entity.Enum.Properties;
 using ACE.Entity.Models;
 using ACE.Server.Avatars;
+using ACE.Server.Entity;
 using ACE.Server.Entity.Actions;
 using ACE.Server.Factories;
 using ACE.Server.Managers;
@@ -300,6 +301,79 @@ namespace ACE.Server.Tests.Avatars
         }
 
         [TestMethod]
+        public void TryBuy_RequestCarriesTheCallersAllegianceLabel()
+        {
+            InitActive();
+            var asked = new List<uint>();
+            AvatarEventPurchase.AllegianceNames = id => { asked.Add(id); return ("Iron Order", "Asheron"); };
+
+            Assert.IsTrue(AvatarEventPurchase.TryBuy(monarch, MakeVendor(), true, out _));
+            Drain(worldQueue);
+
+            Assert.AreEqual("the allegiance Iron Order", started[0].AvatarCallerLabel);
+            CollectionAssert.AreEqual(new[] { AvatarId }, asked);
+        }
+
+        /// <summary>
+        /// The REAL lookup, no name seam: the allegiance object has its own guid, not its monarch's, so a lookup keyed by the
+        /// wrong one finds nothing and the event is announced under the monarch instead.
+        /// </summary>
+        [TestMethod]
+        public void TryBuy_LiveLookup_FindsTheAllegianceNameThroughItsMonarch()
+        {
+            InitActive();
+            var monarchGuid = new ObjectGuid(Monarch);
+            var allegiance = new Allegiance(new Weenie { WeenieClassId = 1, WeenieType = WeenieType.Allegiance }, new ObjectGuid(0x7ECB0001))
+            {
+                AllegianceName = "Iron Order",
+            };
+            var hadNode = AllegianceManager.Players.TryGetValue(monarchGuid, out var oldNode);
+
+            try
+            {
+                AllegianceManager.Players[monarchGuid] = new AllegianceNode(monarchGuid, allegiance);
+                AllegianceManager.Allegiances[allegiance.Guid] = allegiance;
+
+                Assert.IsTrue(AvatarEventPurchase.TryBuy(monarch, MakeVendor(), true, out var line), line);
+                Drain(worldQueue);
+
+                Assert.AreEqual("the allegiance Iron Order", started[0].AvatarCallerLabel);
+            }
+            finally
+            {
+                AllegianceManager.Allegiances.Remove(allegiance.Guid);
+
+                if (hadNode)
+                    AllegianceManager.Players[monarchGuid] = oldNode;
+                else
+                    AllegianceManager.Players.Remove(monarchGuid);
+            }
+        }
+
+        [TestMethod]
+        public void TryBuy_AllegianceNameLookupThrows_StillStartsWithoutALabel()
+        {
+            InitActive();
+            AvatarEventPurchase.AllegianceNames = id => throw new InvalidOperationException("boom");
+
+            Assert.IsTrue(AvatarEventPurchase.TryBuy(monarch, MakeVendor(), true, out var line), line);
+            Drain(worldQueue);
+
+            Assert.AreEqual(1, started.Count);
+            Assert.IsNull(started[0].AvatarCallerLabel);
+        }
+
+        [DataTestMethod]
+        [DataRow("Iron Order", "Asheron", "the allegiance Iron Order")]
+        [DataRow("  Iron Order ", null, "the allegiance Iron Order")]
+        [DataRow(null, "Asheron", "Asheron's allegiance")]
+        [DataRow("   ", " Asheron ", "Asheron's allegiance")]
+        [DataRow(null, null, null)]
+        [DataRow("", " ", null)]
+        public void CallerLabel_AllegianceNameThenMonarchThenNone(string allegianceName, string monarchName, string expected) =>
+            Assert.AreEqual(expected, AvatarEventPurchase.CallerLabel(allegianceName, monarchName));
+
+        [TestMethod]
         public void SuccessfulStart_AnnouncesToAllegiance_KeepsFavorReserved_AndPanelShowsTheFigure()
         {
             var state = InitActive();
@@ -380,6 +454,48 @@ namespace ACE.Server.Tests.Avatars
             Drain(worldQueue);
 
             Assert.AreEqual(2000UL, state.ReservedFavor, "the run settles its own Favor; releasing here would refund a live event");
+        }
+
+        [TestMethod]
+        public void ACallFromBehindHouseBarriers_IsToldWhy_AndCostsNothing()
+        {
+            var savedStore = WorldEventManager.Store;
+            var savedCatalog = WorldEventManager.Catalog;
+            var axes = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
+
+            while (axes != null && !System.IO.Directory.Exists(System.IO.Path.Combine(axes.FullName, "Content", "events", "axes")))
+                axes = axes.Parent;
+
+            var folder = System.IO.Path.Combine(axes.FullName, "Content", "events", "axes");
+
+            try
+            {
+                var catalog = WorldEventCatalogBuilder.Build(new List<Weenie>(), out _);
+                WorldEventManager.InitializeWith(() => (WorldEventAxisStore.Load(folder), catalog));
+                PropertyManager.ModifyBool("world_events_enabled", true);
+
+                // the real start, not the fixture's stand-in
+                AvatarEventPurchase.StartSeam = r => (WorldEventHooks.TryStartPrivate(r, out var e), e);
+
+                var state = InitActive();
+                var npc = MakeVendor();
+                npc.Location = new Position(0x3ED0002C, 120f, 96f, 10f, 0f, 0f, 0f, 1f, 0);   // the middle of a mansion yard
+
+                Assert.IsTrue(AvatarEventPurchase.TryBuy(monarch, npc, false, out _));
+                Drain(worldQueue);
+
+                Assert.AreEqual(5000UL, state.Favor);
+                Assert.AreEqual(0UL, state.ReservedFavor);
+                Assert.AreEqual(0, allegiance.Count);
+                Assert.IsTrue(told.Any(t => t.To == monarch && t.Text.Contains("behind house barriers") && t.Text.Contains("No Favor was spent")),
+                    string.Join(" | ", told.Select(t => t.Text)));
+            }
+            finally
+            {
+                WorldEventManager.StopCurrent(WorldEventOutcome.AbortedAdmin, "test cleanup");
+                PropertyManager.ModifyBool("world_events_enabled", false);
+                WorldEventManager.InitializeWith(() => (savedStore, savedCatalog));
+            }
         }
 
         [TestMethod]

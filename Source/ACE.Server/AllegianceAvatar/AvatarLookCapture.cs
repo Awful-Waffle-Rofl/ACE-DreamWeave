@@ -143,6 +143,9 @@ public static class AvatarLookCapture
         var palettes = item.Biota.PropertiesPalette.Clone(item.BiotaDatabaseLock);
         if (palettes != null)
             rows.AddRange(palettes.Select(p => new AvatarLookObjDescRow(AvatarLookRowKind.Palette, p.SubPaletteId, p.Offset, p.Length)));
+        var animParts = item.Biota.PropertiesAnimPart.Clone(item.BiotaDatabaseLock);
+        if (animParts != null)
+            rows.AddRange(animParts.Select(a => new AvatarLookObjDescRow(AvatarLookRowKind.AnimPart, a.Index, a.AnimationId, 0)));
 
         return new AvatarLookPiece(
             item.WeenieClassId,
@@ -153,7 +156,8 @@ public static class AvatarLookCapture
             Pick(item, PieceBools, (w, k) => w.GetProperty(k)),
             rows,
             item.Name,
-            Pick(item, PieceStrings, (w, k) => w.GetProperty(k)));
+            Pick(item, PieceStrings, (w, k) => w.GetProperty(k)),
+            AnimPartsCaptured: true);
     }
 
     /// <summary>An equipped item that shows: anything with a ClothingBase, or a weapon, shield or held item. Ammunition is not.</summary>

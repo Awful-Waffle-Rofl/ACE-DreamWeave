@@ -8,6 +8,7 @@ using ACE.Entity.Enum;
 using ACE.Entity.Enum.Properties;
 using ACE.Entity.Models;
 using ACE.Server.Entity.AccountVault;
+using ACE.Server.Tests.ThreadDungeons;
 using ACE.Server.WorldObjects;
 
 namespace ACE.Server.Tests
@@ -399,6 +400,144 @@ namespace ACE.Server.Tests
         public void FindFillableToken_HandlesANullContainer()
         {
             Assert.IsNull(MuleFormToken.FindFillableToken(null, DonorWcid));
+        }
+
+        // ---------------- look-alike kills (day and night versions of one monster) ----------------
+
+        private const uint AttunedWcid = 700001, NightWcid = 700002, OtherTypeWcid = 700003, OtherNameWcid = 700004,
+            BlankNameWcid = 700005, NoTypeWcid = 700006, UntypedAttunedWcid = 700007, BlankAttunedWcid = 700008;
+
+        private static Weenie Monster(string name, CreatureType? type)
+        {
+            var weenie = new Weenie
+            {
+                WeenieType = WeenieType.Creature,
+                PropertiesString = new Dictionary<PropertyString, string>(),
+                PropertiesInt = new Dictionary<PropertyInt, int>(),
+            };
+
+            if (name != null)
+                weenie.PropertiesString[PropertyString.Name] = name;
+
+            if (type != null)
+                weenie.PropertiesInt[PropertyInt.CreatureType] = (int)type.Value;
+
+            return weenie;
+        }
+
+        private static readonly Dictionary<uint, Weenie> Monsters = new Dictionary<uint, Weenie>
+        {
+            [AttunedWcid] = Monster("Graveyard Skeleton", CreatureType.Skeleton),
+            [NightWcid] = Monster("  graveyard SKELETON ", CreatureType.Skeleton),
+            [OtherTypeWcid] = Monster("Graveyard Skeleton", CreatureType.Zefir),
+            [OtherNameWcid] = Monster("Crypt Skeleton", CreatureType.Skeleton),
+            [BlankNameWcid] = Monster("   ", CreatureType.Skeleton),
+            [NoTypeWcid] = Monster("Graveyard Skeleton", null),
+            [UntypedAttunedWcid] = Monster("Graveyard Skeleton", null),
+            [BlankAttunedWcid] = Monster("   ", CreatureType.Skeleton),
+        };
+
+        private static Weenie WeenieOf(uint wcid) => Monsters.TryGetValue(wcid, out var weenie) ? weenie : null;
+
+        private static WorldObject Find(uint victimWcid, params WorldObject[] tokens)
+        {
+            var pack = MakeContainer();
+
+            foreach (var token in tokens)
+                Put(pack, token);
+
+            return MuleFormToken.FindFillableToken(pack, victimWcid, WeenieOf);
+        }
+
+        [TestMethod]
+        public void A_kill_of_a_look_alike_fills_the_token()
+        {
+            var token = MakeToken(AttunedWcid);
+
+            Assert.AreSame(token, Find(NightWcid, token), "same name (trimmed, any case) and CreatureType");
+        }
+
+        [TestMethod]
+        public void A_kill_that_is_not_a_look_alike_fills_nothing()
+        {
+            Assert.IsNull(Find(OtherTypeWcid, MakeToken(AttunedWcid)), "same name, another CreatureType");
+            Assert.IsNull(Find(OtherNameWcid, MakeToken(AttunedWcid)), "same CreatureType, another name");
+            Assert.IsNull(Find(NoTypeWcid, MakeToken(AttunedWcid)), "the victim has no CreatureType");
+            Assert.IsNull(Find(NightWcid, MakeToken(UntypedAttunedWcid)), "the attuned form has no CreatureType");
+            Assert.IsNull(Find(NoTypeWcid, MakeToken(UntypedAttunedWcid)), "neither has one: two missing types are not equal types");
+            Assert.IsNull(Find(BlankNameWcid, MakeToken(BlankAttunedWcid)), "two blank names are not one name");
+            Assert.IsNull(Find(999999, MakeToken(AttunedWcid)), "an unknown victim weenie");
+            Assert.IsNull(Find(NightWcid, MakeToken(999999)), "an attuned weenie that no longer exists");
+        }
+
+        [TestMethod]
+        public void IsLookAlike_NeverMatchesAnInvalidCreatureTypeOrAMissingWeenie()
+        {
+            var invalid = Monster("Thing", CreatureType.Invalid);
+
+            Assert.IsFalse(MuleFormToken.IsLookAlike(invalid, invalid));
+            Assert.IsFalse(MuleFormToken.IsLookAlike(null, Monsters[AttunedWcid]));
+            Assert.IsFalse(MuleFormToken.IsLookAlike(Monsters[AttunedWcid], null));
+            Assert.IsFalse(MuleFormToken.IsLookAlike(Monster(null, CreatureType.Skeleton), Monster(null, CreatureType.Skeleton)));
+        }
+
+        [TestMethod]
+        public void A_full_look_alike_token_takes_nothing_more()
+        {
+            Assert.IsNull(Find(NightWcid, MakeToken(AttunedWcid, structure: 100)));
+            Assert.IsNull(Find(NightWcid, MakeToken(AttunedWcid, marked: false)), "not an effigy");
+        }
+
+        [TestMethod]
+        public void The_exact_wcid_token_wins_over_a_look_alike_wherever_it_is()
+        {
+            // the look-alike is in the main pack and the exact one in a side pack: exact still wins
+            var pack = MakeContainer();
+            var side = MakeContainer("Side Pouch");
+            var lookAlike = MakeToken(AttunedWcid);
+            var exact = MakeToken(NightWcid);
+
+            Put(pack, lookAlike);
+            Put(side, exact);
+            Put(pack, side);
+
+            Assert.AreSame(exact, MuleFormToken.FindFillableToken(pack, NightWcid, WeenieOf));
+
+            // and with the exact one full, the look-alike takes the kill
+            exact.Structure = 100;
+            Assert.AreSame(lookAlike, MuleFormToken.FindFillableToken(pack, NightWcid, WeenieOf));
+        }
+
+        [TestMethod]
+        public void A_look_alike_token_in_a_side_pack_is_found()
+        {
+            var pack = MakeContainer();
+            var side = MakeContainer("Side Pouch");
+            var token = MakeToken(AttunedWcid);
+
+            Put(side, token);
+            Put(pack, side);
+
+            Assert.AreSame(token, MuleFormToken.FindFillableToken(pack, NightWcid, WeenieOf));
+        }
+
+        [TestMethod]
+        public void The_tokens_text_names_the_attuned_form_not_the_creature_killed()
+        {
+            var token = MakeToken(AttunedWcid);
+
+            Assert.AreEqual("Graveyard Skeleton", MuleFormToken.GetDonorName(token, WeenieOf, "graveyard SKELETON"));
+            Assert.AreEqual("fallback", MuleFormToken.GetDonorName(MakeToken(999999), WeenieOf, "fallback"));
+        }
+
+        [TestMethod]
+        public void The_death_hook_hands_the_search_and_the_text_the_world_weenies()
+        {
+            // secondary pin: Player.ApplyMuleFormTokenCreatureDeath cannot run in a unit test (see the class comment)
+            var body = PooledLootSourceText.Read("Source/ACE.Server/WorldObjects/Player_MuleFormToken.cs");
+
+            StringAssert.Contains(body, "MuleFormToken.FindFillableToken(this, victim.WeenieClassId, DatabaseManager.World.GetCachedWeenie)");
+            StringAssert.Contains(body, "var donorName = MuleFormToken.GetDonorName(token, DatabaseManager.World.GetCachedWeenie, victim.Name);");
         }
 
         // ---------------- counting ----------------

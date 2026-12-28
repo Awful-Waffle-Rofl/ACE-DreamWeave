@@ -17,11 +17,36 @@ namespace ACE.Entity.Models
 
         public bool IsRandomTreasure { get; }
 
-        public ForecastedReward(uint weenieClassId, int amount, bool isRandomTreasure)
+        /// <summary>
+        /// The TakeItems rows this path runs before this reward row, in row order. It is cumulative, so a
+        /// later reward on the same path carries every take an earlier one does. A caller that prices a
+        /// path can credit these; a caller that ignores them prices the rewards alone.
+        /// </summary>
+        public IReadOnlyList<ForecastedTake> TakenBefore { get; }
+
+        public ForecastedReward(uint weenieClassId, int amount, bool isRandomTreasure, IReadOnlyList<ForecastedTake> takenBefore = null)
         {
             WeenieClassId = weenieClassId;
             Amount = amount;
             IsRandomTreasure = isRandomTreasure;
+            TakenBefore = takenBefore ?? Array.Empty<ForecastedTake>();
+        }
+    }
+
+    /// <summary>
+    /// A TakeItems row met along one forecasted emote-execution path.
+    /// </summary>
+    public class ForecastedTake
+    {
+        public uint WeenieClassId { get; }
+
+        /// <summary>The number of items the row takes; -1 takes every one the player has.</summary>
+        public int Amount { get; }
+
+        public ForecastedTake(uint weenieClassId, int amount)
+        {
+            WeenieClassId = weenieClassId;
+            Amount = amount;
         }
     }
 
@@ -29,8 +54,9 @@ namespace ACE.Entity.Models
     /// A pure, offline forecast of the item rewards an emote set (and everything it branches into)
     /// could hand out, without executing any emotes or touching a live WorldObject/Player.
     ///
-    /// This deliberately does NOT model TakeItems (capacity freed by consuming the turn-in item) or
-    /// any other capacity mutation - callers combine this forecast with their own capacity accounting.
+    /// This does not compute capacity. A TakeItems row is recorded on the rewards that follow it
+    /// (<see cref="ForecastedReward.TakenBefore"/>) and never appears in a path as a reward; no other
+    /// capacity mutation is modelled. Callers combine this forecast with their own capacity accounting.
     /// </summary>
     public class EmoteRewardForecast
     {
@@ -107,11 +133,28 @@ namespace ACE.Entity.Models
         };
 
         /// <summary>
+        /// <see cref="BranchTargets"/> plus EmoteType.ClaimRewardOnce, whose TestSuccess and TestFailure sets
+        /// are looked up by Quest == Message like every other branch. It is a branching type in EmoteManager
+        /// too, but it is kept out of the default table so that the item hand-in gate, which has always
+        /// forecast without it, is unchanged; a caller opts in through Build.
+        /// </summary>
+        private static readonly Dictionary<EmoteType, EmoteCategory[]> BranchTargetsWithClaimRewardOnce = new Dictionary<EmoteType, EmoteCategory[]>(BranchTargets)
+        {
+            [EmoteType.ClaimRewardOnce] = new[] { EmoteCategory.TestSuccess, EmoteCategory.TestFailure },
+        };
+
+        /// <summary>
         /// Walks every possible execution path starting at <paramref name="root"/>, following branch
         /// rows into candidate sets drawn from <paramref name="allSets"/>, and totals up the item
-        /// rewards (Give / CreateTreasure) along each path.
+        /// rewards (Give / CreateTreasure) along each path. <paramref name="followClaimRewardOnce"/> also
+        /// follows ClaimRewardOnce into its branch sets.
+        ///
+        /// <paramref name="stopWhenTruncated"/> ends the whole walk the moment it becomes truncated, leaving
+        /// Paths partial; use it only where a truncated forecast is thrown away. Without it a branch cut off
+        /// at <paramref name="maxDepth"/> or by a cycle adds no path, so <paramref name="maxPaths"/> never
+        /// stops the walk, and branches in sequence double the work at every level up to the depth limit.
         /// </summary>
-        public static EmoteRewardForecast Build(PropertiesEmote root, IEnumerable<PropertiesEmote> allSets, int maxDepth = 8, int maxPaths = 64)
+        public static EmoteRewardForecast Build(PropertiesEmote root, IEnumerable<PropertiesEmote> allSets, int maxDepth = 8, int maxPaths = 64, bool followClaimRewardOnce = false, bool stopWhenTruncated = false)
         {
             var paths = new List<IReadOnlyList<ForecastedReward>>();
 
@@ -127,7 +170,9 @@ namespace ACE.Entity.Models
                 (root.Category, (root.Quest ?? string.Empty).ToLowerInvariant())
             };
 
-            Walk(root, 0, null, allSetsList, new List<ForecastedReward>(), visited, 1, maxDepth, maxPaths, paths, ref truncated);
+            var branches = followClaimRewardOnce ? BranchTargetsWithClaimRewardOnce : BranchTargets;
+
+            Walk(root, 0, null, branches, allSetsList, new List<ForecastedReward>(), Array.Empty<ForecastedTake>(), visited, 1, maxDepth, maxPaths, stopWhenTruncated, paths, ref truncated);
 
             return new EmoteRewardForecast(paths, truncated);
         }
@@ -158,12 +203,15 @@ namespace ACE.Entity.Models
             PropertiesEmote set,
             int startIndex,
             ContinuationFrame continuation,
+            Dictionary<EmoteType, EmoteCategory[]> branches,
             IList<PropertiesEmote> allSets,
             List<ForecastedReward> rewards,
+            IReadOnlyList<ForecastedTake> takes,
             HashSet<(EmoteCategory Category, string Quest)> visited,
             int depth,
             int maxDepth,
             int maxPaths,
+            bool stopWhenTruncated,
             List<IReadOnlyList<ForecastedReward>> paths,
             ref bool truncated)
         {
@@ -182,18 +230,29 @@ namespace ACE.Entity.Models
                             if (amount <= 0)
                                 amount = 1;
 
-                            rewards.Add(new ForecastedReward(row.WeenieClassId.Value, amount, false));
+                            rewards.Add(new ForecastedReward(row.WeenieClassId.Value, amount, false, takes));
                         }
                         continue;
                     }
 
                     if (type == EmoteType.CreateTreasure)
                     {
-                        rewards.Add(new ForecastedReward(0, 1, true));
+                        rewards.Add(new ForecastedReward(0, 1, true, takes));
                         continue;
                     }
 
-                    if (BranchTargets.TryGetValue(type, out var targetCategories))
+                    if (type == EmoteType.TakeItems)
+                    {
+                        // the same rows EmoteManager acts on: a wcid, and a positive amount or -1 for all
+                        var amountToTake = row.StackSize ?? 1;
+
+                        if ((row.WeenieClassId ?? 0) != 0 && (amountToTake > 0 || amountToTake == -1))
+                            takes = new List<ForecastedTake>(takes) { new ForecastedTake(row.WeenieClassId.Value, amountToTake) };
+
+                        continue;
+                    }
+
+                    if (branches.TryGetValue(type, out var targetCategories))
                     {
                         // Mirrors EmoteManager.GetEmoteSet (EmoteManager.cs:1590-1591): when questName
                         // (here, the branching row's Message) is null, NO quest filter is applied at all
@@ -217,6 +276,10 @@ namespace ACE.Entity.Models
 
                         foreach (var candidate in candidates)
                         {
+                            // set by an earlier candidate, or anywhere below one: every frame above returns here too
+                            if (stopWhenTruncated && truncated)
+                                return;
+
                             if (paths.Count >= maxPaths)
                             {
                                 truncated = true;
@@ -240,7 +303,7 @@ namespace ACE.Entity.Models
                             var branchRewards = new List<ForecastedReward>(rewards);
                             var branchVisited = new HashSet<(EmoteCategory, string)>(visited) { key };
 
-                            Walk(candidate, 0, resumeHere, allSets, branchRewards, branchVisited, depth + 1, maxDepth, maxPaths, paths, ref truncated);
+                            Walk(candidate, 0, resumeHere, branches, allSets, branchRewards, takes, branchVisited, depth + 1, maxDepth, maxPaths, stopWhenTruncated, paths, ref truncated);
 
                             if (truncated && paths.Count >= maxPaths)
                                 return;
@@ -259,7 +322,7 @@ namespace ACE.Entity.Models
             if (continuation == null)
                 AddPath(rewards, paths, maxPaths, ref truncated);
             else
-                Walk(continuation.Set, continuation.ResumeIndex, continuation.Next, allSets, rewards, visited, depth, maxDepth, maxPaths, paths, ref truncated);
+                Walk(continuation.Set, continuation.ResumeIndex, continuation.Next, branches, allSets, rewards, takes, visited, depth, maxDepth, maxPaths, stopWhenTruncated, paths, ref truncated);
         }
 
         private static void AddPath(List<ForecastedReward> rewards, List<IReadOnlyList<ForecastedReward>> paths, int maxPaths, ref bool truncated)

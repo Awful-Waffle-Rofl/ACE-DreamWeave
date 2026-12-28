@@ -180,6 +180,8 @@ internal sealed class LiveGauntletWorld : IGauntletWorld
     public void TellCharacter(uint characterGuid, string text)
         => PlayerManager.GetOnlinePlayer(characterGuid)?.Session?.Network.EnqueueSend(new GameMessageSystemChat(text, ChatMessageType.Broadcast));
 
+    public string CharacterName(uint characterGuid) => PlayerManager.FindByGuid(characterGuid)?.Name;
+
     public void EvictAndRelease(GauntletRun run, string line)
     {
         var players = PlayersInside(run.Instance);

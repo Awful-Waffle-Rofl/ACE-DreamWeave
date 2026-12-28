@@ -364,6 +364,7 @@ namespace ACE.Server.CombatSimulator
                             Weight = 1.0 / (hands.Length * heights.Count * maneuvers.Count),
                             AnimSeconds = length,
                             StrikeFractions = frames,
+                            Command = command,
                         });
                     }
                 }
@@ -433,6 +434,33 @@ namespace ACE.Server.CombatSimulator
             var extra = Math.Max(0.0, magicDelay - ordinaryGap);
 
             return (new DuelAttackCycle { AnimSeconds = pre + post, StrikeFractions = new[] { (double)pre / (pre + post) } }, extra);
+        }
+
+        /// <summary>
+        /// The cast cycle of an ORDINARY monster casting from the stance it stands in (Monster_Magic.MagicAttack): the pre-cast is what
+        /// PreCastMotion plays, which for a motion table with no CastSpell animation in that stance is the gesture MonsterCastGesture borrows
+        /// (the Lugian's Twitch1) and for a table with none at all is nothing; the post-cast is CastSpell to Ready (GetPostCastTime). The
+        /// strike lands when the pre-cast ends. Unlike <see cref="MagicCycle"/> this never refuses a table that plays no cast: a cast of
+        /// length 0 is still a cast, held back only by the magic gate. Null only with no motion table. The spell-word variant
+        /// (AiUseHumanMagicAnimations) reads a gesture per spell and is not modelled.
+        /// </summary>
+        public static DuelAttackCycle MonsterCastCycle(Creature c)
+        {
+            if (c.MotionTableId == 0)
+                return null;
+
+            var stance = c.CurrentMotionState.Stance;
+            Func<MotionCommand, float> lengthOf = m => MotionTable.GetAnimationLength(c.MotionTableId, stance, m, PreCastSpeed);
+
+            var castSpellLength = lengthOf(MotionCommand.CastSpell);
+            var castMotion = MonsterCastGesture.Resolve(c.MotionTableId, castSpellLength, lengthOf);
+
+            double pre = MonsterCastGesture.PreCastLength(castMotion, castSpellLength, lengthOf);
+            double post = MotionTable.GetAnimationLength(c.MotionTableId, stance, MotionCommand.CastSpell, MotionCommand.Ready, c.IsRanged ? PostCastSpeedRanged : PostCastSpeed);
+
+            var total = pre + post;
+
+            return new DuelAttackCycle { AnimSeconds = total, StrikeFractions = new[] { total > 0.0 ? pre / total : 0.0 } };
         }
 
         /// <summary>

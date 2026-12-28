@@ -243,7 +243,7 @@ namespace ACE.Server.Tests
         {
             var src = RepoFile("Source/ACE.Server/Managers/RecipeManager_New.cs");
             var route = src.IndexOf("PerennialDyes.RecipeIdFor(perennialKind.Value)", StringComparison.Ordinal);
-            var sw = src.IndexOf("switch ((WeenieClassName)source.WeenieClassId)", StringComparison.Ordinal);
+            var sw = src.IndexOf("switch ((WeenieClassName)sourceWcid)", StringComparison.Ordinal);
 
             Assert.IsTrue(route >= 0 && sw >= 0 && route < sw, "fork dyes are fork wcids and cannot be WeenieClassName labels: they must route before the switch");
         }

@@ -304,7 +304,9 @@ namespace ACE.Server.Tests.Outbound
             // a two-slot ring lapped on every record, and a noter stamping each entry with its own index as the
             // packet sequence: an entry carrying any other non-zero sequence was stamped by a note meant for the
             // entry its slot held before. No seam exists between the note's check and its write, so this races for
-            // a bounded time and stops at the first stale stamp.
+            // a bounded number of notes and stops at the first stale stamp.
+            const int noteIterations = 200_000;
+            var iterations = 0;
             var ring = new OutboundRing();
             ring.NoteInbound(0);
             Record(ring, 1, 2);
@@ -325,9 +327,14 @@ namespace ACE.Server.Tests.Outbound
 
             var noter = new Thread(() =>
             {
-                var deadline = Stopwatch.StartNew();
-                while (deadline.ElapsedMilliseconds < 2000 && Volatile.Read(ref stop) == 0)
+                // no start gate: on a starved runner wait (bounded) until the writer has actually lapped the ring
+                var overlap = Stopwatch.StartNew();
+                while (ring.Written <= 100 && overlap.ElapsedMilliseconds < 5000)
+                    Thread.Yield();
+
+                while (iterations < noteIterations && Volatile.Read(ref stop) == 0)
                 {
+                    iterations++;
                     var index = ring.Written;
                     ring.NotePacketSeq(index, (uint)index);
                     ring.NotePacketSeq(index - 1, (uint)(index - 1));
@@ -351,7 +358,8 @@ namespace ACE.Server.Tests.Outbound
             noter.Join();
             writer.Join();
 
-            Assert.AreEqual(0L, Interlocked.Read(ref stale), $"entry {stale} carries packet sequence {staleSeq}, a note meant for an older entry");
+            Assert.AreEqual(0L, Interlocked.Read(ref stale), $"entry {stale} carries packet sequence {staleSeq} after {iterations} notes, a note meant for an older entry");
+            Assert.AreEqual(noteIterations, iterations, "the noter ran every note");
             Assert.IsTrue(ring.Written > 1000, $"the writer lapped the ring during the race (written={ring.Written})");
         }
 

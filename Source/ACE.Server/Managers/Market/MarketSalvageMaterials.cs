@@ -15,8 +15,8 @@ namespace ACE.Server.Managers.Market
     ///
     /// THE TWO KINDS HAVE DIFFERENT MATERIAL LISTS. Bags are built from Player.MaterialSalvage - one bag
     /// wcid per material - minus the five category headers that map to wcid 0, leaving 72. Hammers exist
-    /// in only the materials SalvageForge.MaterialTable names (six today), and that dictionary is read directly
-    /// rather than copied, so adding a seventh Hammer there needs no change in this file.
+    /// in only the materials SalvageForge.MaterialTable names (every row of MaterialTable), and that dictionary is read
+    /// directly rather than copied, so adding another Hammer there needs no change in this file.
     ///
     /// Never reads PropertyManager (unit tests have no shard).
     /// </summary>
@@ -102,7 +102,7 @@ namespace ACE.Server.Managers.Market
                              .ToList();
 
         /// <summary>
-        /// Every material a Hammer exists in, sorted by name - the six of
+        /// Every material a Hammer exists in, sorted by name - every row of
         /// <see cref="SalvageForge.MaterialTable"/>, each carrying its HAMMER wcid, name and icons.
         ///
         /// NO PRODUCTION CALLER, and that is intentional rather than an oversight waiting to be

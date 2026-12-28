@@ -524,7 +524,7 @@ namespace ACE.Server.Managers
                 // Warned, the grace ran out, and still a violator on this sweep.
                 player.IpLimitGraceExpiry = null;
 
-                log.Info($"[IP limit] logging off {player.Name} (level {player.Level ?? 0}, account {player.Session?.Account}, household {HouseholdKey(player.Session, lists)}, address {player.Session?.EndPointC2S?.Address}) - still over the address limit {graceSeconds}s after being warned.");
+                log.Info($"[IP limit] logging off {player.Name} (level {player.Level ?? 0}, account {player.Session?.Account}, household {HouseholdKey(player.Session, lists)}, address {player.Session?.ClientAddressText}) - still over the address limit {graceSeconds}s after being warned.");
 
                 // forceImmediate so a PK logout timer cannot stall the eviction. Session.LogOffPlayer, not
                 // Player.ForceLogoff - the latter is documented as system use only.
@@ -650,7 +650,7 @@ namespace ACE.Server.Managers
                     return;
                 }
 
-                log.Info($"[IP limit] logging off {player.Name} (level {player.Level ?? 0}, account {session.Account}, household {householdKey}, address {session.EndPointC2S?.Address}, landblock {player.Location?.LandblockShort:X4}) - arrived at a spot that is over the address limit.");
+                log.Info($"[IP limit] logging off {player.Name} (level {player.Level ?? 0}, account {session.Account}, household {householdKey}, address {session.ClientAddressText}, landblock {player.Location?.LandblockShort:X4}) - arrived at a spot that is over the address limit.");
 
                 session.Network.EnqueueSend(new GameMessageSystemChat("You have been logged off: another character from your network address is already in the world outside the Marketplace, a house, or an arena or Proving Grounds run, so this character cannot be out there too. Log your other character off or stay inside one of those places.", ChatMessageType.Broadcast));
 
@@ -860,7 +860,8 @@ namespace ACE.Server.Managers
             // Loopback and the access level are not households (the puzzle policy honours neither), and the address
             // allowlist stays a bypass here. The exempt-ACCOUNT list is no longer part of this check: it is a
             // household of one, resolved by HouseholdKeyCore.
-            var address = session.EndPointC2S?.Address;
+            // ClientAddress, not the endpoint: a relay on loopback must not make its players exempt.
+            var address = session.ClientAddress;
             if (address != null && IPAddress.IsLoopback(address))
                 return true;
 
@@ -1064,11 +1065,11 @@ namespace ACE.Server.Managers
 
         /// <summary>The household key of a session. Null for a null session. See <see cref="HouseholdKeyCore"/>.</summary>
         public static string HouseholdKey(Session session)
-            => session == null ? null : HouseholdKeyCore(session.AccountId, session.Account, session.EndPointC2S?.Address, ReadHouseholdLists());
+            => session == null ? null : HouseholdKeyCore(session.AccountId, session.Account, session.ClientAddress, ReadHouseholdLists());
 
         /// <summary>The household key of a session against lists the caller already read.</summary>
         public static string HouseholdKey(Session session, HouseholdLists lists)
-            => session == null ? null : HouseholdKeyCore(session.AccountId, session.Account, session.EndPointC2S?.Address, lists);
+            => session == null ? null : HouseholdKeyCore(session.AccountId, session.Account, session.ClientAddress, lists);
 
         /// <summary>
         /// Every cluster membership change, and every add to or removal from ip_limit_exempt_accounts, routes

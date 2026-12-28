@@ -188,6 +188,46 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
         }
 
         [TestMethod]
+        public void EachWave_Restamp_KeepsTheMembersBuffs()
+        {
+            var h = new Harness();
+            var evt = Event(15, AvatarId);
+            h.Host.OnStateChanged(evt, WorldEventState.Announced, WorldEventState.Active);
+            var fighter = h.Placed.Single().Fighter;
+
+            GauntletFighterFixtures.Enchant(fighter, 2201, beneficial: true);
+            GauntletFighterFixtures.Enchant(fighter, 2202, beneficial: false);
+            GauntletFighterFixtures.Enchant(fighter, 2203, beneficial: true, duration: -1);
+
+            h.Host.OnWave(evt, 1, 80);
+            h.Host.OnWave(evt, 2, 400);
+
+            Assert.AreEqual(150, fighter.Stamp.Level, "fixture: both waves were stamped on the fighter");
+            Assert.IsTrue(GauntletFighterFixtures.HasEnchantment(fighter, 2201), "a member's buff survives every wave's restamp (Discord 1582034006466367578)");
+            Assert.IsTrue(GauntletFighterFixtures.HasEnchantment(fighter, 2202), "a debuff stays");
+            Assert.IsTrue(GauntletFighterFixtures.HasEnchantment(fighter, 2203), "an item spell stays");
+        }
+
+        [TestMethod]
+        public void EachWave_Restamp_KeepsAMaxHealthBuffOnTopOfTheStamp()
+        {
+            var h = new Harness();
+            var evt = Event(16, AvatarId);
+            h.Host.OnStateChanged(evt, WorldEventState.Announced, WorldEventState.Active);
+            var fighter = h.Placed.Single().Fighter;
+
+            h.Host.OnWave(evt, 1, 80);
+            Assert.AreEqual(900u, fighter.Health.MaxValue, "fixture: the stamp's maximum (the harness stamps 900), no buff yet");
+
+            GauntletFighterFixtures.EnchantMaxHealth(fighter, 2301, 100);
+            h.Host.OnWave(evt, 2, 400);
+            h.Host.OnWave(evt, 3, 400);
+
+            Assert.AreEqual(900u, fighter.Health.GetMaxValue(false), "the unbuffed maximum is the stamp");
+            Assert.AreEqual(1000u, fighter.Health.MaxValue, "the buff's 100 points ride on top of every wave's stamp");
+        }
+
+        [TestMethod]
         public void AFall_ReturnsAfter60Seconds_AtTheAnchor()
         {
             var h = new Harness();
@@ -214,6 +254,138 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
                 AvatarFighterVoice.Lines[FighterVoiceTrigger.Death][0],
                 AvatarFighterVoice.Lines[FighterVoiceTrigger.Return][0],
             }, lines);
+        }
+
+        // ---- the members' buffs through a fall (owner ruling 2026-12-17, Discord 1582034006466367578 follow-up) ---------------------
+
+        private const uint NotAPlayer = 0x80000001;
+
+        [TestMethod]
+        public void AFall_CarriesTheMembersBuffs_WithTheTimeLeft_TheTimeDeadCounted()
+        {
+            var h = new Harness();
+            var evt = Event(21, AvatarId);
+            h.Host.OnStateChanged(evt, WorldEventState.Announced, WorldEventState.Active);
+            h.Host.OnWave(evt, 1, 90);
+            var first = h.Placed.Single().Fighter;
+
+            Buff(first, 4001, MemberCaster, duration: 1800, elapsed: 300);                 // carried, 1500 s left
+            Buff(first, 4002, MemberCaster, 1800, beneficial: false);                      // a debuff
+            Buff(first, 4003, first.Guid.Full, 1800);                                      // the fighter's own
+            Buff(first, 4004, NotAPlayer, 1800);                                           // a non-player's
+            Buff(first, 4005, MemberCaster, duration: -1);                                 // untimed
+            Buff(first, 4006, MemberCaster, duration: 1800, elapsed: 1800 - 30);           // 30 s left: gone before the 60 s return
+
+            first.OnDeath(null, DamageType.Slash);
+            h.Now += AvatarEventFighterHost.RespawnSeconds;
+            h.RunLater();
+
+            Assert.AreEqual(2, h.Placed.Count, "fixture: it returned");
+            var second = h.Placed[1].Fighter;
+
+            Assert.IsTrue(HasEnchantment(second, 4001), "a member's buff carries to the new body");
+            Assert.AreEqual(MemberCaster, Rows(second, 4001).Single().CasterObjectId);
+            Assert.AreEqual(1500 - AvatarEventFighterHost.RespawnSeconds, Remaining(second, 4001), 0.001, "the 60 s hold was spent dead and counts");
+            Assert.IsFalse(HasEnchantment(second, 4002), "a debuff does not");
+            Assert.IsFalse(HasEnchantment(second, 4003), "the fighter's own spell does not");
+            Assert.IsFalse(HasEnchantment(second, 4004), "a non-player's does not");
+            Assert.IsFalse(HasEnchantment(second, 4005), "an untimed row does not");
+            Assert.IsFalse(HasEnchantment(second, 4006), "a buff that ran out while it was down is not written back");
+        }
+
+        [TestMethod]
+        public void AFall_MaxHealthBuff_AddsOnTopOfTheStamp_AtFullHealth()
+        {
+            var h = new Harness();
+            var evt = Event(22, AvatarId);
+            h.Host.OnStateChanged(evt, WorldEventState.Announced, WorldEventState.Active);
+            h.Host.OnWave(evt, 1, 80);
+            var first = h.Placed.Single().Fighter;
+            MemberHealthBuff(first, 4101, 100, 1800);
+            Assert.AreEqual(1000u, first.Health.MaxValue, "fixture: the stamp's 900 plus the buff");
+
+            first.OnDeath(null, DamageType.Slash);
+            h.Now += AvatarEventFighterHost.RespawnSeconds;
+            h.RunLater();
+            var second = h.Placed[1].Fighter;
+
+            Assert.AreEqual(900u, second.Health.GetMaxValue(false), "the unbuffed maximum is the stamp");
+            Assert.AreEqual(1000u, second.Health.MaxValue, "the buff rides on top");
+            Assert.AreEqual(second.Health.MaxValue, second.Health.Current, "full health, buff included");
+
+            h.Host.OnWave(evt, 2, 400);
+            Assert.AreEqual(1000u, second.Health.MaxValue, "a later wave's restamp keeps it on top");
+
+            RemoveEnchantment(second, Rows(second, 4101).Single());
+            Assert.AreEqual(900u, second.Health.MaxValue, "when it ends the maximum is the stamp again");
+        }
+
+        [TestMethod]
+        public void AFighterLostWithoutADeath_ItsReplacementCarriesTheBuffs()
+        {
+            var h = new Harness();
+            var evt = Event(23, AvatarId);
+            h.Host.OnStateChanged(evt, WorldEventState.Announced, WorldEventState.Active);
+            var first = h.Placed.Single().Fighter;
+            Buff(first, 4201, MemberCaster, 1800, elapsed: 300);
+            Buff(first, 4202, MemberCaster, 1800, beneficial: false);
+
+            h.Gone.Add(first);
+            h.Now += 10;
+            var slot = h.Host.SlotFor(evt);
+            Assert.IsTrue(h.Host.Reconcile(slot), "fixture: the reconcile replaced it");
+
+            var second = h.Placed[1].Fighter;
+            Assert.IsTrue(HasEnchantment(second, 4201));
+            Assert.IsFalse(HasEnchantment(second, 4202));
+            // a body that left the world stopped ticking when it left, so there is no dead time to count: the clock starts at the replacement
+            Assert.AreEqual(1500, Remaining(second, 4201), 0.001);
+        }
+
+        [TestMethod]
+        public void ALostFighter_WhoseReplacementFailsToPlace_KeepsTheDeadlineFromTheFirstRead()
+        {
+            var h = new Harness();
+            var evt = Event(24, AvatarId);
+            h.Host.OnStateChanged(evt, WorldEventState.Announced, WorldEventState.Active);
+            var first = h.Placed.Single().Fighter;
+            Buff(first, 4301, MemberCaster, 1800, elapsed: 300);   // 1500 s left
+
+            h.Gone.Add(first);
+            h.FailPlacements = 2;
+            var slot = h.Host.SlotFor(evt);
+
+            h.Now += 5;
+            Assert.IsFalse(h.Host.Reconcile(slot), "fixture: the first try is refused (and the buffs are read here)");
+            h.Now += 5;
+            Assert.IsFalse(h.Host.Reconcile(slot), "fixture: the second try is refused");
+            h.Now += 5;
+            Assert.IsTrue(h.Host.Reconcile(slot), "fixture: the third lands");
+
+            var second = h.Placed[1].Fighter;
+            Assert.AreEqual(1500 - 10, Remaining(second, 4301), 0.001, "the clock runs from the first read: the refused tries' wait counts, nothing is refreshed");
+        }
+
+        [TestMethod]
+        public void CarryBuffsFrom_ReadsABodyOnce_ALaterReadNeverRefreshesTheDeadline()
+        {
+            // Reconcile clears the slot's fighter before it places, so a retry does not reach this twice; the guard is pinned directly.
+            var h = new Harness();
+            var evt = Event(25, AvatarId);
+            h.Host.OnStateChanged(evt, WorldEventState.Announced, WorldEventState.Active);
+            var first = h.Placed.Single().Fighter;
+            Buff(first, 4401, MemberCaster, 1800, elapsed: 300);
+            var slot = h.Host.SlotFor(evt);
+
+            slot.CarryBuffsFrom(first);
+            var taken = slot.CarriedBuffs;
+            var deadline = taken.Single().ExpiresAt;
+
+            h.Now += 100;
+            slot.CarryBuffsFrom(first);
+
+            Assert.AreSame(taken, slot.CarriedBuffs, "the first read stands");
+            Assert.AreEqual(deadline, slot.CarriedBuffs.Single().ExpiresAt, "its deadline is not pushed out by the later read");
         }
 
         [TestMethod]
@@ -444,7 +616,8 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
         {
             var (outsider, firstLeader, participants) = RunEveryTrigger(announced: false);
 
-            foreach (var t in new[] { FighterVoiceTrigger.Spawn, FighterVoiceTrigger.Periodic, FighterVoiceTrigger.LeaderSwitch, FighterVoiceTrigger.AllDown, FighterVoiceTrigger.Death, FighterVoiceTrigger.Return })
+            // every trigger the event plays (the fighter follows nobody, so there is no leader line; owner ruling 2026-12-03)
+            foreach (var t in new[] { FighterVoiceTrigger.Spawn, FighterVoiceTrigger.Periodic, FighterVoiceTrigger.AllDown, FighterVoiceTrigger.Death, FighterVoiceTrigger.Return })
                 Assert.IsTrue(lines.Any(l => l.StartsWith(AvatarFighterVoice.Lines[t][0].Split('{')[0], StringComparison.Ordinal)), $"fixture: the {t} line played");
 
             Assert.AreEqual(lines.Count, heard.Count);

@@ -31,6 +31,13 @@ namespace ACE.Server.HazardMechanics
         /// (HazardContext.SayPlayer), or nothing; the host names the run itself where it needs to (Grael's memory rounds).
         /// </summary>
         bool PlayerFacing => false;
+
+        /// <summary>
+        /// The Drift Tier level gate for this run's hits AND its targeting (TargetLevelGate.RefusesLevel): a player below this
+        /// level is never hit (HitPlayers, HitPlayer, HitPlayerFlat) and is never in PlayersInRegion, so a wisp never follows them
+        /// and a fan never aims at them. 0 (the default, every host but a Drift Tier's) gates nothing.
+        /// </summary>
+        int MinPlayerLevel => 0;
     }
 
     /// <summary>A host that listens to nothing (a caller that passed null).</summary>

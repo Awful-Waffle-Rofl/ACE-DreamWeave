@@ -64,6 +64,9 @@ namespace ACE.Server.WorldObjects
             {
                 FirstEnterWorldDone = true;
                 SendPropertyUpdatesAndOverrides();
+
+                // DreamWeave web character select: the look at login, in case this session never reaches FinalizeLogout. Never throws.
+                RecordWebLookSnapshot("login");
             }
         }
 

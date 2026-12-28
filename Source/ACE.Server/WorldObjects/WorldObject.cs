@@ -111,6 +111,19 @@ namespace ACE.Server.WorldObjects
         public bool? ClassAbilityVolleyPinRoll;
 
         /// <summary>
+        /// The share of its damage this projectile carries (a monster multishot ball, PlanMonsterMultiShot). Applied by
+        /// ProjectileCollisionHelper where a creature's projectile resolves; 1.0 (every other projectile) changes nothing. Runtime only.
+        /// </summary>
+        public float MultiShotDamageFraction = 1.0f;
+
+        /// <summary>
+        /// False on an EXTRA ball of a monster's multishot volley: when it hits the environment (or a creature other than its target) it
+        /// does not feed the shooter's scenery-hit counter (Creature.MonsterProjectile_OnCollideEnvironment), which at 3 makes a stubborn
+        /// missile monster reposition or any other one drop its launcher. True on every other projectile. Runtime only.
+        /// </summary>
+        public bool CountsTowardMissileMisses = true;
+
+        /// <summary>
         /// Hunter's Echo (Archer T3): on an arrow the Echo fired, the shot it carries from its owner - the Echo's name for
         /// the owner's hit line and the accuracy bar the hit resolves with (CombatPet.ResolveHuntersEchoArrowImpact).
         /// Stamped by Creature.LaunchProjectile before AddObject; null on every other projectile. Runtime-only.
@@ -1000,6 +1013,20 @@ namespace ACE.Server.WorldObjects
                     pet.P_PetOwner.CurrentActivePet = null;
                 else if (pet.P_PetOwner?.SecondaryActivePet == this)   // Summon 2x second slot
                     pet.P_PetOwner.SecondaryActivePet = null;
+
+                // Fighting Mules: the combat mule holds no pet slot, only its own reference (like Hunter's Echo). Cleared only when
+                // it is still this mule, so a late end can never drop its replacement.
+                if (pet.P_PetOwner?.CombatMule == this)
+                    pet.P_PetOwner.CombatMule = null;
+
+                // and off the duel list, whatever its owner link says (an owner already gone must not leave a stale entry)
+                if (this is FightingMule dyingMule)
+                {
+                    ACE.Server.Entity.AccountVault.FightingMuleRegistry.Remove(dyingMule);
+
+                    // its running buffs wait for the account's next summon of this form (owner ruling 2026-12-17): every end passes here
+                    dyingMule.SaveBuffsForResummon();
+                }
 
                 if (pet.P_PetDevice?.Pet == Guid.Full)
                 {

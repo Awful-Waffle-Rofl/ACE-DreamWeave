@@ -225,7 +225,7 @@ namespace ACE.Server.HazardMechanics
         /// The plan for one cycle of <paramref name="pattern"/> ("mixed" picks one of <see cref="WispRules.Pool"/> with
         /// <paramref name="rng"/>). Reproducible per Random seed.
         /// </summary>
-        public static WispCyclePlan Plan(HazardRegion region, WispSettings s, string pattern, Random rng)
+        public static WispCyclePlan Plan(HazardRegion region, WispSettings s, string pattern, Random rng, IReadOnlyList<Vector2> attractors = null)
         {
             var arena = WispArena.Of(region, s.EdgeInset);
             var asked = (pattern ?? WispRules.Scatter).ToLowerInvariant();
@@ -260,7 +260,7 @@ namespace ACE.Server.HazardMechanics
                     return new WispCyclePlan(asked, Sweep(region, arena, s, PickSide(s, rng, WispRules.Sweep), rng));
 
                 default:
-                    return Single(WispRules.Scatter, Scatter(region, arena, s, rng));
+                    return Single(WispRules.Scatter, Scatter(region, arena, s, rng, attractors));
             }
         }
 
@@ -432,16 +432,37 @@ namespace ACE.Server.HazardMechanics
         /// Up to n random placeable spots, every pair at least MinSpacing (>= 2 x pillar_radius) apart, at most
         /// <see cref="WispRules.ScatterLimit"/> of them (pillars cover at most scatter_cover of the usable area). Fewer
         /// when the region cannot take n.
+        ///
+        /// scatter_bias (<see cref="WispSettings.ScatterBias"/>) with at least one point in <paramref name="attractors"/>: each
+        /// attempt first draws one number from <paramref name="rng"/>; below the bias it draws a random attractor and a spot
+        /// within <see cref="LeanRadius"/> (one MinSpacing) of it, else it samples the whole region as before. A leaned spot has
+        /// to pass exactly the checks an unbiased one does (placeable, edge_inset, MinSpacing from the spots already taken), so
+        /// MinGap and scatter_cover hold; a spot that fails is simply another failed attempt. Bias 0, or no attractor, takes the
+        /// original path and draws nothing extra, so the unbiased stream is byte-for-byte the old one.
         /// </summary>
-        public static WispFormation Scatter(HazardRegion region, WispArena arena, WispSettings s, Random rng)
+        public static WispFormation Scatter(HazardRegion region, WispArena arena, WispSettings s, Random rng, IReadOnlyList<Vector2> attractors = null)
         {
             var target = Math.Min(s.Count, Math.Max(1, WispRules.ScatterLimit(region, s)));
             var points = new List<Vector2>(target);
             var spacing2 = s.MinSpacing * s.MinSpacing;
+            var lean = s.ScatterBias > 0.0 && attractors != null && attractors.Count > 0;
+            var radius = LeanRadius(s);
 
             for (var attempt = 0; attempt < 600 && points.Count < target; attempt++)
             {
-                if (!region.TrySamplePoint(rng, out var p, 16, s.EdgeInset))
+                Vector2 p;
+
+                if (lean && rng.NextDouble() < s.ScatterBias)
+                {
+                    var near = attractors[rng.Next(attractors.Count)];
+                    var angle = rng.NextDouble() * 2.0 * Math.PI;
+                    var distance = radius * Math.Sqrt(rng.NextDouble());
+                    p = near + new Vector2((float)(Math.Cos(angle) * distance), (float)(Math.Sin(angle) * distance));
+
+                    if (!region.IsPlaceable(p.X, p.Y) || region.DistanceToEdge(p.X, p.Y) < s.EdgeInset)
+                        continue;
+                }
+                else if (!region.TrySamplePoint(rng, out p, 16, s.EdgeInset))
                     continue;
 
                 var ok = true;
@@ -461,6 +482,9 @@ namespace ACE.Server.HazardMechanics
 
             return new WispFormation(WispRules.Scatter, points, $"{points.Count}/{target} spots");
         }
+
+        /// <summary>How near a player a leaned scatter spot is drawn: one <see cref="WispSettings.MinSpacing"/> (so a pillar's own disc usually still reaches the player, who has the whole hold to step out).</summary>
+        public static float LeanRadius(WispSettings s) => s.MinSpacing;
 
         // ---- sweep -------------------------------------------------------------------------------------------
 
@@ -494,6 +518,29 @@ namespace ACE.Server.HazardMechanics
         }
 
         // ---- where the wisps start ---------------------------------------------------------------------------
+
+        /// <summary>
+        /// Spawn spots for <paramref name="count"/> wisps dealt round-robin over <paramref name="origins"/> (args origins): wisp i at
+        /// origin i mod origins.Count, skipped when <paramref name="open"/> (a cell at wisp height) refuses it. Empty when there is
+        /// no origin. Draws no random number. Pure.
+        /// </summary>
+        public static IReadOnlyList<Vector2> SpawnPointsFrom(IReadOnlyList<Vector2> origins, int count, Func<Vector2, bool> open)
+        {
+            var points = new List<Vector2>(Math.Max(0, count));
+
+            if (origins == null || origins.Count == 0)
+                return points;
+
+            for (var i = 0; i < count; i++)
+            {
+                var o = origins[i % origins.Count];
+
+                if (open(o))
+                    points.Add(o);
+            }
+
+            return points;
+        }
 
         /// <summary>
         /// Spawn spots for <paramref name="count"/> wisps: spread round the region edge (pulled in by the inset), each moved

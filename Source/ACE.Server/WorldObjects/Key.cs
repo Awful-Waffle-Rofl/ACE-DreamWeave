@@ -76,6 +76,12 @@ namespace ACE.Server.WorldObjects
                 return;
             }
 
+            if (ACE.Server.Entity.SkeletonVault.IsVault(target))
+            {
+                ACE.Server.Entity.SkeletonVault.HandleKeyUse(player, this, target);
+                return;
+            }
+
             UnlockerHelper.UseUnlocker(player, this, target);
         }
     }

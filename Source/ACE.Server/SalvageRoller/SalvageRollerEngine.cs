@@ -42,6 +42,9 @@ namespace ACE.Server.SalvageRoller
     /// target, and every roll but Amethyst's starts from that same accepted state, so a refusal here means the item
     /// changed underneath the batch or a manager's rules drifted from the verify. Neither may produce a partial
     /// candidate list: the caller (the sell pipeline) treats the exception as an abort before anything is committed.
+    /// The one exception is a Drift Lock reached part-way through a chain (an Amethyst chain left holding only the locked
+    /// special): that swap has nothing it may change, so the candidate repeats the unchanged state. Green Jade's ApplyStep
+    /// does the same at ten of the locked aspect. Eligibility still refuses a batch that STARTS in either state.
     /// </summary>
     public static class SalvageRollerEngine
     {
@@ -118,6 +121,17 @@ namespace ACE.Server.SalvageRoller
 
                     for (var seq = 1; seq <= rolls; seq++)
                     {
+                        // Drift Lock: once a chain has swapped away every special but the locked one, a further swap has
+                        // nothing it may change (CanApply refuses). Eligibility already refused a batch that STARTS in that
+                        // state, so this is only reachable part-way through, and the batch must not be thrown away for it:
+                        // the candidate repeats the unchanged state, exactly as a Green Jade chain at ten of the locked type.
+                        if (seq > 1 && WeaponModManager.IsOnlyLockedSpecial(copy))
+                        {
+                            candidates.Add(Candidate(seq, before, copy, WeaponSummary(copy)));
+                            observeRolledCopy?.Invoke(seq, copy);
+                            continue;
+                        }
+
                         RollWeapon(copy, WeaponModManager.WeaponModAction.Swap, target, seq);
 
                         candidates.Add(Candidate(seq, before, copy, WeaponSummary(copy)));

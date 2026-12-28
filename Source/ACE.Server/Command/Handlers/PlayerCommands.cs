@@ -76,10 +76,10 @@ namespace ACE.Server.Command.Handlers
 
         // quest stamp progress: this character's own count, the account-wide pool the Quest Stamp Registrar
         // rewards against (distinct quests across the account, so an alt repeating a quest adds nothing to it),
-        // and which reward tiers this character has already claimed
+        // and the milestone ladder received and next (Content/quest-stamps/milestones.json); "/quests ladder" lists every rung
         [CommandHandler("quests", AccessLevel.Player, CommandHandlerFlag.RequiresWorld, 0,
             "Shows your quest stamp progress",
-            "")]
+            "[ladder]")]
         public static void HandleQuestStamps(Session session, params string[] parameters)
         {
             if (!PropertyManager.GetBool("quest_stamps_enabled").Item)
@@ -88,25 +88,14 @@ namespace ACE.Server.Command.Handlers
                 return;
             }
 
-            var own = session.Player.QuestStampCount;
-            var accountTotal = session.Player.AccountQuestStampCount;
+            var player = session.Player;
+            var highWater = player.GetAccountQuestStampHighWater();
+            var enabled = QuestStampMilestones.Enabled;
 
-            session.Network.EnqueueSend(new GameMessageSystemChat($"Quest stamps: {own} (account total: {accountTotal} unique quests)", ChatMessageType.Broadcast));
+            var arg = parameters != null && parameters.Length > 0 ? parameters[0] : null;
 
-            var next = QuestStamps.NextThreshold(accountTotal);
-
-            if (next != null)
-                session.Network.EnqueueSend(new GameMessageSystemChat($"Next reward at {next.Value} ({next.Value - accountTotal} to go).", ChatMessageType.Broadcast));
-            else
-                session.Network.EnqueueSend(new GameMessageSystemChat("All reward tiers reached.", ChatMessageType.Broadcast));
-
-            var tier1 = session.Player.QuestManager.HasQuest("QuestStampTier1") ? "yes" : "no";
-            var tier2 = session.Player.QuestManager.HasQuest("QuestStampTier2") ? "yes" : "no";
-            var tier3 = session.Player.QuestManager.HasQuest("QuestStampTier3") ? "yes" : "no";
-            var tier4 = session.Player.QuestManager.HasQuest("QuestStampTier4") ? "yes" : "no";
-            var tier5 = session.Player.QuestManager.HasQuest("QuestStampTier5") ? "yes" : "no";
-
-            session.Network.EnqueueSend(new GameMessageSystemChat($"Reward tiers claimed: Tier1 {tier1}, Tier2 {tier2}, Tier3 {tier3}, Tier4 {tier4}, Tier5 {tier5}", ChatMessageType.Broadcast));
+            foreach (var line in QuestStampMilestones.CommandLines(QuestStampMilestones.Rows, enabled, arg, player.QuestStampCount, player.AccountQuestStampCount, highWater, player.QuestManager.HasQuest, player.QuestStampRewardClaimed, QuestStampRewardClaims.ClaimsOpen()))
+                session.Network.EnqueueSend(new GameMessageSystemChat(line, ChatMessageType.Broadcast));
         }
 
         // xp progress: the client's own "XP for next level" chart ends at level 275 and shows a large
@@ -223,10 +212,45 @@ namespace ACE.Server.Command.Handlers
             return $"{(int)span.TotalSeconds}s";
         }
 
-        [CommandHandler("offlinebonus", AccessLevel.Player, CommandHandlerFlag.RequiresWorld, "Shows your offline experience bonus")]
+        /// <summary>What a /offlinebonus argument list asks for.</summary>
+        internal enum OfflineBonusCommandAction { Status, Enable, Disable, Invalid }
+
+        /// <summary>Parses the /offlinebonus arguments: none (or an empty first argument) is status, on/auto enable, off disables, anything else is invalid. Case-insensitive.</summary>
+        internal static OfflineBonusCommandAction ParseOfflineBonusArgs(string[] parameters)
+        {
+            if (parameters == null || parameters.Length == 0 || string.IsNullOrEmpty(parameters[0]))
+                return OfflineBonusCommandAction.Status;
+
+            switch (parameters[0].ToLowerInvariant())
+            {
+                case "on":
+                case "auto":
+                    return OfflineBonusCommandAction.Enable;
+                case "off":
+                    return OfflineBonusCommandAction.Disable;
+                default:
+                    return OfflineBonusCommandAction.Invalid;
+            }
+        }
+
+        [CommandHandler("offlinebonus", AccessLevel.Player, CommandHandlerFlag.RequiresWorld, "Shows your offline experience bonus, or disables it and returns it to automatic: /offlinebonus [on|off|auto]")]
         public static void HandleOfflineBonus(Session session, params string[] parameters)
         {
-            session.Player.ShowOfflineExperienceBonusStatus();
+            switch (ParseOfflineBonusArgs(parameters))
+            {
+                case OfflineBonusCommandAction.Status:
+                    session.Player.ShowOfflineExperienceBonusStatus();
+                    break;
+                case OfflineBonusCommandAction.Enable:
+                    session.Player.SetOfflineExperienceBonusDisabled(false);
+                    break;
+                case OfflineBonusCommandAction.Disable:
+                    session.Player.SetOfflineExperienceBonusDisabled(true);
+                    break;
+                default:
+                    session.Network.EnqueueSend(new GameMessageSystemChat("Usage: /offlinebonus [on|off|auto]", ChatMessageType.Broadcast));
+                    break;
+            }
         }
 
         [CommandHandler("altbonus", AccessLevel.Player, CommandHandlerFlag.RequiresWorld, "Shows whether this character is receiving the alt character catch-up experience bonus")]
@@ -773,7 +797,11 @@ namespace ACE.Server.Command.Handlers
 
             var creaturesOnly = parameters.Length > 0 && parameters[0].Contains("creature", StringComparison.OrdinalIgnoreCase);
 
-            var knownObjs = session.Player.GetKnownObjects();
+            Player.PartitionResend(session.Player.GetKnownObjects(), out var knownObjs, out var staleObjs);
+
+            // a destroyed or detached object is never re-created on the client; drop it from the known list and delete it there instead
+            foreach (var staleObj in staleObjs)
+                session.Player.ForgetStaleKnownObject(staleObj);
 
             foreach (var knownObj in knownObjs)
             {
@@ -789,8 +817,10 @@ namespace ACE.Server.Command.Handlers
         /// <summary>
         /// Resend every monster and NPC this player knows about, without deleting them first.
         ///
-        /// Unlike /objsend this emits no GameMessageDeleteObject, so client plugins that hook object
-        /// destruction do not see the whole scene churn. It also means the command can only repair the
+        /// Unlike /objsend this emits no GameMessageDeleteObject for an ordinary creature, so client plugins that
+        /// hook object destruction do not see the whole scene churn. The exception is a creature whose persistent
+        /// visual effect (or a wielded item's) this client was already sent: it is rebuilt with a delete between two
+        /// creates, or the re-sent effect would double (Player.TrackObject). It also means the command can only repair the
         /// case where the client dropped an object the server still tracks - it cannot hand the client
         /// knowledge the server never had.
         ///
@@ -815,7 +845,14 @@ namespace ACE.Server.Command.Handlers
 
             var resent = 0;
 
-            foreach (var creature in session.Player.ObjMaint.GetKnownObjectsValuesAsCreature())
+            // a destroyed or detached creature is never re-created on the client (it would be a ghost no delete ever reaches): drop it from
+            // the known list and delete it there instead
+            Player.PartitionResend(session.Player.ObjMaint.GetKnownObjectsValuesAsCreature(), out var knownCreatures, out var staleCreatures);
+
+            foreach (var staleCreature in staleCreatures)
+                session.Player.ForgetStaleKnownObject(staleCreature);
+
+            foreach (var creature in knownCreatures)
             {
                 if (creature is Player)
                     continue;
@@ -991,7 +1028,7 @@ namespace ACE.Server.Command.Handlers
             session.Network.EnqueueSend(new GameMessageSystemChat(msg, ChatMessageType.AdminTell));
         }
 
-        [CommandHandler("top", AccessLevel.Player, CommandHandlerFlag.RequiresWorld, "Show a leaderboard (top 20).", "dps | defense | wave | gauntlet | speed | speed winners | level | bank | cap | stamp | thread | title | knot | 1v1 | 2v2 | tugak | bg")]
+        [CommandHandler("top", AccessLevel.Player, CommandHandlerFlag.RequiresWorld, "Show a leaderboard (top 20).", "dps | defense | wave | gauntlet | speed | speed winners | level | bank | cap | stamp | thread | title | knot | mule | mulepvp | 1v1 | 2v2 | tugak | bg")]
         public static void HandleTop(Session session, params string[] parameters)
         {
             var player = session.Player;
@@ -1148,6 +1185,13 @@ namespace ACE.Server.Command.Handlers
                     return;
                 }
 
+                // Fighting Mules: one entry per (account, form), read straight from account_mule_level
+                // (up to one flush interval stale; no flush before reading).
+                case "mule":
+                case "mulepvp":
+                    SendMuleLeaderboard(session, LeaderboardRanking.MuleBoards.First(b => b.Key == sub));
+                    return;
+
                 // Allegiance Gauntlet: one row per Avatar (per allegiance), served from the in-memory record cache.
                 case "gauntlet":
                     session.Network.EnqueueSend(new GameMessageSystemChat(GauntletRecords.RenderBoard(GauntletRecords.Board()), ChatMessageType.System));
@@ -1174,6 +1218,7 @@ namespace ACE.Server.Command.Handlers
                 + "/top thread - Highest Thread-Guide rung won, ties broken by lifetime Thread clears\n"
                 + "/top knot - Best Knot clear: highest Knot level, then fastest time\n"
                 + "/top title - Most character titles earned\n"
+                + "/top mule | mulepvp - Fighting mules with the highest level / most duel kills (one entry per account and form)\n"
                 + "/top deaths - Most deaths\n"
                 + "/top 1v1 | 2v2 | tugak | bg - PvP arena ladder, ranked by rating\n";
             session.Network.EnqueueSend(new GameMessageSystemChat(usage, ChatMessageType.System));
@@ -1266,6 +1311,27 @@ namespace ACE.Server.Command.Handlers
 
             if (requesterExempt)
                 msg += "You are exempt from the leaderboards, so your own scores are not listed.\n";
+
+            session.Network.EnqueueSend(new GameMessageSystemChat(msg, ChatMessageType.System));
+        }
+
+        private static void SendMuleLeaderboard(Session session, LeaderboardRanking.MuleLeaderboard board)
+        {
+            var (ok, entries) = LeaderboardRanking.BuildMuleBoard(board);
+
+            if (!ok)
+            {
+                session.Network.EnqueueSend(new GameMessageSystemChat("The mule leaderboard is unavailable right now.", ChatMessageType.System));
+                return;
+            }
+
+            var msg = $"=== {board.Title} Leaderboard (Top {LeaderboardRanking.LeaderboardSize}) ===\n";
+
+            if (entries.Count == 0)
+                msg += "No scores have been recorded yet.\n";
+
+            for (var i = 0; i < entries.Count; i++)
+                msg += $"{i + 1}. {entries[i].Name} - {board.Format(entries[i].Score)}\n";
 
             session.Network.EnqueueSend(new GameMessageSystemChat(msg, ChatMessageType.System));
         }
@@ -1508,7 +1574,7 @@ namespace ACE.Server.Command.Handlers
             session.Network.EnqueueSend(new GameMessageSystemChat($"[BANK] Marks of the Hopeslayer: {player.BankedHopeslayerMarks:N0}", ChatMessageType.System));
 
             if (PropertyManager.GetBool("offline_bonus_enabled").Item)
-                session.Network.EnqueueSend(new GameMessageSystemChat($"[BANK] Offline Bonus Time: {player.OfflineExperienceBonusDisplay}", ChatMessageType.System));
+                session.Network.EnqueueSend(new GameMessageSystemChat($"[BANK] Offline Bonus Time: {player.OfflineExperienceBonusDisplay}{(player.OfflineExperienceBonusDisabled ? " (disabled)" : "")}", ChatMessageType.System));
 
             if (PropertyManager.GetBool("alt_character_bonus_enabled").Item && player.IsAltCharacterBonusActive)
             {

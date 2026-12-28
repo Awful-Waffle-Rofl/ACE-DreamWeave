@@ -43,10 +43,36 @@ namespace ACE.Server.WorldEvents
             ReadBool = key => PropertyManager.GetBool(key).Item,
             ReadString = key => PropertyManager.GetString(key).Item,
             DefaultText = RegisteredDefault,
+            JsonValue = path => BattleJsonValue(path, WorldEventManager.Store),
             Write = WriteProperty,
             PresetFolder = DefaultPresetFolder,
             Audit = AuditLine
         };
+
+        /// <summary>
+        /// The goals.json value a Battle row's JSON path names, from the loaded Battle goal, so a listing shows the effective number
+        /// (3, 75...) instead of the row's own not-set marker. Null for every other row (a Hold row has one value per Hold goal, so it
+        /// has no single answer here) and when no store or Battle goal is loaded.
+        /// </summary>
+        internal static string BattleJsonValue(string jsonPath, WorldEventAxisStore store)
+        {
+            try
+            {
+                var row = WorldEventSettingsRegistry.Default.Rows
+                    .FirstOrDefault(r => r.JsonPath == jsonPath && r.Scope.Equals(WorldEventSettingsRegistry.BattleScope));
+
+                if (row == null || !WorldEventBattleSettingsResolver.GoalValues.TryGetValue(row.Key, out var read))
+                    return null;
+
+                var goal = store?.Goals.Values.FirstOrDefault(g => g.TypeKind == Defs.GoalType.Battle && g.Battle != null);
+
+                return goal == null ? null : read(goal);
+            }
+            catch
+            {
+                return null;
+            }
+        }
 
         private static string RegisteredDefault(string key)
         {
@@ -334,7 +360,7 @@ namespace ACE.Server.WorldEvents
                 sb.Append(row.Key).Append(" = ").Append(ShownValue(row, d));
                 sb.Append("  (").Append(d.SourceLabel).Append(')');
                 sb.Append("  [").Append(row.RangeText).Append(']');
-                sb.Append("  ").Append(WorldEventSettingRow.AppliesText(row.Applies));
+                sb.Append("  ").Append(row.AppliesLabel);
                 sb.Append("  <").Append(row.Scope).Append('>');
 
                 if (d.Overridden)

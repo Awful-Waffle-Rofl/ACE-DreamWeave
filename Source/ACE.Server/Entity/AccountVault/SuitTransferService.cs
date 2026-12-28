@@ -626,8 +626,8 @@ namespace ACE.Server.Entity.AccountVault
 
         /// <summary>
         /// Moves each shared line onto its owner's store, or refuses it. The grant is read fresh, by the grantee
-        /// (this job's character), and the line's grant id must be among those rows; the row must name this
-        /// character and must not be owned by the caller's own account. A failed read refuses every shared line,
+        /// (this job's character and account), and the line's grant id must be among those rows; the row must
+        /// cover this character's account and must not be owned by the caller's own account. A failed read refuses every shared line,
         /// never treating "unavailable" as "not shared". The own lines are untouched.
         /// </summary>
         private void ResolveSharedLines(Job job)
@@ -639,7 +639,7 @@ namespace ACE.Server.Entity.AccountVault
 
             try
             {
-                grants = world.GetGrantsForGrantee(job.CharacterGuid);
+                grants = world.GetGrantsForGrantee(job.AccountId, job.CharacterGuid);
             }
             catch (Exception ex)
             {
@@ -661,9 +661,10 @@ namespace ACE.Server.Entity.AccountVault
                 var grantId = line.Request.SharedGrantId.Value;
                 var grant = grants.FirstOrDefault(g => g != null && g.Id == grantId);
 
-                if (grant == null || grant.GranteeCharacterGuid != job.CharacterGuid || grant.OwnerAccountId == 0 || grant.OwnerAccountId == job.AccountId)
+                if (grant == null || !VaultGrantRules.AppliesTo(grant, job.CharacterGuid, job.AccountId, world.ResolveCharacterAccountId)
+                    || grant.OwnerAccountId == 0 || grant.OwnerAccountId == job.AccountId)
                 {
-                    // Revoked, never this character's, or the caller's own account: nothing names the owner here.
+                    // Revoked, never this account's, or the caller's own account: nothing names the owner here.
                     RefuseLineUnlocked(line, NoLongerSharedMessage(null));
                     continue;
                 }
@@ -744,7 +745,7 @@ namespace ACE.Server.Entity.AccountVault
         /// what is left does not fit. Returns false when the job was rejected.
         ///
         /// A shared store's access is checked here ONCE (AccountVaultStore.TryGetAccess, the one authority) for
-        /// exactly this character; after this, each unit relies on TryWithdraw's own re-check.
+        /// this character, whose whole account a grant covers (VaultGrantRules); after this, each unit relies on TryWithdraw's own re-check.
         /// </summary>
         private bool Plan(Job job, IReadOnlyDictionary<uint, AccountVaultStore> stores)
         {

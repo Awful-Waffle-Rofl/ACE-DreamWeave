@@ -627,7 +627,9 @@ namespace ACE.Server.MlDigsite
             {
                 try
                 {
-                    if (player.IsDead || player.IsDestroyed || source == null || source.IsDestroyed)
+                    // portal space (owner 2026-12-27): a boss mechanic never damages a player who is still teleporting.
+                    // Read here, at the moment of the write, not when the hit was queued.
+                    if (player.IsDead || player.IsDestroyed || player.Teleporting || source == null || source.IsDestroyed)
                         return;
 
                     var resisted = damage * player.GetResistanceMod(damageType, source, null);

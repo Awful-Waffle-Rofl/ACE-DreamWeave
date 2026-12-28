@@ -63,12 +63,19 @@ namespace ACE.Server.ThreadDungeons
         }
 
         /// <summary>The course despawned (or its run ended): the zone stays open for the grace, then lapses. Idempotent.</summary>
-        public static void Close(Zone zone, DateTime utcNow)
+        public static void Close(Zone zone, DateTime utcNow) => Close(zone, utcNow, GraceSeconds);
+
+        /// <summary>
+        /// <see cref="Close(Zone, DateTime)"/> with an explicit grace, for a course too tall for the fixed 5 s: a fall from the top of a
+        /// Test Your Might contest (up to about 144 m) takes longer than that, so its zone must outlast the fall. As with
+        /// the two-argument form, the earliest expiry set wins and a repeated close with the same grace changes nothing.
+        /// </summary>
+        public static void Close(Zone zone, DateTime utcNow, double graceSeconds)
         {
             if (zone == null)
                 return;
 
-            var until = utcNow.AddSeconds(GraceSeconds).Ticks;
+            var until = utcNow.AddSeconds(graceSeconds).Ticks;
 
             lock (Gate)
             {

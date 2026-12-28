@@ -1498,9 +1498,19 @@ namespace ACE.Server.ThreadDungeons
             return Math.Min(since + idle, capUnix);
         }
 
-        /// <summary>The run's expiry minus the margin, unix seconds: no shop deadline runs past it.</summary>
-        internal static double ExpiryCapUnix(ThreadDungeonRun run)
-            => (run.ExpiresUtc - DateTime.UnixEpoch).TotalSeconds - ExpiryMarginSeconds;
+        /// <summary>
+        /// The run's EFFECTIVE expiry (the original plus the time the World Event shelter gave back) minus the margin, unix seconds: no
+        /// shop deadline runs past it. A run sheltered past its original expiry still opens its shop once the credit is taken.
+        /// </summary>
+        internal static double ExpiryCapUnix(ThreadDungeonRun run) => ExpiryCapUnix(run, (DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
+
+        /// <summary>
+        /// The cap as of <paramref name="nowUnix"/>: the run's DISPLAY expiry (effective expiry plus the credit an open shelter has earned
+        /// so far, which is not taken until it closes) minus the margin. A run inside its copy during a shelter, past its raw expiry,
+        /// is not going to be ended (ShouldEnd skips the TTL), so its shop is not refused or released at the raw cap either.
+        /// </summary>
+        internal static double ExpiryCapUnix(ThreadDungeonRun run, double nowUnix)
+            => (run.DisplayExpiresUtc(DateTime.UnixEpoch.AddSeconds(nowUnix)) - DateTime.UnixEpoch).TotalSeconds - ExpiryMarginSeconds;
 
         /// <summary>
         /// One pass over the armed members, on the peddler's landblock queue: decides who is done now (left or logged out,
@@ -1523,7 +1533,7 @@ namespace ACE.Server.ThreadDungeons
             }
 
             var now = Clock();
-            var cap = ExpiryCapUnix(bound);
+            var cap = ExpiryCapUnix(bound, now);
 
             foreach (var guid in armed)
             {

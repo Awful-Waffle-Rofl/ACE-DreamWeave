@@ -59,6 +59,23 @@ namespace ACE.Server.Tests
             return true;
         }
 
+        public int KeyReadCalls;
+
+        public List<IReadOnlyCollection<string>> KeyReadRequests = new List<IReadOnlyCollection<string>>();
+
+        public bool TryGetRewardClaimKeysForAccount(uint accountId, IReadOnlyCollection<string> keys, out List<string> claimed)
+        {
+            KeyReadCalls++;
+            KeyReadRequests.Add(keys);
+            claimed = null;
+
+            if (FailReads)
+                return false;
+
+            claimed = Rows.Where(r => r.AccountId == accountId && keys.Contains(r.ClaimKey)).Select(r => r.ClaimKey).Distinct().OrderBy(k => k, StringComparer.Ordinal).ToList();
+            return true;
+        }
+
         public bool Delete(string claimKey, uint? accountId, string ipKey, out int deleted)
         {
             DeleteCalls++;

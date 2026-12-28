@@ -358,6 +358,46 @@ namespace ACE.Server.Tests.ThreadDungeons
             Assert.IsTrue(ThreadEncounterPass.TryForcePlace(run, "fake", DungeonCell(), System.Numerics.Vector3.Zero, out var ok), ok);
         }
 
+        private const string K = ACE.Server.ThreadDungeons.ShrineEncounterType.KindName;
+
+        private static string PlacedRowId(ThreadEncounterStore store, string arg)
+        {
+            var fake = new FakeType(K);
+            using var seams = new Seams(store, fake);
+            Assert.IsTrue(ThreadEncounterPass.TryForcePlace(FourPointRun(), arg, DungeonCell(), System.Numerics.Vector3.Zero, out var message), message);
+            seams.Drain();
+            return fake.Placed.Single().Def.Id;
+        }
+
+        private static ACE.Server.ThreadDungeons.Defs.ThreadEncounterTypeDef TautRow(string id, bool enabled = true)
+        {
+            var t = Type(id, kind: K, weight: 0, enabled: enabled);
+            t.Taut = true;
+            return t;
+        }
+
+        [TestMethod]
+        public void Place_by_taut_row_id_uses_the_taut_row()
+        {
+            var store = Store(Type("fake", kind: K, weight: 1), TautRow("fake_taut"));
+
+            Assert.AreEqual("fake_taut", PlacedRowId(store, "fake_taut"));
+            Assert.AreEqual("fake", PlacedRowId(store, K), "control: the plain id still places the plain row");
+        }
+
+        [TestMethod]
+        public void Place_by_kind_still_uses_the_first_enabled_row_of_that_kind()
+        {
+            // Taut listed first and enabled: by kind must still choose the plain row.
+            Assert.AreEqual("plain", PlacedRowId(Store(TautRow("fake_taut"), Type("plain", kind: K)), K));
+
+            // Plain rows: first enabled wins over an earlier disabled one.
+            Assert.AreEqual("on", PlacedRowId(Store(Type("off", kind: K, enabled: false), Type("on", kind: K)), K));
+
+            // Taut first, plain disabled: today's disabled-only fallback applies to the plain row, never the Taut row.
+            Assert.AreEqual("off", PlacedRowId(Store(TautRow("fake_taut"), Type("off", kind: K, enabled: false)), K));
+        }
+
         [TestMethod]
         public void Force_place_refuses_a_row_whose_run_kinds_exclude_this_run()
         {

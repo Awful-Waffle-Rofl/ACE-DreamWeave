@@ -384,30 +384,38 @@ namespace ACE.Server.Entity
 
             // Proc Amplifier (PropertyFloat.CloakProcAmplifier): PvE only. The caller passes pvp = IsPvp(caster, target),
             // which is false for a self-cast, so the Cloaked in Skill self-buff stays amplified even when a PvP hit
-            // triggered it, while a Shroud landing on another player is not. The refresh path recomputes from the spell value through
-            // this method, so the factor is applied exactly once there too.
+            // triggered it. Only an ADDITIVE value is amplified here; a multiplicative proc keeps its value and lasts
+            // longer instead (ProcDurationFactor). The refresh path recomputes from the spell value through this method,
+            // so the factor is applied exactly once there too.
             var magnitude = stamped.HasValue ? (float)stamped.Value : baseValue;
 
             return AmplifyStatMod(magnitude, CloakMantleMath.AmplifierFactor(weapon, pvp), statModType);
         }
 
         /// <summary>
-        /// Applies the Proc Amplifier factor (1 + CloakProcAmplifier) to a stat mod. An ADDITIVE mod (Cloaked in Skill)
-        /// is v * factor. A MULTIPLICATIVE mod (EnchantmentTypeFlags.Multiplicative, e.g. Shroud of Darkness at 0.5, which
-        /// scales its target's skill) is v ^ factor (owner ruling 2026-11-10): v * factor would turn a 0.5 debuff into
-        /// 1.0 or more at +100%, a no-op or a buff, while the power keeps a debuff deeper (0.5 -> 0.25 -> 0.125) and
-        /// applies the same way to a value above 1. A non-finite or non-positive v, or a factor at or below 1 (PvP,
-        /// no amplifier), returns v unchanged.
+        /// Applies the Proc Amplifier factor (1 + CloakProcAmplifier) to a stat mod VALUE. An ADDITIVE mod (Cloaked in
+        /// Skill) is v * factor. A MULTIPLICATIVE mod (EnchantmentTypeFlags.Multiplicative, e.g. Shroud of Darkness at
+        /// 0.5, which scales its target's skill) is returned unchanged: the amplifier lengthens it instead
+        /// (<see cref="ProcDurationFactor"/>, owner ruling 2026-12-21, replacing the 2026-11-10 v ^ factor rule).
         /// </summary>
         public static float AmplifyStatMod(float value, double factor, EnchantmentTypeFlags statModType)
         {
-            if (!statModType.HasFlag(EnchantmentTypeFlags.Multiplicative))
-                return value * (float)factor;
+            return statModType.HasFlag(EnchantmentTypeFlags.Multiplicative) ? value : value * (float)factor;
+        }
 
-            if (float.IsNaN(value) || float.IsInfinity(value) || value <= 0f || double.IsNaN(factor) || factor <= 1.0)
-                return value;
+        /// <summary>
+        /// What a cloak's own proc enchantment's DURATION is multiplied by. The Proc Amplifier factor when
+        /// <paramref name="weapon"/> is a cloak, <paramref name="spellId"/> is its ProcSpell, the spell is
+        /// MULTIPLICATIVE and the pair is not PvP; otherwise exactly 1.0, so every other spell, caster item and
+        /// additive proc keeps its duration. EnchantmentManager calls this from both duration sites (BuildEntry and
+        /// the refresh branch of Add), each time against the spell's own duration, so a refresh never compounds it.
+        /// </summary>
+        public static double ProcDurationFactor(WorldObject weapon, uint spellId, bool pvp, EnchantmentTypeFlags statModType)
+        {
+            if (weapon == null || !IsCloak(weapon) || weapon.ProcSpell != spellId || !statModType.HasFlag(EnchantmentTypeFlags.Multiplicative))
+                return 1.0;
 
-            return (float)Math.Pow(value, factor);
+            return CloakMantleMath.AmplifierFactor(weapon, pvp);
         }
 
         /// <summary>
@@ -415,15 +423,18 @@ namespace ACE.Server.Entity
         /// wearer for every cloak proc, so without this a +40 Cloaked in Skill built by an upgraded cloak would be
         /// refreshed forever at +40 by a retail cloak (or a +20 one kept at +20 by an upgraded cloak).
         ///
-        /// Narrow on purpose: only Cloaked in Skill (SpellId.CloakAllSkill), cast by a cloak whose ProcSpell it is, is
-        /// recomputed - it is the only spell a cloak can stamp a magnitude for, and BuildEntry applies no other value
-        /// transform to it (it is neither a DoT nor a Malediction target). Every other refresh, including a retail
-        /// cloak's other procs, keeps <paramref name="existingValue"/>, so a value BuildEntry transformed (the DoT
-        /// recompute, the Malediction boost) is never overwritten by the raw spell value.
+        /// Narrow on purpose: only a cloak's own ProcSpell that is Cloaked in Skill (SpellId.CloakAllSkill) or
+        /// MULTIPLICATIVE (the Shrouds) is recomputed. BuildEntry applies no other value transform to either (neither is
+        /// a DoT nor a Malediction target). The multiplicative case restores the spell's own value, so a refresh never
+        /// keeps a deeper debuff than the spell's. Every other refresh keeps <paramref name="existingValue"/>, so a
+        /// value BuildEntry transformed (the DoT recompute, the Malediction boost) is never overwritten by the raw spell
+        /// value.
         /// </summary>
         public static float RefreshedProcStatModValue(WorldObject weapon, uint spellId, float existingValue, float spellValue, bool pvp = false, EnchantmentTypeFlags statModType = 0)
         {
-            if (spellId != (uint)SpellId.CloakAllSkill || weapon == null || !IsCloak(weapon) || weapon.ProcSpell != spellId)
+            var recomputed = spellId == (uint)SpellId.CloakAllSkill || statModType.HasFlag(EnchantmentTypeFlags.Multiplicative);
+
+            if (!recomputed || weapon == null || !IsCloak(weapon) || weapon.ProcSpell != spellId)
                 return existingValue;
 
             // same stat-mod type as the build path, so a refresh neither resets nor double-applies the amplified value

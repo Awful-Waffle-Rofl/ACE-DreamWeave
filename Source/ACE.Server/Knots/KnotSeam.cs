@@ -61,17 +61,32 @@ namespace ACE.Server.Knots
                 player.UpdateProperty(pattern, PropertyInt.KnotFiberLevelSum, decision.NewSum);
                 player.UpdateProperty(pattern, PropertyInt.KnotLevel, decision.NewAverage);
                 player.UpdateProperty(pattern, PropertyString.Name, KnotItems.PatternName(def.Name, decision.NewCount, decision.NewAverage));
-                player.EnqueueBroadcast(new GameMessageUpdateObject(pattern));
 
                 if (!decision.Completes)
                 {
+                    SendPatternRefresh(player, pattern);
                     Say(player, KnotItems.PatternFiberAdded(decision.NewCount, decision.NewAverage));
                     return;
                 }
             }
 
-            TryCompletePattern(player, pattern, def);
+            // The Pattern is refreshed on the client only when it SURVIVES the completion (no room, a refusal): see
+            // SendPatternRefresh for why a refresh must never be queued for a Pattern about to be consumed.
+            if (!TryCompletePattern(player, pattern, def) && decision.TakesFiber)
+                SendPatternRefresh(player, pattern);
         }
+
+        /// <summary>
+        /// Re-sends the Pattern's object to its owner (name and level changed; the client caches both until a rebuild).
+        /// Owner only: a Pattern is a pack item, so the broadcast the first version used sent a pack item's guid to every
+        /// player in view. Never call this for a Pattern that is consumed in the same tick: UpdateObject rides the
+        /// SmartboxQueue and InventoryRemoveObject the UIQueue, and NetworkSession.Update flushes the queues in
+        /// ascending order (UI before Smartbox), so the client would see the remove first and the update second, and
+        /// would build a ghost Pattern the server has no record of (undeletable: "it is not really there").
+        /// Discord post 1577751120917561465.
+        /// </summary>
+        private static void SendPatternRefresh(Player player, WorldObject pattern)
+            => player.Session?.Network.EnqueueSend(new GameMessageUpdateObject(pattern));
 
         /// <summary>
         /// A Pattern double-clicked with no target. True when it was a full Pattern (the retry after making room for its
@@ -98,22 +113,34 @@ namespace ACE.Server.Knots
         }
 
         /// <summary>
-        /// A full Pattern becomes a Knot of its pinnacle: place an unbound Knot at the Pattern's level, bind it, then
+        /// A full Pattern becomes a Knot of its pinnacle: place a Knot at the Pattern's level ALREADY bound to the
+        /// pinnacle (so the CreateObject the client gets carries the whole Knot and no follow-up update is needed), then
         /// consume the Pattern. No room leaves the Pattern full to be used again. If the Pattern cannot be consumed
-        /// after the Knot was placed, the Knot is taken back out (no dupe) and the Pattern stays full.
+        /// after the Knot was placed, the Knot is taken back out (no dupe) and the Pattern stays full. True only when the
+        /// Pattern was consumed and the Knot stands in the pack.
         /// </summary>
-        internal static void TryCompletePattern(Player player, WorldObject pattern, PinnacleDef def)
+        internal static bool TryCompletePattern(Player player, WorldObject pattern, PinnacleDef def)
         {
             var level = pattern.GetProperty(PropertyInt.KnotLevel) ?? 0;
 
-            if (!KnotWeaving.TryPlaceKnot(player, level, out var knot))
+            // A Pattern that is no longer in the owner's pack cannot be consumed, so no Knot is created for it: the take-back
+            // below would queue the Knot's remove (UIQueue) behind its create (SmartboxQueue) and leave a ghost Knot on the client.
+            if (player.FindObject(pattern.Guid.Full, Player.SearchLocations.MyInventory) == null)
             {
-                Say(player, KnotItems.PatternNoRoom);
-                return;
+                log.Error($"[KNOTS] Pattern 0x{pattern.Guid.Full:X8} is not in the pack of {player.Name}; no Knot was made");
+                Say(player, KnotItems.KnotEncounterRefused);
+                return false;
             }
 
-            Bind(player, knot, def);
+            if (!KnotWeaving.TryPlaceKnot(player, level, def, out var knot))
+            {
+                Say(player, KnotItems.PatternNoRoom);
+                return false;
+            }
 
+            // Last resort only: the pack check above makes this unreachable in practice. If it ever runs, the Knot's
+            // remove can reach the client before its create (same ordering hazard as the ghost Pattern); the log line names
+            // the case so a Game Master can look.
             if (!player.TryConsumeFromInventoryWithNetworking(pattern, 1))
             {
                 log.Error($"[KNOTS] Pattern 0x{pattern.Guid.Full:X8} could not be consumed for {player.Name}; Knot 0x{knot.Guid.Full:X8} is being taken back");
@@ -122,7 +149,7 @@ namespace ACE.Server.Knots
                     log.Error($"[KNOTS] Knot 0x{knot.Guid.Full:X8} could not be taken back from {player.Name} after the Pattern consume failed; a Game Master must remove one of the two");
 
                 Say(player, KnotItems.KnotEncounterRefused);
-                return;
+                return false;
             }
 
             log.Info($"[KNOTS] {player.Name} (0x{player.Guid.Full:X8}) completed Pattern 0x{pattern.Guid.Full:X8} into Knot 0x{knot.Guid.Full:X8} ({def.Key}, Level {level})");
@@ -130,6 +157,7 @@ namespace ACE.Server.Knots
             KnotTelemetry.RecordBind(player, knot, def, pattern);
 
             Say(player, KnotItems.PatternCompleted(def.Name, level));
+            return true;
         }
 
         /// <summary>Knot double-click. Returns true on every path so the generic consume never fires.</summary>
@@ -345,6 +373,10 @@ namespace ACE.Server.Knots
             RunUse(knot, player, true);
         }
 
+        /// <summary>
+        /// Binds a Knot already in the pack (the random bind of a legacy unbound Knot at first use): the properties, then
+        /// a refresh to the owner. A Knot not yet placed is bound with <see cref="ApplyBinding"/> alone.
+        /// </summary>
         private static void Bind(Player player, WorldObject knot, PinnacleDef def)
         {
             var level = knot.GetProperty(PropertyInt.KnotLevel) ?? 0;
@@ -353,7 +385,23 @@ namespace ACE.Server.Knots
             player.UpdateProperty(knot, PropertyString.Name, KnotItems.BoundKnotName(def.Name, level));
             player.UpdateProperty(knot, PropertyInt.MaxStructure, def.Entries);
             player.UpdateProperty(knot, PropertyInt.Structure, def.Entries);
-            player.EnqueueBroadcast(new GameMessageUpdateObject(knot));
+
+            // Owner only: a Knot in the pack is unknown to every other client.
+            player.Session?.Network.EnqueueSend(new GameMessageUpdateObject(knot));
+        }
+
+        /// <summary>
+        /// Writes a pinnacle's binding onto a Knot that has not been sent to any client yet: key, bound name, and the
+        /// entry count. No network traffic; the CreateObject sent when the Knot is placed carries all of it.
+        /// </summary>
+        internal static void ApplyBinding(WorldObject knot, PinnacleDef def)
+        {
+            var level = knot.GetProperty(PropertyInt.KnotLevel) ?? 0;
+
+            knot.SetProperty(PropertyString.PinnacleKey, def.Key);
+            knot.Name = KnotItems.BoundKnotName(def.Name, level);
+            knot.SetProperty(PropertyInt.MaxStructure, def.Entries);
+            knot.SetProperty(PropertyInt.Structure, def.Entries);
         }
 
         private static void Say(Player player, string message)

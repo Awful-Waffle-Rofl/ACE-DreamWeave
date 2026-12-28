@@ -113,6 +113,15 @@ public static class AvatarNpcs
 
     private static bool DefaultEventFighterUp(uint avatarId) => Gauntlet.AvatarEventFighterHost.Live.IsUp(avatarId);
 
+    /// <summary>Test seam: the live Gauntlet run whose arena copy is this instance (non-terminal), or null. Never matches instance 0.</summary>
+    internal static Func<uint, Gauntlet.GauntletRun> GauntletRunInInstance = DefaultGauntletRunInInstance;
+
+    private static Gauntlet.GauntletRun DefaultGauntletRunInInstance(uint instance) => Gauntlet.GauntletManager.ForInstance(instance);
+
+    /// <summary>True when <paramref name="location"/> is inside a live Gauntlet arena copy (an instance a running run owns).</summary>
+    internal static bool InLiveGauntletArena(Position location, Func<uint, Gauntlet.GauntletRun> runInInstance) =>
+        location != null && location.Instance != 0 && runInInstance(location.Instance) != null;
+
     internal static void ResetSeams()
     {
         DespawnSummonedSink = null;
@@ -128,6 +137,7 @@ public static class AvatarNpcs
         LoadedLandblockOf = DefaultLoadedLandblockOf;
         WorldEnqueue = DefaultWorldEnqueue;
         EventFighterUp = DefaultEventFighterUp;
+        GauntletRunInInstance = DefaultGauntletRunInInstance;
         SummonReplacer = DefaultSummonReplacer;
         SummonFallbackPlacer = DefaultSummonFallbackPlacer;
         SeatLandblockEnqueue = DefaultSeatLandblockEnqueue;
@@ -191,6 +201,13 @@ public static class AvatarNpcs
         if (EventFighterUp(a.AvatarId))
         {
             refusal = Gauntlet.AvatarEventFighterHost.SummonRefusal;
+            return false;
+        }
+
+        // inside a live Gauntlet arena copy the fighter is the Avatar; a summoned NPC there reads as a second one (2026-11-28)
+        if (InLiveGauntletArena(summoner.Location, GauntletRunInInstance))
+        {
+            refusal = Gauntlet.AvatarEventFighterHost.GauntletArenaSummonRefusal;
             return false;
         }
 
@@ -960,7 +977,28 @@ public static class AvatarNpcs
         if (house == null || keeper.Location == null)
             return null;
 
-        return new SeatSite(house.Guid.Full, house.HouseType, house.HouseOwner, house.OnProperty(keeper), new Position(keeper.Location));
+        return new SeatSite(house.Guid.Full, house.HouseType, house.HouseOwner, AvatarSeatRules.OnGrounds(keeper.Location, MansionAnchors(house), house.OnProperty(keeper)), new Position(keeper.Location));
+    }
+
+    /// <summary>
+    /// Every building of the house's lot: the house, its linked houses, and theirs. Landblock.cs links a mansion's
+    /// first-loaded building to all the others but each other building only to that first one, so one hop through it
+    /// reaches the whole lot whichever building the Keeper owns.
+    /// </summary>
+    private static IEnumerable<Position> MansionAnchors(House house)
+    {
+        yield return house.Location;
+
+        foreach (var linked in house.LinkedHouses)
+        {
+            yield return linked?.Location;
+
+            if (linked?.LinkedHouses == null)
+                continue;
+
+            foreach (var sibling in linked.LinkedHouses)
+                yield return sibling?.Location;
+        }
     }
 
     private static Landblock DefaultLoadedLandblockOf(Position p) => p == null ? null : LandblockManager.GetLoadedLandblock(p.LandblockId, p.Instance);

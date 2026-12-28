@@ -1084,12 +1084,13 @@ namespace ACE.Server.Tests
         public void Pin_MonsterTick_CasterBranchReturnsBeforeTheAttackBranch()
         {
             // a caster never reaches GetNextAttackType (whose failed spell roll falls back to melee) because its
-            // branch returns first. Pinned on source because Monster_Tick needs a live physics object.
+            // branch returns first. Pinned on source because Monster_Tick needs a live physics object. The tick reaches
+            // GetNextAttackType through TrySelectNextAttack (Monster_Combat.cs, the AiCastOnly selection).
             var tick = File.ReadAllText(Path.Combine(ClassAbilityAffinityDeclarationTests.RepoRoot(), "Source", "ACE.Server", "WorldObjects", "Monster_Tick.cs"));
 
-            var branch = tick.IndexOf("if (this is CombatPet casterPet && casterPet.IsCasterPet && MonsterState != State.Return)", StringComparison.Ordinal);
+            var branch = tick.IndexOf("if (this is CombatPet casterPet && casterPet.RunsCasterBrain && MonsterState != State.Return)", StringComparison.Ordinal);
             var call = tick.IndexOf("casterPet.TickCaster();", StringComparison.Ordinal);
-            var attackType = tick.IndexOf("CurrentAttack = GetNextAttackType();", StringComparison.Ordinal);
+            var attackType = tick.IndexOf("if (!TrySelectNextAttack())", StringComparison.Ordinal);
             var findTarget = tick.IndexOf("HandleFindTarget();", StringComparison.Ordinal);
 
             Assert.IsTrue(branch > findTarget && findTarget >= 0, "the caster branch runs after target acquisition");

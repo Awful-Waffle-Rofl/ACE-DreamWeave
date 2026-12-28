@@ -348,6 +348,24 @@ namespace ACE.Server.Tests
         /// </summary>
         private static List<(uint Wcid, ParsedWeenie Parsed)> ParsedShop(List<string> violations)
         {
+            // Parsed once per class: four tests read the same committed files, and the parse is a pure function of them
+            // (no PropertyManager keys, no test mutates a ParsedWeenie). Each caller gets its own result list and its own
+            // copy of the violations, so one test adding to its list cannot leak into another's.
+            var cached = ParsedShopCache.Value;
+            violations.AddRange(cached.Violations);
+            return new List<(uint Wcid, ParsedWeenie Parsed)>(cached.Shop);
+        }
+
+        private static readonly Lazy<(List<(uint Wcid, ParsedWeenie Parsed)> Shop, List<string> Violations)> ParsedShopCache =
+            new(() =>
+            {
+                var violations = new List<string>();
+                var shop = ParseShopUncached(violations);
+                return (shop, violations);
+            });
+
+        private static List<(uint Wcid, ParsedWeenie Parsed)> ParseShopUncached(List<string> violations)
+        {
             var result = new List<(uint, ParsedWeenie)>();
             foreach (var wcid in ShopWcids())
             {

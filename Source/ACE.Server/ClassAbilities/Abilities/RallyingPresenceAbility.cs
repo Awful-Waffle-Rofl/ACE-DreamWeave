@@ -49,7 +49,7 @@ namespace ACE.Server.ClassAbilities.Abilities
             // Live text: rank * class_ability_rallyingpresence_percent_per_rank (GetReadout; ReductionFraction); the
             // radius is class_ability_rallyingpresence_radius. The self share (class_ability_rallyingpresence_self_share, 0.50)
             // is shown as a percent; it read "half" before, a word that went stale on a retune.
-            DescriptionTemplate = "Fellows and combat pets within {v:class_ability_rallyingpresence_radius|num} metres take less " +
+            DescriptionTemplate = "Fellows and combat pets (not mules) within {v:class_ability_rallyingpresence_radius|num} metres take less " +
                           "damage, and you get {fn:self_share@max|pct}% of that reduction yourself.",
             RankTailTemplate = "-{per:class_ability_rallyingpresence_percent_per_rank|pct}% damage taken",
             // self_share is RallyingPresenceMath.SelfShareFraction of a full 1.0 reduction over the tunable: the same floor at 0 the handler applies.
@@ -188,7 +188,8 @@ namespace ACE.Server.ClassAbilities.Abilities
                 return 1.0f;
 
             Player owner = defender as Player;
-            if (owner == null && defender is CombatPet pet)
+            // Fighting Mules: a pet-buff class ability never applies to the mule (design rule 12), so a mule is nobody's ally here
+            if (owner == null && defender is CombatPet pet && !(pet is FightingMule))
                 owner = pet.P_PetOwner;
 
             if (owner == null || defender.Location == null)

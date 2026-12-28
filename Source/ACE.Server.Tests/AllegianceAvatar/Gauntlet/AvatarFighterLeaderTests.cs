@@ -19,10 +19,11 @@ using C = ACE.Server.Avatars.Gauntlet.GauntletAvatarFighter.LeaderCandidate;
 namespace ACE.Server.Tests.Avatars.Gauntlet
 {
     /// <summary>
-    /// The fighter follows a leader (owner ruling 2026-11-23): the highest-level living participant, then the next when that
-    /// one dies or leaves, and nobody when all are down. The pure choice (GauntletAvatarFighter.ChooseLeader), the live
-    /// re-check (RefreshLeader, through its Describe seam), and the CombatPet wiring that makes the follow and the summon
-    /// assist read the leader. Dat-free; no PropertyManager key is read.
+    /// The fighter's leader: the highest-level living participant, then the next when that one dies or leaves, and nobody when
+    /// all are down. Since the owner ruling of 2026-12-03 the fighter follows nobody (it holds its anchor,
+    /// AvatarFighterAnchorTests); the leader is kept for the voice only. The pure choice (GauntletAvatarFighter.ChooseLeader),
+    /// the live re-check (RefreshLeader, through its Describe seam), and the CombatPet wiring that keeps the follow and the
+    /// summon assist off the leader. Dat-free; no PropertyManager key is read.
     /// </summary>
     [TestClass]
     public class AvatarFighterLeaderTests
@@ -203,7 +204,7 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
         // ---- the CombatPet wiring (the consumer) -------------------------------------------------------------------------
 
         [TestMethod]
-        public void TheFollowAndTheAssist_ReadTheLeader_AndTheAssistIsAlwaysOn()
+        public void TheFollowAndTheAssist_NeverReadTheLeader()
         {
             var fighter = Fighter();
             var a = Member(A);
@@ -212,14 +213,11 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             fighter.Describe = t.Describe;
             fighter.Participants = () => new[] { a };
             fighter.RefreshLeader(1.0);
+            Assert.AreSame(a, fighter.Leader, "fixture: a leader is chosen (the voice reads it)");
 
             var leaderProp = typeof(CombatPet).GetProperty("FollowLeader", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
             Assert.IsNotNull(leaderProp, "CombatPet.FollowLeader not found");
-            Assert.AreSame(a, leaderProp.GetValue(fighter), "CombatPet's follow and assist see the fighter's leader");
-
-            var assist = typeof(CombatPet).GetMethod("AssistsLeaderTarget", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-            Assert.IsNotNull(assist, "CombatPet.AssistsLeaderTarget not found");
-            Assert.AreEqual(true, assist.Invoke(fighter, new object[] { a }), "the fighter always assists, whatever the leader's own pet setting");
+            Assert.IsNull(leaderProp.GetValue(fighter), "CombatPet's follow and assist see no leader: the fighter follows no player (owner ruling 2026-12-03)");
 
             Assert.IsNull(fighter.P_PetOwner, "the leader is never made the pet owner, so no kill credit is handed to them");
             Assert.IsNull(PlayerPet().GetType().GetProperty("FollowLeader", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetValue(PlayerPet()) as Player,
@@ -274,9 +272,7 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             var refresh = body.IndexOf("RefreshLeader(", StringComparison.Ordinal);
             var pick = body.IndexOf("base.HandleFindTarget();", StringComparison.Ordinal);
 
-            Assert.IsTrue(refresh >= 0 && pick > refresh, "the leader is re-chosen before the assist reads it");
-            Assert.IsFalse(PooledLootSourceText.Read("Source/ACE.Server/AllegianceAvatar/Gauntlet/GauntletAvatarFighter.cs").Contains("override void TickFollowOwner", StringComparison.Ordinal),
-                "no idle walk-home override: CombatPet's own follow runs (owner ruling 2026-11-23)");
+            Assert.IsTrue(refresh >= 0 && pick > refresh, "the leader (the voice's) is re-chosen every target tick, before the pick");
         }
 
         // ---- what it never attacks ------------------------------------------------------------------------------------------

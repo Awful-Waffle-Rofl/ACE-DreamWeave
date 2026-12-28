@@ -173,6 +173,8 @@ namespace ACE.Server.WorldEvents
                 SizingTheme = wave.SizingTheme,
                 ExtraQuantity = wave.ExtraQuantity,
                 SkipThemeWaveLine = wave.SkipThemeWaveLine,
+                Roster = wave.Roster,
+                Alive = wave.Alive,
                 Place = pick =>
                 {
                     placed = true;
@@ -202,6 +204,12 @@ namespace ACE.Server.WorldEvents
 
         /// <summary>Extra creatures on top of the pace controller's quantity bonus, given the sizing theme; null adds none.</summary>
         public Func<Defs.SourceThemeDef, int> ExtraQuantity { get; init; }
+
+        /// <summary>The roster the pick is drawn from, instead of the run's union roster (Battle: one side's family); null keeps the union.</summary>
+        public Defs.FamilyDef Roster { get; init; }
+
+        /// <summary>How many of the run's wave creatures count as standing for the cap, instead of the whole field's (Battle: one side's); null keeps the field's.</summary>
+        public Func<int> Alive { get; init; }
 
         /// <summary>Places the pick (instead of the spawner's plain wave).</summary>
         public Action<WorldEventObjectiveWavePick> Place { get; init; }

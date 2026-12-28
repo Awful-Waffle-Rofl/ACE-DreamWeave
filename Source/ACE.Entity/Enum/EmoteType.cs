@@ -144,6 +144,36 @@ namespace ACE.Entity.Enum
         /// Non-retail. Message = a PvP daily giver's name (PvpDailyCatalog.Vidorian / Ferah / LerRhan). Sends the target player their
         /// standing on that giver's PvP dailies as [Arena] chat lines (Player.SendPvpDailyStatus). Not branching; runs no emote set.
         /// </summary>
-        PvpDailyStatus                = 9004
+        PvpDailyStatus                = 9004,
+
+        /// <summary>
+        /// Non-retail. Gives the target player one Fiber (Knots, wcid 1007000) stamped at the player's CURRENT level
+        /// (DriftTierRewards.GiveFiber). Never lost to burden: pack with the burden check, then without it, then at the player's feet
+        /// with a Tell; only the PvP template gate refuses it, as it refuses EmoteType.Give. A reward chain still gates on InqPackSpace
+        /// so the Fiber lands in the pack. No fields are read. Not branching.
+        /// </summary>
+        GiveFiber                     = 9005,
+
+        /// <summary>
+        /// Non-retail. Message = "&lt;tierId&gt;:arm" (a Content/drift-tiers/&lt;tierId&gt;.json id). Fired by the tier's turn-in NPC, normally from
+        /// a Refuse set: when the tier is enabled and idle and the player holds every tome, takes one of each, Tells the accepted text and
+        /// arms the tier (DriftTierTurnIn); otherwise Tells the busy or missing-tomes text and touches nothing. Not branching; runs no emote set.
+        /// </summary>
+        DriftTier                     = 9006,
+
+        /// <summary>
+        /// Non-retail. Awards quest XP that is a full level up to an anchor level, then keeps growing in raw XP while covering a shrinking
+        /// fraction of a level. Min = anchor level; Percent = growth per level above the anchor; Max64 = optional cap (0 or null = uncapped).
+        /// At level L &lt;= anchor pays the XP from L to L+1; above it, round(XP(anchor to anchor+1) * Percent^(L - anchor)), then min with Max64.
+        /// Paid through EarnXP as quest XP, shared like AwardLevelProportionalXP. Not branching.
+        /// </summary>
+        AwardDecayingLevelXP          = 9007,
+
+        /// <summary>
+        /// Non-retail. Used by Deed-Counter Watari Jun (1000310): claims every quest stamp reward crate and Drift Pack the target player's
+        /// ACCOUNT has reached (the account high-water mark) and not yet claimed, once per account per rung, through the reward_claim ledger
+        /// (QuestStampRewardClaims). Reads no fields. Fails closed (records nothing) when any of its switches is off. Not branching; runs no emote set.
+        /// </summary>
+        ClaimQuestStampRewards        = 9008
     }
 }

@@ -56,6 +56,9 @@ namespace ACE.Server.ThreadDungeons
         public double PortalScaleDungeon { get; init; } = 0.3;
         public double PortalScaleOutdoor { get; init; } = 0.6;
 
+        /// <summary>Prize rolls per winner (config "prizeRolls", 1 to 4); a Taut row pays 2.</summary>
+        public int PrizeRolls { get; init; } = 1;
+
         /// <summary>Exactly <see cref="GambleEncounterType.MaxWaves"/> waves, wave 1 first.</summary>
         public IReadOnlyList<GambleWaveConfig> Waves { get; init; } = DefaultWaves();
 
@@ -538,7 +541,7 @@ namespace ACE.Server.ThreadDungeons
         // ---- config ------------------------------------------------------------------------------------------------
 
         private static readonly HashSet<string> ConfigKeys = new HashSet<string>(StringComparer.Ordinal)
-            { "chestWcid", "portalMinDistance", "portalMaxDistance", "portalScale", "waves" };
+            { "chestWcid", "portalMinDistance", "portalMaxDistance", "portalScale", "waves", "prizeRolls" };
 
         private static readonly HashSet<string> WaveKeys = new HashSet<string>(StringComparer.Ordinal) { "portals", "perPortal", "seconds" };
 
@@ -596,6 +599,9 @@ namespace ACE.Server.ThreadDungeons
                     return null;
                 }
             }
+
+            if (!ThreadEncounterPrize.TryReadPrizeRolls(config, 1, 1, out var prizeRolls, out error))
+                return null;
 
             var defaults = GambleConfig.DefaultWaves();
             var waves = new List<GambleWaveConfig>();
@@ -656,6 +662,7 @@ namespace ACE.Server.ThreadDungeons
             return new GambleConfig
             {
                 ChestWcid = chest,
+                PrizeRolls = prizeRolls,
                 PortalMinDistance = (float)minDist,
                 PortalMaxDistance = (float)maxDist,
                 PortalScaleDungeon = scaleDungeon,
@@ -810,7 +817,8 @@ namespace ACE.Server.ThreadDungeons
         /// <summary>
         /// Did the enemy start an attack within the last <see cref="StuckSeconds"/>? <paramref name="prevAttackTime"/> is
         /// Creature.PrevAttackTime, stamped (on the Timers.RunningTime clock) at the start of every melee swing
-        /// (Monster_Melee), missile shot (Monster_Missile) and spell (Monster_Magic, a little ahead for the wind-up). A
+        /// (Monster_Melee), missile shot (Monster_Missile) and spell (Monster_Magic, a little ahead for the wind-up), or an
+        /// AiCastOnly skip (Monster_Combat.TrySelectNextAttack). A
         /// value up to <see cref="StuckSeconds"/> ahead of <paramref name="runningNow"/> counts (a wind-up); one further ahead is
         /// the NeverAttack sentinel (near double.MaxValue) and does not. 0 (never attacked) does not. Pure.
         /// </summary>
@@ -828,18 +836,6 @@ namespace ACE.Server.ThreadDungeons
         /// <summary>Is any of these members alive (<paramref name="isDead"/> false for one)? Pure.</summary>
         public static bool AnyAlive<T>(IEnumerable<T> members, Func<T, bool> isDead)
             => members != null && isDead != null && members.Any(m => m != null && !isDead(m));
-
-        /// <summary>One grant per member, counting the ones that took (Defense's payout shape). Pure over <paramref name="grant"/>.</summary>
-        internal static int GrantToAll<T>(IEnumerable<T> members, Func<T, bool> grant)
-        {
-            var granted = 0;
-
-            foreach (var member in members ?? Enumerable.Empty<T>())
-                if (grant(member))
-                    granted++;
-
-            return granted;
-        }
 
         /// <summary>Wave <paramref name="wave"/>'s own rng seed (one per wave, from the placement's seed). Pure.</summary>
         internal static int WaveSeed(int placementSeed, int wave) => unchecked(placementSeed * 31 + 0x6A3B + wave * 7919);
@@ -1487,13 +1483,13 @@ namespace ACE.Server.ThreadDungeons
 
         /// <summary>
         /// THE payout, once per cache (behind a won Take, clear or refund latch). Every online member inside the run at
-        /// this moment gets an INDEPENDENT prize roll (one ThreadEncounterPrize.Grant each, the Defense model), grown by
+        /// this moment gets the row's prizeRolls INDEPENDENT prize rolls (default 1; ThreadEncounterPrize.GrantRolls, the Defense model), grown by
         /// <paramref name="wavesCleared"/> waves of gamble growth. Then the chest goes.
         /// </summary>
         internal static void PayAndClose(ThreadEncounterInstance instance, GambleState state, int wavesCleared, string how)
         {
             var run = instance.Run;
-            var granted = GrantToAll(MembersInside(run), winner => GrantPrize(run, winner, KindName, wavesCleared));
+            var granted = ThreadEncounterPrize.GrantRolls(instance, MembersInside(run), state.Config.PrizeRolls, winner => GrantPrize(run, winner, KindName, wavesCleared));
 
             run.RecordEncounterOutcome($"{instance}: Paid ({how}, {Of(wavesCleared)} wave(s) cleared); {granted} prize(s) granted");
             log.Info($"[DYNDUNGEON] {run} {instance} gamble paid ({how}, {wavesCleared} wave(s) cleared); {granted} prize(s) granted");

@@ -88,9 +88,16 @@ namespace ACE.Server.Tests
         // ------------------------------------------------------------ the four damage sinks
 
         [TestMethod]
-        public void HitMod_IsCalledOnlyFromTheFourDamageSinks()
+        public void HitMod_IsCalledOnlyFromTheDamageSinks_DrainHealthExcluded()
         {
-            AssertSites("SummonerFocus.HitMod", new[] { "WorldObjects/Monster_Combat.cs:1", "WorldObjects/SpellProjectile.cs:1", "WorldObjects/WorldObject_Magic.cs:2" });
+            AssertSites("SummonerFocus.HitMod", new[] { "WorldObjects/Monster_Combat.cs:1", "WorldObjects/SpellProjectile.cs:1", "WorldObjects/WorldObject_Magic.cs:1" });
+        }
+
+        /// <summary>Drain Health reads the pet halves only: the wielder cut never applies to drains (owner ruling 2026-12-09).</summary>
+        [TestMethod]
+        public void PetHitMod_IsCalledOnlyFromDrainHealth()
+        {
+            AssertSites("SummonerFocus.PetHitMod", new[] { "WorldObjects/WorldObject_Magic.cs:1" });
         }
 
         /// <summary>
@@ -211,10 +218,10 @@ namespace ACE.Server.Tests
         {
             var routes = new HashSet<string>
             {
-                "SummonerFocus.HitMod", "SummonerFocus.WielderDamageMod", "SummonerFocus.PetFocusModValue",
+                "SummonerFocus.HitMod", "SummonerFocus.PetHitMod", "SummonerFocus.WielderDamageMod", "SummonerFocus.PetFocusModValue",
                 "SummonerFocus.PetFocusRatingBonus", "SummonerFocus.WielderFocusRatingStrip", "SummonerFocus.IsWielderStrippedMod",
                 "SummonerFocus.PetFocusHasImbue", "SummonerFocus.PetImbueTransferPercent", "SummonerFocus.PetDefensiveWeaponLevel",
-                "SummonerFocus.EnqueuePetKillUtility", "SummonerFocus.TryPetSiphon",
+                "SummonerFocus.EnqueuePetKillUtility", "SummonerFocus.TryPetSiphon", "SummonerFocus.PetFocusSlayerMod", "SummonerFocus.PetFocusCritFrequency",
                 "SummonerFocusMath.ScaleImbueChance", "SummonerFocusMath.ScaleImbueMultiplier", "SummonerFocusMath.ScaleArmorRending",
             };
 

@@ -456,6 +456,31 @@ namespace ACE.Server.Tests
         // ----------------------------------------------------------------------------- /mule help
 
         [TestMethod]
+        public void Dismiss_ParsesToDismiss_AndTakesNoArgument()
+        {
+            Assert.AreEqual(MuleCommandKind.Dismiss, MuleCommandParser.Parse(new[] { "dismiss" }).Kind);
+            Assert.AreEqual(MuleCommandKind.Dismiss, MuleCommandParser.Parse(new[] { "DISMISS" }).Kind);
+            Assert.AreEqual(MuleCommandKind.UsageError, MuleCommandParser.Parse(new[] { "dismiss", "now" }).Kind);
+        }
+
+        [TestMethod]
+        public void Status_ParsesToStatus_AndTakesNoArgument()
+        {
+            Assert.AreEqual(MuleCommandKind.Status, MuleCommandParser.Parse(new[] { "status" }).Kind);
+            Assert.AreEqual(MuleCommandKind.Status, MuleCommandParser.Parse(new[] { "Status" }).Kind);
+            Assert.AreEqual(MuleCommandKind.UsageError, MuleCommandParser.Parse(new[] { "status", "me" }).Kind);
+        }
+
+        [TestMethod]
+        public void DismissAndStatus_AreInTheUsageMessageAndHelpText()
+        {
+            StringAssert.Contains(MuleCommandParser.UsageMessage, "dismiss");
+            StringAssert.Contains(MuleCommandParser.UsageMessage, "status");
+            StringAssert.Contains(MuleCommandParser.HelpText, "/mule dismiss");
+            StringAssert.Contains(MuleCommandParser.HelpText, "/mule status");
+        }
+
+        [TestMethod]
         public void Help_TakesNoName()
         {
             var result = MuleCommandParser.Parse(new[] { "help" });
@@ -547,7 +572,7 @@ namespace ACE.Server.Tests
         [TestMethod]
         public void HelpText_MentionsEverySubcommand()
         {
-            foreach (var subcommand in new[] { "/mule grant", "/mule revoke", "/mule access", "/mule log", "/mule search", "/mule help" })
+            foreach (var subcommand in new[] { "/mule grant", "/mule revoke", "/mule access", "/mule log", "/mule search", "/mule withdraw", "/mule help" })
                 StringAssert.Contains(MuleCommandParser.HelpText, subcommand);
 
             StringAssert.Contains(MuleCommandParser.HelpText, "must be quoted", "the quoting rule is the one piece of grammar a player cannot guess");
@@ -668,6 +693,146 @@ namespace ACE.Server.Tests
         public void IsMuleSlashCommand_DoesNotMatchABareSlash()
         {
             Assert.IsFalse(MuleCommands.IsMuleSlashCommand("/"));
+        }
+    
+
+        // ------------------------------------------------- /mule withdraw salvage
+
+        [TestMethod]
+        public void WithdrawSalvage_OneWordMaterial_WithACount()
+        {
+            var result = MuleCommandParser.Parse(new[] { "withdraw", "salvage", "amethyst", "12" });
+
+            Assert.AreEqual(MuleCommandKind.WithdrawSalvage, result.Kind);
+            Assert.AreEqual(ACE.Entity.Enum.MaterialType.Amethyst, result.SalvageMaterial);
+            Assert.AreEqual(12, result.SalvageCount);
+            Assert.IsNull(result.Name, "no from clause means the caller's own vault");
+        }
+
+        [TestMethod]
+        public void WithdrawSalvage_TwoWordMaterial_All()
+        {
+            var result = MuleCommandParser.Parse(new[] { "Withdraw", "SALVAGE", "tiger", "eye", "ALL" });
+
+            Assert.AreEqual(MuleCommandKind.WithdrawSalvage, result.Kind);
+            Assert.AreEqual(ACE.Entity.Enum.MaterialType.TigerEye, result.SalvageMaterial);
+            Assert.IsNull(result.SalvageCount, "all is a null count");
+        }
+
+        /// <summary>Any salvage material may be withdrawn, not only the six a Hammer exists for.</summary>
+        [TestMethod]
+        public void WithdrawSalvage_AcceptsAMaterialWithNoHammer()
+        {
+            var result = MuleCommandParser.Parse(new[] { "withdraw", "salvage", "white", "sapphire", "3" });
+
+            Assert.AreEqual(MuleCommandKind.WithdrawSalvage, result.Kind);
+            Assert.AreEqual(ACE.Entity.Enum.MaterialType.WhiteSapphire, result.SalvageMaterial);
+        }
+
+        [TestMethod]
+        public void WithdrawSalvage_FromABareOwner()
+        {
+            var result = MuleCommandParser.Parse(new[] { "withdraw", "salvage", "tiger", "eye", "5", "from", "Bob" });
+
+            Assert.AreEqual(MuleCommandKind.WithdrawSalvage, result.Kind);
+            Assert.AreEqual(ACE.Entity.Enum.MaterialType.TigerEye, result.SalvageMaterial);
+            Assert.AreEqual(5, result.SalvageCount);
+            Assert.AreEqual("Bob", result.Name);
+        }
+
+        /// <summary>A quoted spaced owner has already been reassembled into one parameter by CommandManager.ParseCommand.</summary>
+        [TestMethod]
+        public void WithdrawSalvage_FromAQuotedAdminOwner()
+        {
+            var result = MuleCommandParser.Parse(new[] { "withdraw", "salvage", "green", "jade", "all", "FROM", "+Testing thing" });
+
+            Assert.AreEqual(MuleCommandKind.WithdrawSalvage, result.Kind);
+            Assert.AreEqual(ACE.Entity.Enum.MaterialType.GreenJade, result.SalvageMaterial);
+            Assert.IsNull(result.SalvageCount);
+            Assert.AreEqual("+Testing thing", result.Name);
+        }
+
+        [TestMethod]
+        public void WithdrawSalvage_UnquotedTwoWordOwner_IsAQuotingError()
+        {
+            var result = MuleCommandParser.Parse(new[] { "withdraw", "salvage", "tiger", "eye", "all", "from", "Bob", "Smith" });
+
+            Assert.AreEqual(MuleCommandKind.UsageError, result.Kind);
+            Assert.AreEqual(MuleCommandParser.QuoteNameMessage, result.UsageError);
+        }
+
+        [TestMethod]
+        public void WithdrawSalvage_BadShapes_AreTheUsageLine()
+        {
+            foreach (var args in new[]
+            {
+                new[] { "withdraw" },
+                new[] { "Withdraw" },
+                new[] { "withdraw", "pyreals" },
+                new[] { "withdraw", "salvage" },
+                new[] { "withdraw", "salvage", "all" },
+                new[] { "withdraw", "salvage", "tiger", "eye" },
+                new[] { "withdraw", "salvage", "tiger", "eye", "0" },
+                new[] { "withdraw", "salvage", "tiger", "eye", "-3" },
+                new[] { "withdraw", "salvage", "tiger", "eye", "x" },
+                new[] { "withdraw", "salvage", "tiger", "eye", "99999999999" },
+                new[] { "withdraw", "salvage", "tiger", "eye", "all", "from" },
+                new[] { "withdraw", "salvage", "all", "from", "Bob" },
+                new[] { "withdraw", "salvage", "3", "tiger", "eye", "all" },
+                new[] { "withdraw", "salvage", "tiger", "3", "eye", "5" },
+                new[] { "withdraw", "salvage", "tiger2eye", "all" },
+            })
+            {
+                var result = MuleCommandParser.Parse(args);
+
+                Assert.AreEqual(MuleCommandKind.UsageError, result.Kind, string.Join(" ", args));
+                Assert.AreEqual("Usage: /mule withdraw salvage <material> <count|all> [from <owner>]", result.UsageError, string.Join(" ", args));
+                Assert.AreNotEqual(MuleCommandKind.SummonOther, result.Kind, "withdraw is a reserved word, not a character name");
+            }
+        }
+
+        [TestMethod]
+        public void WithdrawSalvage_UnknownMaterial_NamesTheTypedText()
+        {
+            var unknown = MuleCommandParser.Parse(new[] { "withdraw", "salvage", "foo", "bar", "all" });
+
+            Assert.AreEqual(MuleCommandKind.UsageError, unknown.Kind);
+            Assert.AreEqual("\"foo bar\" is not a salvage material. Example: /mule withdraw salvage tiger eye all", unknown.UsageError);
+
+            // A category header has no bag and is refused the same way.
+            var header = MuleCommandParser.Parse(new[] { "withdraw", "salvage", "cloth", "1" });
+
+            Assert.AreEqual(MuleCommandKind.UsageError, header.Kind);
+            Assert.AreEqual("\"cloth\" is not a salvage material. Example: /mule withdraw salvage tiger eye all", header.UsageError);
+        }
+
+        /// <summary>The reserved word only claims the head: granting a character named Withdraw is unchanged.</summary>
+        [TestMethod]
+        public void WithdrawSalvage_ReservedWord_DoesNotChangeGrantOfACharacterNamedWithdraw()
+        {
+            var result = MuleCommandParser.Parse(new[] { "grant", "Withdraw" });
+
+            Assert.AreEqual(MuleCommandKind.Grant, result.Kind);
+            Assert.AreEqual("Withdraw", result.Name);
+            Assert.IsFalse(result.CanWithdraw);
+        }
+
+        [TestMethod]
+        public void WithdrawSalvage_UsageAndHelp_TextIsVerbatim_AndUnder255()
+        {
+            Assert.AreEqual("Usage: /mule withdraw salvage <material> <count|all> [from <owner>]", MuleCommandParser.WithdrawSalvageUsage);
+
+            CollectionAssert.Contains(MuleCommandParser.HelpLines,
+                "/mule withdraw salvage <material> <count|all> [from <owner>] - move full bags of one salvage material into your pack");
+
+            StringAssert.Contains(MuleCommandParser.UsageMessage, "| withdraw salvage <material> <count|all> [from <owner>] | dismiss | status | help");
+
+            Assert.IsTrue(MuleCommandParser.UsageMessage.Length < 255, $"usage line is {MuleCommandParser.UsageMessage.Length} chars");
+
+            foreach (var line in MuleCommandParser.HelpLines)
+                Assert.IsTrue(line.Length < 255, $"help line is {line.Length} chars: {line}");
+
+            Assert.IsTrue(MuleCommandParser.UnknownSalvageMaterialMessage(new string('x', 120)).Length < 255);
         }
     }
 }

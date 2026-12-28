@@ -789,7 +789,7 @@ namespace ACE.Server.ThreadDungeons
             return uint.TryParse(s, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out value);
         }
         /// <summary>
-        /// Lint rules 1-23 for attunement.json (PHASE-2-IMPLEMENTATION-PLAN.md task D2). Every failure is a
+        /// Lint rules 1-23 and 25-27 for attunement.json (PHASE-2-IMPLEMENTATION-PLAN.md task D2). Every failure is a
         /// Diagnostics line; an invalid entry is dropped and never half-loaded, mirroring the modifier loop above.
         ///
         /// Rules 19-22 arrived with press v2 (owner ruling, 2026-09-07): 19 the band edges, 20 the op scope,
@@ -803,6 +803,11 @@ namespace ACE.Server.ThreadDungeons
         /// drawWeight and lives in the modifier loop in <see cref="Parse"/>. The number is taken out of the
         /// same sequence anyway so no two rules ever share one, since the rule numbers are cited by test
         /// method names.
+        ///
+        /// Rules 25-27 arrived with Encounter Lures and police the "lure" component type, which sits off the
+        /// nine-slot board: 25 a lure carries exactly one op and it is "lure", 26 no other type carries a
+        /// "lure" op, 27 the lure op's kind is absent (Wayward) or lureable, and a taut lure names a kind.
+        /// Each drops the ENTRY. (The Lures plan called them 24-26; 24 was already modifiers.json's.)
         ///
         /// Three rules were RETIRED with the instability mechanic (owner ruling, 2026-09-07) and their numbers
         /// are deliberately left unfilled rather than renumbering the survivors, because the rule numbers are
@@ -834,13 +839,19 @@ namespace ACE.Server.ThreadDungeons
 
             // The six press v2 slot types (owner ruling, 2026-09-07). "glyph", "ink" and "quill" retired with
             // that ruling; a file still carrying one now trips rule 5 and the component is dropped loudly.
-            var validTypes = new HashSet<string>(RawFragmentRules.SlotCounts.Keys);
+            //
+            // BoardSlotCounts, not SlotCounts: it adds the off-board "lure" type (Encounter Lures).
+            var validTypes = new HashSet<string>(RawFragmentRules.BoardSlotCounts.Keys);
             var components = new Dictionary<uint, ComponentDef>();
             var typeLimits = new Dictionary<string, (int Limit, uint Wcid)>();
 
             foreach (var c in file.Components)
             {
                 c.Ops ??= new List<OpDef>();
+
+                // The ops AS AUTHORED, before rules 14 and 23 filter any out: rules 25-26 judge what the file
+                // says, so a lure op hidden behind a zero weight is still caught.
+                var authoredOps = c.Ops;
 
                 // Rule 3.
                 if (c.Wcid == 0)
@@ -958,6 +969,33 @@ namespace ACE.Server.ThreadDungeons
                 if (validOps.Count == 0)
                 { diagnostics.Add($"attunement.json: component {c.Wcid} has no ops left after filtering"); continue; }
 
+                // Rule 25 (Encounter Lures): a lure component carries exactly one op, and that op is "lure".
+                // The press never draws a lure's op - ResolveLure copies it - so a second op would be dead
+                // data, and a non-lure op would make an off-board component that does nothing.
+                if (c.Type == RawFragmentRules.LureType
+                    && (authoredOps.Count != 1 || authoredOps[0]?.Op != AttunementOps.Lure))
+                { diagnostics.Add($"attunement.json: component {c.Wcid} is a '{RawFragmentRules.LureType}' component and must carry exactly one op, and it must be '{AttunementOps.Lure}'"); continue; }
+
+                // Rule 26 (Encounter Lures): an op "lure" on any other type. The board would draw it like any
+                // other op and Apply has no case for it, so it would silently do nothing.
+                if (c.Type != RawFragmentRules.LureType && authoredOps.Any(o => o?.Op == AttunementOps.Lure))
+                { diagnostics.Add($"attunement.json: component {c.Wcid} of type '{c.Type}' carries op '{AttunementOps.Lure}'; only a '{RawFragmentRules.LureType}' component may"); continue; }
+
+                // Rule 27 (Encounter Lures): the kind is absent (a Wayward Lure) or exactly one of
+                // ThreadEncounterLure.LureableKinds - so "any" (the spec spelling), "peddler", a miscased kind
+                // and the empty string are all refused - and a taut lure names a kind. Checked here so
+                // ResolveLure can never be handed a value LureTag's constructor would throw on.
+                if (c.Type == RawFragmentRules.LureType)
+                {
+                    var lureOp = validOps[0];
+
+                    if (lureOp.Kind != null && !ThreadEncounterLure.IsLureable(lureOp.Kind))
+                    { diagnostics.Add($"attunement.json: component {c.Wcid} lure kind '{lureOp.Kind}' must be absent (Wayward) or one of {string.Join(", ", ThreadEncounterLure.LureableKinds)}"); continue; }
+
+                    if (lureOp.Taut && lureOp.Kind == null)
+                    { diagnostics.Add($"attunement.json: component {c.Wcid} is a taut lure with no kind; a taut lure must name one"); continue; }
+                }
+
                 c.Ops = validOps;
 
                 // Rule 16: two entries of the same type with a different limit - diagnostic naming both
@@ -981,7 +1019,7 @@ namespace ACE.Server.ThreadDungeons
                 // will ever resolve, and one below it stops them filling a slot the board offers. Ordered
                 // after rule 16 on purpose, so a genuine authoring disagreement between two entries of the
                 // same type is still reported on its own terms before this corrects the survivor.
-                var slots = RawFragmentRules.SlotCounts[c.Type];
+                var slots = RawFragmentRules.BoardSlotCounts[c.Type];
 
                 if (c.Limit != slots)
                 {

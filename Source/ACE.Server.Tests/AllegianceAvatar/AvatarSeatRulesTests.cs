@@ -20,6 +20,71 @@ namespace ACE.Server.Tests.Avatars
         private const uint Keeper = 1001;
         private const uint Other = 1002;
 
+        // The four surface buildings of the retail mansion lot on landblock 0xE42C (ace_world landblock_instance).
+        private static Position At(uint cell, float x, float y, float z = 138f, uint instance = 0) =>
+            new Position(cell, x, y, z, 0, 0, 0, 1, instance);
+
+        private static readonly Position Owned = At(0xE42C012B, 109.43f, 159.94f);
+
+        private static readonly Position[] Lot =
+        {
+            Owned,
+            At(0xE42C0104, 103.21f, 181.20f),
+            At(0xE42C0131, 84.85f, 184.19f),
+            At(0xE42C0175, 82.52f, 150.33f),
+        };
+
+        [TestMethod]
+        public void OnGrounds_HouseProperty_AlwaysCounts()
+        {
+            Assert.IsTrue(AvatarSeatRules.OnGrounds(At(0x12340001, 1f, 1f), Lot, onHouseProperty: true), "OnProperty (e.g. the house dungeon) still counts");
+        }
+
+        [TestMethod]
+        public void OnGrounds_RoofIndoorsAndYard_AcrossTheWholeLot_Count()
+        {
+            // Each spot is outside every anchor's 24 m landcell, so House.OnProperty refuses all of them.
+            Assert.IsTrue(AvatarSeatRules.OnGrounds(At(0xE42C0029, 70f, 192f - 3f, 162f), Lot, false), "roof past the far (0x0131) building, 49 m from the owned one");
+            Assert.IsTrue(AvatarSeatRules.OnGrounds(At(0xE42C0140, 70f, 160f, 150f), Lot, false), "indoors, west wing");
+            Assert.IsTrue(AvatarSeatRules.OnGrounds(At(0xE42C0018, 70f, 135f), Lot, false), "yard south-west of the 0x0175 building");
+            Assert.IsTrue(AvatarSeatRules.OnGrounds(At(0xE42D0001, 90f, 10f), Lot, false), "across the landblock edge to the north (18.5 m from 0x0131)");
+        }
+
+        [TestMethod]
+        public void OnGrounds_OneAnchorAlone_WouldRefuseTheFarBuilding()
+        {
+            // Discriminates the lot-wide check from a single owned-anchor radius.
+            var farRoof = At(0xE42C0029, 70f, 189f, 162f);
+            Assert.IsFalse(AvatarSeatRules.OnGrounds(farRoof, new[] { Owned }, false));
+            Assert.IsTrue(AvatarSeatRules.OnGrounds(farRoof, Lot, false));
+        }
+
+        [TestMethod]
+        public void OnGrounds_Boundary_And_Beyond()
+        {
+            var lone = new[] { Owned };
+            Assert.IsTrue(AvatarSeatRules.OnGrounds(At(0xE42C0020, 109.43f + 31.9f, 159.94f), lone, false), "just inside the radius");
+            Assert.IsFalse(AvatarSeatRules.OnGrounds(At(0xE42C0020, 109.43f + 32.1f, 159.94f), lone, false), "just outside the radius");
+            Assert.IsFalse(AvatarSeatRules.OnGrounds(At(0xE42C0001, 10f, 10f), Lot, false), "same landblock, far corner");
+        }
+
+        [TestMethod]
+        public void OnGrounds_IndoorCellInANeighbouringLandblock_DoesNotCount()
+        {
+            // 18.5 m from 0x0131 by coordinates, but an interior of landblock 0xE42D has its own frame.
+            Assert.IsFalse(AvatarSeatRules.OnGrounds(At(0xE42D0105, 90f, 10f), Lot, false));
+            Assert.IsTrue(AvatarSeatRules.OnGrounds(At(0xE42D0001, 90f, 10f), Lot, false), "the outdoor cell at the same spot counts");
+        }
+
+        [TestMethod]
+        public void OnGrounds_OtherInstance_OrMissingPositions_DoNotCount()
+        {
+            Assert.IsFalse(AvatarSeatRules.OnGrounds(At(0xE42C012B, 109.43f, 159.94f, instance: 1), Lot, false), "same spot, another instance");
+            Assert.IsFalse(AvatarSeatRules.OnGrounds(null, Lot, false));
+            Assert.IsFalse(AvatarSeatRules.OnGrounds(Owned, null, false));
+            Assert.IsFalse(AvatarSeatRules.OnGrounds(Owned, new Position[] { null }, false));
+        }
+
         [TestMethod]
         public void Mansion_OwnedByMonarch_Qualifies()
         {

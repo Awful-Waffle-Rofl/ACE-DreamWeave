@@ -13,6 +13,7 @@ using ACE.Server.Factories;
 using ACE.Server.Managers;
 using ACE.Server.Managers.Analytics;
 using ACE.Server.Network.GameMessages.Messages;
+using ACE.Server.WorldEvents;
 
 namespace ACE.Server.WorldObjects
 {
@@ -1625,6 +1626,18 @@ namespace ACE.Server.WorldObjects
         }
 
         /// <summary>
+        /// Gives <paramref name="uses"/> legendary key uses straight into the pack (World Events claim bonus) through
+        /// <see cref="WorldEventClaimBonus.DeliverKeys"/>: as many keys as fit, the rest credited to the legendary-key bank (and saved soon, like every
+        /// other bank credit) so the caller, which has already marked its claim, never burns it without paying.
+        /// </summary>
+        internal (long Given, long Banked, long Durable, long Aged) GiveLegendaryKeyUses(long uses)
+            => WorldEventClaimBonus.DeliverKeys(uses, TryCreateLegendaryKey, shortfall =>
+            {
+                ModifyBankBalance(PropertyInt64.BankedLegendaryKeys, shortfall);
+                RushNextPlayerSave(5);
+            });
+
+        /// <summary>
         /// Withdraws banked legendary keys. <paramref name="amount"/> is in USES: it is paid out as
         /// amount / 10 Durable Legendary Keys (51954, 10 uses each) plus amount % 10 Aged Legendary Keys
         /// (48746, 1 use each), so 15 -> 1 durable + 5 aged. MaxWithdrawItems caps the number of KEYS
@@ -1951,6 +1964,69 @@ namespace ACE.Server.WorldObjects
             AnalyticsManager.RecordBankTransfer(this, target.Guid.Full, target.Name, label, amount);
 
             return true;
+        }
+
+        #endregion
+
+        #region Server credits (Encounter Lure refunds)
+
+        /// <summary>
+        /// Credits banked Promissory Notes to this ONLINE character. Call only on this player's own action queue
+        /// (ThreadLureRefund queues it there); the balance write itself takes <see cref="bankBalanceLock"/> through
+        /// <see cref="ModifyBankBalance"/>, like a deposit, and the biota is saved at once. Returns the new balance.
+        /// </summary>
+        internal long CreditBankedPromissoryNotes(long notes)
+        {
+            if (notes <= 0)
+                return BankedPromissoryNotes;
+
+            var balance = ModifyBankBalance(PropertyInt64.BankedPromissoryNotes, notes);
+
+            // Nothing below may throw: a caller that sees a throw retries (ThreadLureRefund), which is safe only when the
+            // throw came before the balance write above. Persist NOW, not on the rushed timer: a credit that lands while
+            // this character is logging out (after its final save) must still reach the database.
+            try
+            {
+                SaveBiotaToDatabase();
+            }
+            catch (Exception ex)
+            {
+                log.Error($"[BANK] {Name} (0x{Guid.Full:X8}): saving after a {notes} Promissory Note credit threw; the credit stands in memory and saves with the next save", ex);
+                RushNextPlayerSave(5);
+            }
+
+            try
+            {
+                SendSpendableCoinValue();
+            }
+            catch (Exception ex)
+            {
+                log.Error($"[BANK] {Name} (0x{Guid.Full:X8}): refreshing spendable coin after a Promissory Note credit threw", ex);
+            }
+
+            return balance;
+        }
+
+        /// <summary>
+        /// Credits banked Promissory Notes to an OFFLINE character, exactly the way <see cref="Transfer"/> credits an
+        /// offline recipient: under the global <see cref="offlineBankTransferLock"/>, on the OfflinePlayer's in-memory
+        /// biota (the one login builds the Player from, so a raw database edit is never needed and never overwritten),
+        /// then saved. Returns the new balance.
+        /// </summary>
+        internal static long CreditBankedPromissoryNotesOffline(OfflinePlayer target, long notes)
+        {
+            lock (offlineBankTransferLock)
+            {
+                var current = target.GetProperty(PropertyInt64.BankedPromissoryNotes) ?? 0;
+
+                if (notes <= 0)
+                    return current;
+
+                var updated = SaturatingAdd(current, notes);
+                target.SetProperty(PropertyInt64.BankedPromissoryNotes, updated);
+                target.SaveBiotaToDatabase();
+                return updated;
+            }
         }
 
         #endregion

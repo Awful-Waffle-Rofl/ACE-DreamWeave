@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Net;
 using System.Threading;
 
@@ -114,6 +115,10 @@ namespace ACE.Server.Managers.Analytics
         private static int ipRetentionDays;
         private static SessionEventWriter sessionWriter;
 
+        // Web client first-minute telemetry (dw-relay NDJSON files on a shared volume). Null when WebTelemetryFile is blank.
+        private static WebTelemetryIngester webIngester;
+        private static int webClientRetentionDays = 180;
+
         public static void Initialize()
         {
             var config = ConfigManager.Config.Server;
@@ -135,6 +140,16 @@ namespace ACE.Server.Managers.Analytics
             {
                 log.Error("AnalyticsManager: failed to initialize ace_analytics; analytics disabled.", ex);
                 return;
+            }
+
+            webClientRetentionDays = WebClientRetentionDays(config);
+            webIngester = CreateWebIngester(config, new MySqlWebClientStore());
+            if (webIngester != null)
+            {
+                log.Info($"AnalyticsManager: web telemetry ingest on, base path {webIngester.BasePath}.");
+                var webDir = Path.GetDirectoryName(webIngester.BasePath);
+                if (!string.IsNullOrEmpty(webDir) && !Directory.Exists(webDir))
+                    log.Warn($"AnalyticsManager: web telemetry directory {webDir} does not exist yet; nothing will be ingested until it does.");
             }
 
             lastFlushUtc = DateTime.UtcNow;
@@ -589,7 +604,7 @@ namespace ACE.Server.Managers.Analytics
         /// WorldManager.DoPlayerEnterWorld_Inner right after the player is placed on its landblock, so a login
         /// that was refused or threw while materialising never produces a row.
         ///
-        /// The address is <c>session.EndPointC2S.Address</c>, the same expression IpLimitManager evaluates, so
+        /// The address is <c>session.ClientAddress</c> (the real client behind a trusted proxy), the same expression IpLimitManager evaluates, so
         /// the dashboard and /iplimitwho always agree. Values are captured here and nothing is held: no
         /// Session, no Player. The database is never touched on this thread.
         /// </summary>
@@ -599,7 +614,7 @@ namespace ACE.Server.Managers.Analytics
                 return;
 
             EnqueueSessionOpen(session.AccountId, session.Account, characterId, characterName,
-                session.EndPointC2S?.Address, DateTime.UtcNow);
+                session.ClientAddress, DateTime.UtcNow);
         }
 
         /// <summary>
@@ -790,6 +805,7 @@ namespace ACE.Server.Managers.Analytics
                 DrainTrialEvents();
                 DrainPlayerDeaths();
                 DrainSessions();
+                try { webIngester?.PassIfDue(DateTime.UtcNow); } catch (Exception ex) { log.Error("AnalyticsManager: web telemetry ingest failed.", ex); }
 
                 if (DateTime.UtcNow - lastFlushUtc < flushInterval)
                     continue;
@@ -1112,7 +1128,22 @@ namespace ACE.Server.Managers.Analytics
             {
                 log.Error("AnalyticsManager: chat prune failed.", ex);
             }
+
+            try
+            {
+                (pruneWebClientOverrideForTests ?? AnalyticsDatabase.PruneWebClientFirstMinutes)(webClientRetentionDays);
+            }
+            catch (Exception ex)
+            {
+                log.Error("AnalyticsManager: web client prune failed.", ex);
+            }
         }
+
+        /// <summary>The ingester for the configured base path, or null when WebTelemetryFile is blank (the feature is off).</summary>
+        internal static WebTelemetryIngester CreateWebIngester(GameConfiguration server, IWebClientStore store)
+            => string.IsNullOrWhiteSpace(server.WebTelemetryFile) ? null : new WebTelemetryIngester(server.WebTelemetryFile, store);
+
+        internal static int WebClientRetentionDays(GameConfiguration server) => (int)Math.Min(36500u, Math.Max(1u, server.AnalyticsWebClientRetentionDays));
 
         private static HashSet<uint> CurrentOnlineIds()
         {
@@ -1201,6 +1232,15 @@ namespace ACE.Server.Managers.Analytics
             onlineIdsOverrideForTests = onlineIds;
             pruneSessionsOverrideForTests = pruneSessions;
             ipRetentionDays = ipRetention;
+            lastPruneUtc = DateTime.MinValue;
+        }
+
+        private static Action<int> pruneWebClientOverrideForTests;
+
+        internal static void SetWebClientPruneSeamForTests(Action<int> prune, int retentionDays)
+        {
+            pruneWebClientOverrideForTests = prune;
+            webClientRetentionDays = retentionDays;
             lastPruneUtc = DateTime.MinValue;
         }
 

@@ -72,6 +72,9 @@ public static class AvatarEventPurchase
     /// <summary>Test seam: holds the price. Defaults to <see cref="AvatarManager.TryReserveFavor"/>.</summary>
     internal static Func<uint, ulong, bool> ReserveFavor = AvatarManager.TryReserveFavor;
 
+    /// <summary>Test seam: the Avatar's (allegiance name, monarch name), either may be null. Defaults to the Gauntlet board's in-memory lookup.</summary>
+    internal static Func<uint, (string AllegianceName, string MonarchName)> AllegianceNames = Gauntlet.GauntletRecords.LiveNames;
+
     private static (bool ok, string error) DefaultStart(WorldEventRequest r) => (WorldEventHooks.TryStartPrivate(r, out var e), e);
 
     private static DateTime? DefaultNextScheduled() => WorldEventScheduler.Live.NextOccurrenceUtc();
@@ -96,6 +99,37 @@ public static class AvatarEventPurchase
         IsCurrentRequest = WorldEventHooks.IsCurrentRequest;
         ReserveFavor = AvatarManager.TryReserveFavor;
         DescribeAnchor = WorldEventTownIndex.Describe;
+        AllegianceNames = Gauntlet.GauntletRecords.LiveNames;
+    }
+
+    /// <summary>
+    /// Who called the event, as it reads after "Called by ": the allegiance's own name, else its monarch's, else null (the lines
+    /// then name nobody). Pure.
+    /// </summary>
+    internal static string CallerLabel(string allegianceName, string monarchName)
+    {
+        if (!string.IsNullOrWhiteSpace(allegianceName))
+            return $"the allegiance {allegianceName.Trim()}";
+
+        if (!string.IsNullOrWhiteSpace(monarchName))
+            return $"{monarchName.Trim()}'s allegiance";
+
+        return null;
+    }
+
+    /// <summary>The label for this Avatar's allegiance now. A failed lookup only costs the name, never the purchase.</summary>
+    private static string CallerLabelFor(uint avatarId)
+    {
+        try
+        {
+            var (allegianceName, monarchName) = AllegianceNames(avatarId);
+            return CallerLabel(allegianceName, monarchName);
+        }
+        catch (Exception ex)
+        {
+            log.Error($"[AVATAR] Allegiance name lookup for Avatar {avatarId} threw; its World Event is announced without a name.", ex);
+            return null;
+        }
     }
 
     /// <summary>
@@ -249,6 +283,7 @@ public static class AvatarEventPurchase
                 AnnounceServerWide = announced,
                 AvatarFavorPrice = price,
                 AvatarMonarchGuid = avatar?.MonarchGuid,
+                AvatarCallerLabel = CallerLabelFor(avatarId),
             };
         }
         catch (Exception ex)

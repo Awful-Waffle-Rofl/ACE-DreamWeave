@@ -43,7 +43,8 @@ namespace ACE.Server.Command.Handlers
             "      defaults: ring-out, speed=3 lead=2 gap=6 waves=4 wave_gap=3 window=20 escape_speed=3, count 8 (rings) or 6 (random); lead is raised to the fair-lead floor for a player fleeing at escape_speed m/s (1..12); at=me/cx/cy set the ring centre\n" +
             "  /hazard wisps [scatter|row|column|diagonal|ring|sweep|mixed]\n" +
             "      args: n=<wisps> scale=<x> move=<s> hold=<s> burst=<s> rest=<s> cycles=<n> pillar_radius=<m> escape_speed=<m/s> fire=unison|random|sequence\n" +
-            "      args+: seq_gap=<s> dir=n|s|e|w|random sweep_move=<s> steps=<n> ring_radius=<m> scatter_cover=<fraction> mixed_pool=<comma list of patterns mixed may pick> wisp_clear=<m> cx=<m> cy=<m>\n" +
+            "      args+: seq_gap=<s> dir=n|s|e|w|random sweep_move=<s> steps=<n> ring_radius=<m> scatter_cover=<fraction> mixed_pool=<comma list of patterns mixed may pick> origins=<x/y,...> wisp_clear=<m> cx=<m> cy=<m>\n" +
+            "      args+: scatter_bias=<0..1, default 0 = off> (chance a scatter spot is drawn near a current player; re-read each cycle)\n" +
             "      args+: move_end=<s> hold_end=<s> rest_end=<s> (ramp the start key to this over the cycles) hold_floor=1|0 (0 lifts the hold floor)\n" +
             "      args+: follow=1|0 (one extra wisp trails the first player and bursts a pillar on the crew's beat) follow_lag=<s> follow_target=first|random (random: a new player each cycle)\n" +
             "      args+: mark_dest=1|0 (mark each wisp's destination on the ground from its glide until its burst) strike_delay=<s> (a pillar shows this long before it can hit, default 0.2)\n" +

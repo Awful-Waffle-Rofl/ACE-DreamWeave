@@ -73,6 +73,46 @@ namespace ACE.Server.Entity
         public float TotalHealth => TotalDamage.Values.Sum(i => i.TotalDamage);
 
         /// <summary>
+        /// The total damage players and players' combat pets have EVER dealt this creature since the last
+        /// <see cref="Reset"/>: a running sum taken at record time in <see cref="Add(WorldObject, DamageType, uint)"/>, after
+        /// the zero-amount return, so a hit a ward absorbed to 0 does not count. A latch, not a view of the log: it is
+        /// never reduced by <see cref="Prune"/> (which drops log entries older than three minutes every heartbeat),
+        /// <see cref="BuildTotalDamage"/> or a heal (which scales every TotalDamage entry down), so the Battle unearned-death
+        /// rule (WorldEventBattleRules.IsUnearned, "players dealt no damage AT ALL") still sees a hit from minutes ago or
+        /// one that a full heal erased. A pet counts when it has a player owner, the same test DamageHistoryInfo applies to
+        /// its PetOwner.
+        /// </summary>
+        public float PlayerDamageDealt { get; private set; }
+
+        /// <summary>
+        /// The kill-reward denominator (Creature.OnDeath_GrantXP): the damage recorded by every attacker that earns kill
+        /// credit, so a NoKillCredit ally's damage (the Drift defense's striking knight) never dilutes the players' XP and
+        /// luminance shares. Falls back to <see cref="TotalHealth"/> when every entry is flagged, and equals it exactly when
+        /// none is (the same values, summed in the same order with the same double accumulator as Enumerable.Sum).
+        /// </summary>
+        public float CreditedHealth
+        {
+            get
+            {
+                double credited = 0, all = 0;
+                var anyCredited = false;
+
+                foreach (var info in TotalDamage.Values)
+                {
+                    all += info.TotalDamage;
+
+                    if (!info.NoKillCredit)
+                    {
+                        credited += info.TotalDamage;
+                        anyCredited = true;
+                    }
+                }
+
+                return (float)(anyCredited ? credited : all);
+            }
+        }
+
+        /// <summary>
         /// Returns the DamageHistoryInfo for the top damager
         /// for determining 'Killed by' corpse looting rights
         /// </summary>
@@ -80,9 +120,26 @@ namespace ACE.Server.Entity
 
         public DamageHistoryInfo GetTopDamager(bool includeSelf = true)
         {
-            var sorted = TotalDamage.Values.Where(wo => includeSelf || wo.Guid != Creature.Guid).OrderByDescending(wo => wo.TotalDamage);
+            // One pass, no allocation. A strict '>' keeps the first-inserted entry on a tie, exactly as the stable
+            // OrderByDescending(...).FirstOrDefault() this replaced did.
+            DamageHistoryInfo best = null;
+            DamageHistoryInfo bestCredited = null;
 
-            return sorted.FirstOrDefault();
+            foreach (var wo in TotalDamage.Values)
+            {
+                if (!includeSelf && wo.Guid == Creature.Guid)
+                    continue;
+
+                if (best == null || wo.TotalDamage > best.TotalDamage)
+                    best = wo;
+
+                if (!wo.NoKillCredit && (bestCredited == null || wo.TotalDamage > bestCredited.TotalDamage))
+                    bestCredited = wo;
+            }
+
+            // A NoKillCredit ally (the Drift defense's striking knight) never takes the top spot from anyone else who damaged the
+            // victim; it is the top damager only when nobody else is in the history. Unchanged for every history without one.
+            return bestCredited ?? best;
         }
 
         /// <summary>
@@ -124,6 +181,10 @@ namespace ACE.Server.Entity
 
             var entry = new DamageHistoryEntry(Creature, attacker.Guid, damageType, -(int)amount);
             Log.Add(entry);
+
+            // Latched here, never recomputed from the log: see PlayerDamageDealt.
+            if (attacker is Player || (attacker is CombatPet combatPet && combatPet.P_PetOwner != null))
+                PlayerDamageDealt += amount;
 
             AddInternal(attacker, amount);
 
@@ -250,6 +311,7 @@ namespace ACE.Server.Entity
         {
             Log.Clear();
             TotalDamage.Clear();
+            PlayerDamageDealt = 0;
         }
 
 

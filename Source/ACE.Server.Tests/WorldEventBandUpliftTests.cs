@@ -61,15 +61,16 @@ namespace ACE.Server.Tests
         [TestMethod]
         public void RosterToppingAt180_WithL275_UpliftsEverySlotTo275()
         {
-            // 170 and 180 are the only members inside the widest band the 0.60 floor allows ([165, 275]).
+            // Owner ruling 2026-12-20: every role-0 member is drawable at any audience (no band, no widening), and each one sits
+            // below the natural low edge 275, so every slot is uplifted to the slot level.
             var family = Family(Member(1, 150), Member(2, 160), Member(3, 170), Member(4, 180));
 
             var pick = WorldEventRosterSelector.PickWave(family, Top(), Theme(), 0, 0, new Random(7));
 
             Assert.AreEqual(8, pick.Trash.Count);
-            Assert.IsTrue(pick.Trash.All(w => w == 3 || w == 4), "the widened pool is the two members inside [165, 275]");
-            Assert.AreEqual(2, pick.Trash.Distinct().Count(), "both pool members are drawn: without the widening every slot is the single nearest member (wcid 4)");
-            Assert.IsTrue(pick.TrashUplift.All(u => u == 275), "both sit below the natural low edge 275, so each slot is uplifted to L = 275");
+            Assert.IsTrue(pick.Trash.All(w => w >= 1 && w <= 4));
+            Assert.IsTrue(pick.Trash.Distinct().Count() > 2, "the whole roster is in the draw, not just the members nearest the band");
+            Assert.IsTrue(pick.TrashUplift.All(u => u == 275), "every member sits below the natural low edge 275, so each slot is uplifted to L = 275");
             Assert.AreEqual(pick.Trash.Count, pick.TrashUplift.Count);
         }
 
@@ -93,53 +94,6 @@ namespace ACE.Server.Tests
             Assert.AreEqual(0, WorldEventRosterSelector.UpliftLevelFor(10, 0, 0), "no slot level means no uplift");
         }
 
-        // ---- widening -------------------------------------------------------------------------------------
-
-        [TestMethod]
-        public void Widening_StopsAtTheFloor_WhenThePoolNeverFills()
-        {
-            // One member at every 10 levels from 100: far fewer than 6 inside [240, 400], so the search ends at the floor.
-            var members = Enumerable.Range(0, 5).Select(i => Member((uint)(10 + i), 100 + 10 * i)).ToList();
-            var level = WorldEventRosterSelector.MaxConsideredLevel;
-
-            var band = WorldEventRosterSelector.WidenTrashBand(members, level, 1.0, 1.5, lowFloor: 0.60, minPool: 6);
-
-            Assert.AreEqual((int)Math.Floor(level * 0.60), band.Low, "floor(L * 0.60) - never lower, even though members exist below it");
-            Assert.AreEqual(WorldEventRosterSelector.MaxConsideredLevel, band.High, "the high edge never moves and stays capped at MaxConsideredLevel");
-        }
-
-        [TestMethod]
-        public void Widening_StopsAtTheFirstBandThatFillsThePool()
-        {
-            // Six distinct wcids at 255..260. Ladder: 1.00 -> 275, 0.95 -> 261 (still empty), 0.90 -> 247 (all six in).
-            var members = Enumerable.Range(0, 6).Select(i => Member((uint)(20 + i), 255 + i)).ToList();
-
-            var band = WorldEventRosterSelector.WidenTrashBand(members, 275, 1.0, 1.5, lowFloor: 0.60, minPool: 6);
-
-            Assert.AreEqual(247, band.Low, "stops at the first ratio that holds six distinct wcids, not at the floor");
-        }
-
-        [TestMethod]
-        public void Widening_ADeepNaturalPool_ReturnsTheNaturalBandUntouched()
-        {
-            var members = Enumerable.Range(0, 6).Select(i => Member((uint)(30 + i), 100)).ToList();
-
-            var band = WorldEventRosterSelector.WidenTrashBand(members, 100, 1.0, 1.5, 0.60, 6);
-
-            Assert.AreEqual(WorldEventRosterSelector.TrashBand(100, 1.0, 1.5).Low, band.Low);
-            Assert.AreEqual(WorldEventRosterSelector.TrashBand(100, 1.0, 1.5).High, band.High);
-        }
-
-        [TestMethod]
-        public void Widening_FloorAtOrAboveTheLowRatio_IsANoOp()
-        {
-            var members = new List<FamilyMember> { Member(40, 150) };
-
-            var band = WorldEventRosterSelector.WidenTrashBand(members, 200, 1.0, 1.5, lowFloor: 1.0, minPool: 6);
-
-            Assert.AreEqual(200, band.Low);
-        }
-
         // ---- flag off -------------------------------------------------------------------------------------
 
         [TestMethod]
@@ -161,28 +115,28 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void FlagOff_ThinPool_FallsBackToTheNearestMemberUnscaled()
+        public void FlagOff_DrawsTheWholeRoster_AndUpliftsNothing()
         {
             var family = Family(Member(1, 150), Member(2, 160), Member(3, 170), Member(4, 180));
 
             WorldEventRosterSelector.UpliftDialSource = () => WorldEventRosterSelector.UpliftDials.Off;
             var off = WorldEventRosterSelector.PickWave(family, Top(), Theme(), 0, 0, new Random(7));
 
-            Assert.IsTrue(off.Trash.All(w => w == 4), "pre-uplift rule: the single member nearest the band centre");
+            Assert.IsTrue(off.Trash.All(w => w >= 1 && w <= 4));
+            Assert.IsTrue(off.Trash.Distinct().Count() > 2, "the draw does not depend on the uplift dial");
             Assert.IsTrue(off.TrashUplift.All(u => u == 0), "off means no uplift level on any slot");
         }
 
         [TestMethod]
-        public void NearestMemberFallback_BelowBand_IsUpliftedToo()
+        public void BelowBandMembers_AreUplifted_WhateverTheLowFloorDial()
         {
-            // Floor 1.0 disables the widening, so the pool is empty at L = 275 and SelectPool falls back to the
-            // nearest member (180) - which sits below the band and must still carry an uplift level.
+            // The low-floor dial feeds the band standard, not the draw: with floor 1.0 every member is still drawable and uplifted.
             var family = Family(Member(1, 150), Member(2, 160), Member(3, 170), Member(4, 180));
 
-            WorldEventRosterSelector.UpliftDialSource = () => new WorldEventRosterSelector.UpliftDials(true, 6, 1.0);
+            WorldEventRosterSelector.UpliftDialSource = () => new WorldEventRosterSelector.UpliftDials(true, 1.0);
             var pick = WorldEventRosterSelector.PickWave(family, Top(), Theme(), 0, 0, new Random(7));
 
-            Assert.IsTrue(pick.Trash.All(w => w == 4));
+            Assert.IsTrue(pick.Trash.All(w => w >= 1 && w <= 4));
             Assert.IsTrue(pick.TrashUplift.All(u => u == 275));
         }
 
@@ -312,14 +266,14 @@ namespace ACE.Server.Tests
         [TestMethod]
         public void Memo_StandardIsMeasuredOverTheCappedBand()
         {
-            // L = MaxConsideredLevel (400) caps the sample band at [400, 400]. A member at level 450 would be in
+            // L = LegacyBandCeiling (400) caps the sample band at [400, 400]. A member at level 450 would be in
             // Threads' unclamped [400, 600] but must NOT enter WE's standard: with only the level-450 creatures
             // in range and the floor at 1.0 (no widening) the sample is empty.
             var tables = Tables((1, 450), (2, 450), (3, 450), (4, 450), (5, 450), (6, 450));
 
             DungeonStatProfile Resolve(uint w) => Profile(450, 99999, 999);
 
-            var standard = WorldEventBandMemo.StandardFor(tables, WorldEventRosterSelector.MaxConsideredLevel, 1.0, 1.5, 1.0, Resolve);
+            var standard = WorldEventBandMemo.StandardFor(tables, WorldEventRosterSelector.LegacyBandCeiling, 1.0, 1.5, 1.0, Resolve);
 
             Assert.IsTrue(standard.IsEmpty, "a level-450 member lies above the 400 cap and must not feed the standard");
         }

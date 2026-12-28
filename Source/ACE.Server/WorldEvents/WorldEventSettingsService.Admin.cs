@@ -188,7 +188,7 @@ namespace ACE.Server.WorldEvents
                 o.Warnings.Add(c.Warning);
 
             var d = Describe(row);
-            o.Reply = $"{row.Key} = {d.Value} ({row.PropertyName}; applies {WorldEventSettingRow.AppliesText(row.Applies)})." + (c.Warning == null ? "" : $" Warning: {c.Warning}.");
+            o.Reply = $"{row.Key} = {d.Value} ({row.PropertyName}; applies {row.AppliesLabel})." + (c.Warning == null ? "" : $" Warning: {c.Warning}.");
             return o;
         }
 

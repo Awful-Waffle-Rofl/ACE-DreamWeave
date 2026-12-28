@@ -25,9 +25,36 @@ namespace ACE.Server.WorldEvents
         public string Kind { get; }
     }
 
+    /// <summary>What a requested portal is for. Hold's evenly spaced ring is all <see cref="Ring"/>; a Battle layout has large and medium portals.</summary>
+    public enum PortalRole
+    {
+        Ring = 0,
+        Large = 1,
+        Medium = 2
+    }
+
+    /// <summary>
+    /// One portal the area check is asked to place: where (compass bearing in degrees, distance from the anchor) and how it
+    /// takes part in the layout. <see cref="PairId"/> groups portals that must stand or fall together (a mirrored pair: when
+    /// one cannot be placed, the others with the same id are dropped too; -1 = no pair). <see cref="Required"/> portals must
+    /// all be placed or the anchor fails. A portal that is not <see cref="Shiftable"/> is tried only where it was asked for.
+    /// Hold's ring produces plain requests (Ring, no pair, optional, shiftable), which is the behaviour before this type existed.
+    /// </summary>
+    public sealed class PortalRequest
+    {
+        public double Bearing { get; init; }
+        public double Radius { get; init; }
+        public PortalRole Role { get; init; } = PortalRole.Ring;
+        public int PairId { get; init; } = -1;
+        public bool Required { get; init; }
+        public bool Shiftable { get; init; } = true;
+    }
+
     /// <summary>Where one portal stands after the check: compass bearing in degrees and distance from the anchor, and where it was asked for.</summary>
     public sealed class PortalSpot
     {
+        public PortalRole Role { get; init; } = PortalRole.Ring;
+        public int PairId { get; init; } = -1;
         public double Bearing { get; init; }
         public double Radius { get; init; }
         public double AskedBearing { get; init; }
@@ -181,12 +208,38 @@ namespace ACE.Server.WorldEvents
         /// <paramref name="groundOk"/> the landscape around it in anchor-relative metres.
         /// </summary>
         public static WorldEventAreaPlan Plan(IReadOnlyList<WorldEventHoldRules.RingOffset> targets, PortalsDef portals, ClearAreaDef def,
-            IReadOnlyList<AreaObstacle> obstacles, Func<double, double, bool> groundOk)
+            IReadOnlyList<AreaObstacle> obstacles, Func<double, double, bool> groundOk) =>
+            Plan(targets, RingRequests(portals), portals?.Inset ?? 0, def, obstacles, groundOk);
+
+        /// <summary>Hold's producer: <paramref name="portals"/>.Count portals evenly on a ring, as requests. Null for a goal with no portals.</summary>
+        public static List<PortalRequest> RingRequests(PortalsDef portals)
+        {
+            if (portals == null)
+                return null;
+
+            var count = Math.Max(1, portals.Count);
+
+            return WorldEventHoldRules.PortalBearings(count, portals.RotationDegrees)
+                .Select(r => new PortalRequest { Bearing = r * 180.0 / Math.PI, Radius = portals.Radius })
+                .ToList();
+        }
+
+        /// <summary>
+        /// The check at one anchor for an explicit list of portal spots (<paramref name="requests"/>, null = the goal has no
+        /// portals), in request order; <paramref name="inset"/> is how far inside each portal its monsters appear.
+        /// </summary>
+        public static WorldEventAreaPlan Plan(IReadOnlyList<WorldEventHoldRules.RingOffset> targets, IReadOnlyList<PortalRequest> requests, double inset,
+            ClearAreaDef def, IReadOnlyList<AreaObstacle> obstacles, Func<double, double, bool> groundOk)
         {
             def ??= new ClearAreaDef();
             obstacles ??= Array.Empty<AreaObstacle>();
 
             var plan = new WorldEventAreaPlan { Obstacles = obstacles.Count };
+
+            // A layout with Required portals (a Battle) has no knights: its failure texts name the centre, and its Required
+            // portals - not ClearAreaDef.MinPortals - set the minimum. Hold's requests are never Required, so it is untouched.
+            var required = requests != null && requests.Any(r => r.Required);
+            var centre = required ? "the battle's centre" : "a knight's spot";
             var knights = (targets ?? Array.Empty<WorldEventHoldRules.RingOffset>()).Select(t => ((double)t.Dx, (double)t.Dy)).ToList();
 
             // The knights (and the campfire in the middle): open, walkable ground around each.
@@ -198,48 +251,58 @@ namespace ACE.Server.WorldEvents
 
                 if (blocker != null)
                 {
-                    plan.Why = $"a {blocker.Value.Kind} stands {Distance(x, y, blocker.Value.X, blocker.Value.Y):0.0} m from a knight's spot ({x:0}, {y:0})";
+                    plan.Why = $"a {blocker.Value.Kind} stands {Distance(x, y, blocker.Value.X, blocker.Value.Y):0.0} m from {centre} ({x:0}, {y:0})";
                     return plan;
                 }
 
                 if (!GroundAlong(x - def.TargetClearance / 2, y, x + def.TargetClearance / 2, y, groundOk)
                     || !GroundAlong(x, y - def.TargetClearance / 2, x, y + def.TargetClearance / 2, groundOk))
                 {
-                    plan.Why = $"the ground at a knight's spot ({x:0}, {y:0}) is water or too steep";
+                    plan.Why = $"the ground at {centre} ({x:0}, {y:0}) is water or too steep";
                     return plan;
                 }
             }
 
-            if (portals == null)
+            if (requests == null)
             {
                 plan.Ok = true;
                 return plan;
             }
 
-            var count = Math.Max(1, portals.Count);
-            var asked = WorldEventHoldRules.PortalBearings(count, portals.RotationDegrees).Select(r => r * 180.0 / Math.PI).ToList();
+            var count = requests.Count;
+            var asked = requests.Select(r => r.Bearing).ToList();
             var ringRadius = knights.Count > 0 ? knights.Max(k => Math.Sqrt(k.Item1 * k.Item1 + k.Item2 * k.Item2)) : 0;
             var minRadius = ringRadius + def.TargetClearance + def.PortalClearance;
 
+            var shifts = ShiftOrder(def.MaxPortalShiftDegrees, def.MaxPortalShiftMetres);
+            var unshifted = new List<(double Degrees, double Metres)> { (0, 0) };
+            var skipped = new List<PortalRequest>();
+            var reasons = new Dictionary<PortalRequest, string>();
+
             for (var i = 0; i < asked.Count; i++)
             {
+                var request = requests[i];
                 var placed = plan.Portals.Select(p => p.Bearing).ToList();
                 PortalSpot found = null;
                 string firstBlock = null;
 
-                foreach (var (dDeg, dMetres) in ShiftOrder(def.MaxPortalShiftDegrees, def.MaxPortalShiftMetres))
+                foreach (var (dDeg, dMetres) in request.Shiftable ? shifts : unshifted)
                 {
                     var bearing = ((asked[i] + dDeg) % 360 + 360) % 360;
-                    var radius = portals.Radius + dMetres;
+                    var radius = request.Radius + dMetres;
 
                     if (radius < minRadius || placed.Any(b => Math.Abs(AngleDiff(b, bearing)) < MinPortalSeparationDegrees))
                         continue;
 
-                    var why = PortalBlock(bearing, radius, portals.Inset, knights, def, obstacles, groundOk);
+                    var why = PortalBlock(bearing, radius, inset, knights, def, obstacles, groundOk, required ? "the centre" : "the knights");
 
                     if (why == null)
                     {
-                        found = new PortalSpot { Bearing = bearing, Radius = radius, AskedBearing = asked[i], AskedRadius = portals.Radius };
+                        found = new PortalSpot
+                        {
+                            Bearing = bearing, Radius = radius, AskedBearing = asked[i], AskedRadius = request.Radius,
+                            Role = request.Role, PairId = request.PairId
+                        };
                         break;
                     }
 
@@ -251,14 +314,50 @@ namespace ACE.Server.WorldEvents
                     plan.Portals.Add(found);
 
                     if (found.Moved)
-                        plan.Notes.Add($"portal {i + 1} ({asked[i]:0} deg, {portals.Radius:0} m): {firstBlock}; moved to {found.Bearing:0} deg, {found.Radius:0} m");
+                        plan.Notes.Add($"portal {i + 1} ({asked[i]:0} deg, {request.Radius:0} m): {firstBlock}; moved to {found.Bearing:0} deg, {found.Radius:0} m");
                 }
                 else
                 {
                     plan.Skipped++;
-                    plan.Notes.Add($"portal {i + 1} ({asked[i]:0} deg, {portals.Radius:0} m): {firstBlock ?? "no room"}, and no clear spot within " +
-                                   $"{def.MaxPortalShiftDegrees:0} deg or {def.MaxPortalShiftMetres:0} m; skipped");
+
+                    if (request.Shiftable)
+                        plan.Notes.Add($"portal {i + 1} ({asked[i]:0} deg, {request.Radius:0} m): {firstBlock ?? "no room"}, and no clear spot within " +
+                                       $"{def.MaxPortalShiftDegrees:0} deg or {def.MaxPortalShiftMetres:0} m; skipped");
+                    else
+                        plan.Notes.Add($"portal {i + 1} ({asked[i]:0} deg, {request.Radius:0} m): {firstBlock ?? "no room"}; skipped");
+
+                    skipped.Add(request);
+                    reasons[request] = firstBlock ?? "no room";
                 }
+            }
+
+            // A required portal that could not stand fails the anchor.
+            var lost = skipped.FirstOrDefault(r => r.Required);
+
+            if (lost != null)
+            {
+                plan.Portals.Clear();   // a failed Battle plan never carries a partial, asymmetric set
+                plan.Why = $"a required portal ({lost.Bearing:0} deg, {lost.Radius:0} m) has no clear spot: {reasons[lost]}";
+                return plan;
+            }
+
+            // A pair stands or falls together: drop the partner of every skipped portal that has one.
+            foreach (var pairId in skipped.Where(r => r.PairId >= 0).Select(r => r.PairId).Distinct().OrderBy(id => id))
+            {
+                var partners = plan.Portals.Where(p => p.PairId == pairId).ToList();
+
+                foreach (var partner in partners)
+                {
+                    plan.Portals.Remove(partner);
+                    plan.Skipped++;
+                    plan.Notes.Add($"portal ({partner.AskedBearing:0} deg, {partner.AskedRadius:0} m): its mirror could not stand; dropped to keep the layout symmetric");
+                }
+            }
+
+            if (required)
+            {
+                plan.Ok = true;
+                return plan;
             }
 
             var needed = Math.Min(def.MinPortals, count);
@@ -275,7 +374,7 @@ namespace ACE.Server.WorldEvents
 
         /// <summary>Why a portal at this spot is blocked, or null when it is clear.</summary>
         public static string PortalBlock(double bearing, double radius, double inset, IReadOnlyList<(double X, double Y)> knights, ClearAreaDef def,
-            IReadOnlyList<AreaObstacle> obstacles, Func<double, double, bool> groundOk)
+            IReadOnlyList<AreaObstacle> obstacles, Func<double, double, bool> groundOk, string pathTarget = "the knights")
         {
             var (px, py) = At(bearing, radius);
 
@@ -299,10 +398,10 @@ namespace ACE.Server.WorldEvents
                 var onPath = BlockingPath(sx, sy, kx, ky, def.PathClearance, obstacles);
 
                 if (onPath != null)
-                    return $"a {onPath.Value.Kind} on its path to the knights";
+                    return $"a {onPath.Value.Kind} on its path to {pathTarget}";
 
                 if (!GroundAlong(sx, sy, kx, ky, groundOk))
-                    return "water or a steep slope on its path to the knights";
+                    return $"water or a steep slope on its path to {pathTarget}";
             }
 
             return null;
@@ -370,6 +469,17 @@ namespace ACE.Server.WorldEvents
             return Plan(targets, portals, def, obstacles, landscape == null ? null : (x, y) => landscape.GroundOk(gx + x, gy + y));
         }
 
+        /// <summary>The check at the global point over <paramref name="landscape"/> for an explicit list of portal spots (see <see cref="Plan(IReadOnlyList{WorldEventHoldRules.RingOffset}, IReadOnlyList{PortalRequest}, double, ClearAreaDef, IReadOnlyList{AreaObstacle}, Func{double, double, bool})"/>).</summary>
+        public static WorldEventAreaPlan CheckAt(IWorldEventLandscape landscape, double gx, double gy,
+            IReadOnlyList<WorldEventHoldRules.RingOffset> targets, IReadOnlyList<PortalRequest> requests, double inset, ClearAreaDef def, double reach)
+        {
+            def ??= new ClearAreaDef();
+
+            var obstacles = landscape?.ObstaclesNear(gx, gy, reach, def.IgnoreRadius) ?? Array.Empty<AreaObstacle>();
+
+            return Plan(targets, requests, inset, def, obstacles, landscape == null ? null : (x, y) => landscape.GroundOk(gx + x, gy + y));
+        }
+
         /// <summary>
         /// The clear-area search from the global point (<paramref name="gx"/>, <paramref name="gy"/>): the point itself first,
         /// then <see cref="SearchOffsets"/> nearest first. True with the plan and where it holds (<paramref name="atX"/>,
@@ -381,14 +491,26 @@ namespace ACE.Server.WorldEvents
             Func<double, double, bool> accept = null)
         {
             def ??= new ClearAreaDef();
-            atX = gx;
-            atY = gy;
-            why = null;
 
             var ringRadius = (targets ?? Array.Empty<WorldEventHoldRules.RingOffset>()).Select(t => Math.Sqrt(t.Dx * t.Dx + t.Dy * t.Dy)).DefaultIfEmpty(0).Max();
             var reach = Reach(portals, ringRadius, def);
 
-            var first = CheckAt(landscape, gx, gy, targets, portals, def, reach);
+            return Search(landscape, gx, gy, def, (x, y) => CheckAt(landscape, x, y, targets, portals, def, reach), out plan, out atX, out atY, out why, accept);
+        }
+
+        /// <summary>
+        /// The search itself, for any producer of plans: <paramref name="check"/> is the plan at a global point. The asked point
+        /// first, then <see cref="SearchOffsets"/> nearest first out to <paramref name="def"/>.SearchRadius.
+        /// </summary>
+        public static bool Search(IWorldEventLandscape landscape, double gx, double gy, ClearAreaDef def, Func<double, double, WorldEventAreaPlan> check,
+            out WorldEventAreaPlan plan, out double atX, out double atY, out string why, Func<double, double, bool> accept = null)
+        {
+            def ??= new ClearAreaDef();
+            atX = gx;
+            atY = gy;
+            why = null;
+
+            var first = check(gx, gy);
 
             if (first.Ok)
             {
@@ -407,7 +529,7 @@ namespace ACE.Server.WorldEvents
                 if (accept != null && !accept(cx, cy))
                     continue;
 
-                var next = CheckAt(landscape, cx, cy, targets, portals, def, reach);
+                var next = check(cx, cy);
 
                 if (!next.Ok)
                     continue;

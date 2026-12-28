@@ -170,7 +170,7 @@ namespace ACE.Server.Tests.Avatars
         {
             Assert.AreEqual(AllegianceAvatarCommands.UsageText, AllegianceAvatarCommands.Parse(new[] { "dress", "now" }).Error);
             Assert.AreEqual(AllegianceAvatarCommands.UsageText, AllegianceAvatarCommands.Parse(new[] { "dress", "reset", "x" }).Error);
-            Assert.AreEqual("Usage: /avatar [summon | seat | heir <name> | dress [reset] | gauntlet [enter]]", AllegianceAvatarCommands.UsageText);
+            Assert.AreEqual("Usage: /avatar [top | summon | seat | heir <name> | dress [reset] | gauntlet [enter]]", AllegianceAvatarCommands.UsageText);
         }
 
         // ---- rights ---------------------------------------------------------------------------------------------

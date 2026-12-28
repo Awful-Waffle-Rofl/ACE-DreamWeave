@@ -561,7 +561,8 @@ namespace ACE.Server.Entity
         /// products the rescale needs. Then:
         ///   - no Redundant entry: Preferred, then Neutral, each at its ORIGINAL float probability, compared
         ///     against the double draw exactly as the original loop did;
-        ///   - every entry Redundant, or no survivor with a non-zero chance: the original flat pass;
+        ///   - every entry Redundant, or no survivor with a non-zero chance: the original flat pass (or no cast at all when
+        ///     <c>flatFallback</c> is false, see below);
         ///   - otherwise: Preferred, then Neutral, at the rescaled probability, Redundant never rolled.
         ///
         /// <paramref name="profile"/> must be computed once by the caller and held constant for the call:
@@ -582,8 +583,13 @@ namespace ACE.Server.Entity
         /// compared that double against the float probability directly.
         /// </param>
         /// <param name="spellId">The chosen spell id, or 0 when nothing was chosen.</param>
+        /// <param name="flatFallback">
+        /// What an all-Redundant book does. True (every ordinary monster): the original flat pass, so the monster keeps recasting a debuff it
+        /// already landed at its own chance. False (a fighting mule): nothing is cast, so the attack decision falls to the physical attack and no
+        /// attack cycle is spent refreshing a debuff that is still up. The same switch covers survivors that carry no cast chance.
+        /// </param>
         public static bool TrySelect(IEnumerable<KeyValuePair<int, float>> book, Func<int, MonsterSpellShape> shapeLookup,
-            in VulnerabilityProfile profile, Func<double> rng, out int spellId)
+            in VulnerabilityProfile profile, Func<double> rng, out int spellId, bool flatFallback = true)
         {
             spellId = 0;
 
@@ -637,7 +643,7 @@ namespace ACE.Server.Entity
             // all Redundant, or survivors that cannot carry any cast chance at all (every p == 0 and none
             // certain): no rescale can preserve the rate, so roll the whole book exactly as today
             if (survivors == 0 || (!survivorCertain && logMissSurvivors == 0.0))
-                return RollFlat(book, rng, out spellId);
+                return flatFallback && RollFlat(book, rng, out spellId);
 
             double exponent;
 

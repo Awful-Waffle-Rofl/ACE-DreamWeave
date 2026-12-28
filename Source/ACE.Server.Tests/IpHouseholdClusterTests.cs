@@ -544,7 +544,7 @@ namespace ACE.Server.Tests
             var builder = PooledLootSourceText.MethodBody(source, "private static RosterCandidate CandidateFrom(Player player, bool inRange)");
 
             StringAssert.Contains(builder, "var ipKey = IpLimitManager.IsExempt(session) ? null : IpLimitManager.HouseholdKey(session);");
-            Assert.IsFalse(builder.Contains("EndPointC2S"), "the builder must not read the raw address");
+            Assert.IsFalse(builder.Contains("ClientAddress") || builder.Contains("EndPointC2S"), "the builder must not read the raw address");
             Assert.IsFalse(builder.Contains("NormalizeIpKey"), "the key comes only from the resolver");
         }
 
@@ -644,7 +644,7 @@ namespace ACE.Server.Tests
             var source = PooledLootSourceText.Read("Source/ACE.Server/Pvp/PvpLiveAdapters.cs");
 
             StringAssert.Contains(source, "IpKey: IpLimitManager.HouseholdKey(p.Session),");
-            Assert.IsFalse(source.Contains("EndPointC2S"), "PvpLiveAdapters must not read the raw address");
+            Assert.IsFalse(source.Contains("ClientAddress") || source.Contains("EndPointC2S"), "PvpLiveAdapters must not read the raw address");
         }
 
         // ------------------------------------------------------------------ review follow-ups
@@ -681,7 +681,8 @@ namespace ACE.Server.Tests
             var tick = PooledLootSourceText.MethodBody(source, "public static void Tick()");
 
             StringAssert.Contains(tick, "GroupByHousehold(eligible, p => HouseholdKey(p.Session, lists))");
-            Assert.AreEqual(1, System.Text.RegularExpressions.Regex.Matches(tick, "EndPointC2S").Count, "the sweep's only raw read is its log line");
+            Assert.AreEqual(1, System.Text.RegularExpressions.Regex.Matches(tick, "ClientAddress").Count, "the sweep's only raw read is its log line");
+            Assert.AreEqual(0, System.Text.RegularExpressions.Regex.Matches(tick, "EndPointC2S").Count, "the sweep never reads the transport endpoint");
         }
 
         [TestMethod]
@@ -691,7 +692,7 @@ namespace ACE.Server.Tests
             var body = PooledLootSourceText.MethodBody(source, "public static List<IpLimitCandidate> GetResidents(string householdKey, uint excludeAccountId)");
 
             StringAssert.Contains(body, "HouseholdKey(session, lists), householdKey");
-            Assert.IsFalse(body.Contains("EndPointC2S"), "GetResidents must not compare raw addresses");
+            Assert.IsFalse(body.Contains("ClientAddress") || body.Contains("EndPointC2S"), "GetResidents must not compare raw addresses");
         }
 
         [TestMethod]

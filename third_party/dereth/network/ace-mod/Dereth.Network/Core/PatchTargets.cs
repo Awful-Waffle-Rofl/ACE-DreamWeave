@@ -82,7 +82,8 @@ public static class PatchTargets
         new(Names, "ACE.Server.Command.Handlers.AdminCommands", "HandleRename", [Session, "System.String[]"], "RenamePrefix", null),
         // The hub's challenge on the game port, when its operator verifies the world in game: read
         // where every datagram the listener receives is unpacked, before ACE's own parsing.
-        new(Verify, "ACE.Server.Network.ClientPacket", "Unpack", ["System.Byte[]", "System.Int32"], "ChallengePrefix", null),
+        // Local modification: ACE #2412 added the `offset` parameter to `ClientPacket.Unpack`.
+        new(Verify, "ACE.Server.Network.ClientPacket", "Unpack", ["System.Byte[]", "System.Int32", "System.Int32"], "ChallengePrefix", null),
         // The character screen's message, after the character list sent at login.
         new(CharacterScreen, "ACE.Server.Network.Handlers.AuthenticationHandler", "SendConnectResponse",
             [Session, "System.Collections.Generic.List`1[ACE.Database.Models.Shard.Character]"], null, "ConnectResponsePostfix"),

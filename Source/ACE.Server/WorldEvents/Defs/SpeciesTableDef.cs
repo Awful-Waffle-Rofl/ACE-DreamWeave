@@ -54,6 +54,14 @@ namespace ACE.Server.WorldEvents.Defs
         [JsonPropertyName("biomeTags")]
         public List<string> BiomeTags { get; set; } = new List<string>();
 
+        /// <summary>
+        /// Optional kin group (World Events Battle): families that are variants of one kind share a kin string, and a
+        /// RANDOM Battle never fields two families of the same kin against each other. Absent means the family is its own
+        /// kin (its id). Lower-case [a-z0-9_]. Read through <see cref="ACE.Server.WorldEvents.WorldEventAxisStore.KinOf"/>.
+        /// </summary>
+        [JsonPropertyName("kin")]
+        public string Kin { get; set; }
+
         /// <summary>Informational only - not read by the composer or the catalog builder.</summary>
         [JsonPropertyName("creatureType")]
         public string CreatureType { get; set; }

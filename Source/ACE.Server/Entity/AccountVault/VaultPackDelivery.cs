@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 using ACE.Server.WorldObjects;
 
@@ -165,6 +166,74 @@ namespace ACE.Server.Entity.AccountVault
         public Exception Thrown { get; }
     }
 
+    /// <summary>Where a <see cref="VaultPackDelivery.WithdrawAllToPack"/> call left one line.</summary>
+    internal enum VaultPackBatchStatus
+    {
+        /// <summary>Every object the withdraw produced is in the player's pack.</summary>
+        AllDelivered,
+
+        /// <summary>
+        /// The pack refused an object partway. That object and every one after it went back to the vault cleanly
+        /// (<see cref="VaultPackBatchResult.Returns"/>, all Returned). <see cref="VaultPackBatchResult.Delivered"/> may be empty.
+        /// </summary>
+        Returned,
+
+        /// <summary>
+        /// Nothing moved: the store was retired (<see cref="VaultPackBatchResult.StoreUnavailable"/>), TryWithdraw refused
+        /// (<see cref="VaultPackBatchResult.FailReason"/>), or the clamp left nothing to take
+        /// (<see cref="VaultPackBatchResult.ClampedToNothing"/> / <see cref="VaultPackBatchResult.GuardUnavailable"/>).
+        /// </summary>
+        Refused,
+
+        /// <summary>At least one undelivered object was cleanly REFUSED by the vault on its return. Manual recovery required.</summary>
+        Stranded,
+
+        /// <summary>
+        /// The vault's state is unknown: TryWithdraw threw, a return threw, or the pack delivery itself threw. Needs
+        /// reconciliation against account_vault_log; nothing here is ever retried.
+        /// </summary>
+        Threw,
+    }
+
+    /// <summary>The typed result of <see cref="VaultPackDelivery.WithdrawAllToPack"/>. Data only; wording is the caller's.</summary>
+    internal sealed class VaultPackBatchResult
+    {
+        public VaultPackBatchStatus Status { get; internal set; }
+
+        /// <summary>True when the store refused to run the withdraw at all (retired by the idle sweep). Nothing ran.</summary>
+        public bool StoreUnavailable { get; internal set; }
+
+        /// <summary>TryWithdraw's own refusal reason on a clean refusal. May be null.</summary>
+        public string FailReason { get; internal set; }
+
+        /// <summary>The amount actually handed to TryWithdraw, after the clamp. 0 when nothing was asked for.</summary>
+        public int Requested { get; internal set; }
+
+        /// <summary>True when the on-queue clamp answered 0, so TryWithdraw was never called.</summary>
+        public bool ClampedToNothing { get; internal set; }
+
+        /// <summary>True when the on-queue clamp answered negative (the market could not tell), so TryWithdraw was never called.</summary>
+        public bool GuardUnavailable { get; internal set; }
+
+        /// <summary>The exception TryWithdraw threw, when it threw. Not logged here.</summary>
+        public Exception WithdrawException { get; internal set; }
+
+        /// <summary>The exception the pack delivery threw, when it threw. Not logged here.</summary>
+        public Exception DeliverException { get; internal set; }
+
+        /// <summary>
+        /// The object whose pack delivery THREW. Its state is unknown (it may already be in the pack), so it is neither
+        /// returned nor counted as delivered.
+        /// </summary>
+        public WorldObject DeliverThrewItem { get; internal set; }
+
+        /// <summary>Every object now in the player's pack, in the order delivered.</summary>
+        public IReadOnlyList<WorldObject> Delivered { get; internal set; } = Array.Empty<WorldObject>();
+
+        /// <summary>Every object sent back through <see cref="VaultPackDelivery.TryReturnWithdrawn"/>, each with its own outcome.</summary>
+        public IReadOnlyList<VaultExtraReturn> Returns { get; internal set; } = Array.Empty<VaultExtraReturn>();
+    }
+
     /// <summary>
     /// Withdraws ONE vault entry and delivers it to a player's pack, honouring every clause of
     /// <see cref="AccountVaultStore.TryWithdraw(VaultEntry, int, VaultActor, out List{WorldObject}, out string, GroupTakeOrder)"/>'s
@@ -295,6 +364,162 @@ namespace ACE.Server.Entity.AccountVault
             }
 
             return VaultPackDeliveryResult.Delivered(item, toPack: true).WithExtras(extras);
+        }
+
+        /// <summary>
+        /// The MANY-object sibling of <see cref="WithdrawToPack"/>, for /mule withdraw salvage: withdraws
+        /// <paramref name="amount"/> of <paramref name="entry"/> ONCE and delivers EVERY object it produces to the pack,
+        /// in order, with <see cref="Player.TryCreateInInventoryWithNetworking(WorldObject)"/> (which saves each one).
+        /// Same caller contract, same THREADING and the same NEVER-ON-THE-QUEUE rule as WithdrawToPack.
+        /// </summary>
+        internal static VaultPackBatchResult WithdrawAllToPack(AccountVaultStore store, VaultEntry entry, int amount, bool isLedger, Player player,
+                                                               Func<VaultEntry, int, int> clampOnQueue = null)
+        {
+            return WithdrawAllAndDeliver(store, entry, amount, isLedger, VaultActor.From(player), player.TryCreateInInventoryWithNetworking, clampOnQueue);
+        }
+
+        /// <summary>
+        /// The core of <see cref="WithdrawAllToPack"/>, with the pack delivery as a parameter so tests can drive it
+        /// without a live Player.
+        ///
+        /// <paramref name="clampOnQueue"/>, when supplied, runs INSIDE the same mutation-queue work item as TryWithdraw,
+        /// immediately before it, and answers the amount to actually take (at most <paramref name="amount"/>). 0 means
+        /// take nothing; negative means the caller could not size it (the market guard was unavailable). Neither calls
+        /// TryWithdraw. Running it in the same work item is what lets a caller clamp to a market listing's free amount
+        /// with no window for a listing to appear in between.
+        ///
+        /// DELIVERY. Objects are offered to the pack in the order TryWithdraw produced them. At the FIRST object the pack
+        /// refuses, that object and every object after it go back through <see cref="TryReturnWithdrawn"/> - never
+        /// Destroy()ed, never retried. A THROW from the pack delivery stops delivery the same way, except that the
+        /// throwing object itself is NOT returned: it may already be in the pack, and returning it then could put the
+        /// same item in two places. It is reported in <see cref="VaultPackBatchResult.DeliverThrewItem"/> instead.
+        ///
+        /// A THROW FROM TryWithdraw follows <see cref="WithdrawAndDeliver"/>'s rules: two-argument Enqueue, any object
+        /// it had already produced is returned (none is delivered), and nothing is retried.
+        /// </summary>
+        internal static VaultPackBatchResult WithdrawAllAndDeliver(AccountVaultStore store, VaultEntry entry, int amount, bool isLedger, VaultActor actor,
+                                                                   Func<WorldObject, bool> deliverToPack, Func<VaultEntry, int, int> clampOnQueue = null)
+        {
+            var result = new VaultPackBatchResult();
+
+            var ok = false;
+            var take = amount;
+            List<WorldObject> withdrawn = null;
+            string failReason = null;
+
+            var ran = store.Enqueue(() =>
+            {
+                if (clampOnQueue != null)
+                {
+                    take = Math.Min(clampOnQueue(entry, amount), amount);
+
+                    if (take <= 0)
+                        return;
+                }
+
+                ok = store.TryWithdraw(entry, take, actor, out withdrawn, out failReason);
+            }, out var thrown);
+
+            if (!ran)
+            {
+                result.Status = VaultPackBatchStatus.Refused;
+                result.StoreUnavailable = true;
+                return result;
+            }
+
+            if (thrown != null)
+            {
+                result.WithdrawException = thrown;
+                result.Requested = Math.Max(take, 0);
+
+                // Nothing produced is ever delivered after a throw. Whatever did come out goes back, and the status is
+                // Threw whatever those returns say, because the withdraw itself got an unknown distance.
+                result.Returns = ReturnAll(store, entry, isLedger, withdrawn, 0, actor);
+                result.Status = VaultPackBatchStatus.Threw;
+                return result;
+            }
+
+            if (clampOnQueue != null && take <= 0)
+            {
+                result.Status = VaultPackBatchStatus.Refused;
+                result.ClampedToNothing = take == 0;
+                result.GuardUnavailable = take < 0;
+                return result;
+            }
+
+            result.Requested = take;
+
+            if (!ok || withdrawn == null || withdrawn.Count == 0)
+            {
+                result.Status = VaultPackBatchStatus.Refused;
+                result.FailReason = failReason;
+                return result;
+            }
+
+            var delivered = new List<WorldObject>(withdrawn.Count);
+            var stopAt = withdrawn.Count;
+
+            for (var i = 0; i < withdrawn.Count; i++)
+            {
+                var item = withdrawn[i];
+                bool accepted;
+
+                try
+                {
+                    accepted = deliverToPack(item);
+                }
+                catch (Exception deliverEx)
+                {
+                    result.DeliverException = deliverEx;
+                    result.DeliverThrewItem = item;
+                    stopAt = i + 1;   // the throwing object is neither delivered nor returned
+                    break;
+                }
+
+                if (!accepted)
+                {
+                    stopAt = i;
+                    break;
+                }
+
+                delivered.Add(item);
+            }
+
+            result.Delivered = delivered;
+            result.Returns = ReturnAll(store, entry, isLedger, withdrawn, stopAt, actor);
+
+            if (result.DeliverException != null || result.Returns.Any(r => r.Outcome == VaultReturnOutcome.Threw))
+                result.Status = VaultPackBatchStatus.Threw;
+            else if (result.Returns.Any(r => r.Outcome == VaultReturnOutcome.Refused))
+                result.Status = VaultPackBatchStatus.Stranded;
+            else if (result.Returns.Count > 0)
+                result.Status = VaultPackBatchStatus.Returned;
+            else
+                result.Status = VaultPackBatchStatus.AllDelivered;
+
+            return result;
+        }
+
+        /// <summary>
+        /// Sends every object from index <paramref name="from"/> on in <paramref name="withdrawn"/> back to the vault, one
+        /// TryReturnWithdrawn each, and reports how each went. Never retries a Threw object.
+        /// </summary>
+        private static IReadOnlyList<VaultExtraReturn> ReturnAll(AccountVaultStore store, VaultEntry entry, bool isLedger, List<WorldObject> withdrawn, int from, VaultActor actor)
+        {
+            if (withdrawn == null || withdrawn.Count <= from)
+                return Array.Empty<VaultExtraReturn>();
+
+            var returns = new List<VaultExtraReturn>(withdrawn.Count - from);
+
+            for (var i = from; i < withdrawn.Count; i++)
+            {
+                var item = withdrawn[i];
+                var outcome = TryReturnWithdrawn(store, entry, isLedger, item, actor, out var returnThrown);
+
+                returns.Add(new VaultExtraReturn(item, outcome, returnThrown));
+            }
+
+            return returns;
         }
 
         /// <summary>

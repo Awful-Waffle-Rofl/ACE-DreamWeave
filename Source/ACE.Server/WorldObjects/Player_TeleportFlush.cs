@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 
 using ACE.Entity;
@@ -19,8 +20,9 @@ namespace ACE.Server.WorldObjects
     /// SHIPS AS A NO-OP. Under the defaults (scope 1, pacing off) Teleport runs the literal legacy two lines, the
     /// NetworkSession hook only does bookkeeping, every other arm here is gated off, and no client-visible message
     /// or ordering changes. Nothing here ever holds or delays a message other than the paced flush's own deletes.
-    /// The one exception on every scope: on an instance change, the residual broadcast-link cut
-    /// (CutResidualBroadcastLinks) runs after the scope's own flush.
+    /// Two things run on every scope: on an instance change, the residual broadcast-link cut
+    /// (CutResidualBroadcastLinks) after the scope's own flush; and the 25s cull's forget (OnClientObjectsCulled),
+    /// which is not a teleport and sends nothing until the object comes back into view.
     /// </summary>
     partial class Player
     {
@@ -360,22 +362,54 @@ namespace ACE.Server.WorldObjects
 
         /// <summary>
         /// The 25s server-side cull (ObjectMaint.DestroyObjects) mirrors the client destroying objects that stayed out
-        /// of view, which drops their emitters, so their effects must be re-sent when they come back. Gated off under
-        /// scope 1, which keeps the legacy behaviour exactly.
+        /// of view, which drops their emitters, so their effects must be re-sent when they come back. Every
+        /// teleport_flush_scope: the scope governs what a TELEPORT deletes, and a cull is not one. The quest-status and
+        /// debuff trackers forget too: the server no longer holds the object, neither call sends anything, and a create
+        /// after the cull must re-send their state.
+        ///
+        /// Runs from the parallel physics phase as well as the heartbeat, so a failure on one object is logged and
+        /// does not stop the rest.
         /// </summary>
         public void OnClientObjectsCulled(List<PhysicsObj> expiredObjs)
         {
             if (expiredObjs == null || expiredObjs.Count == 0)
                 return;
 
-            if (ReadTeleportFlushScope() == TeleportFlushScope.Legacy)
-                return;
-
             foreach (var obj in expiredObjs)
             {
                 var wo = obj?.WeenieObj?.WorldObject;
-                if (wo != null)
-                    ForgetObjectAndEquipped(wo);
+                if (wo == null)
+                    continue;
+
+                try
+                {
+                    ForgetCulledObject(wo);
+                }
+                catch (Exception ex)
+                {
+                    log.Error($"[CULL] {Name} (0x{Guid.Full:X8}) could not forget culled object 0x{wo.Guid.Full:X8}", ex);
+                }
+            }
+        }
+
+        /// <summary><see cref="ForgetObjectAndEquipped"/> for a cull: the client may still hold the object, so its
+        /// effects are marked for a rebuild (VisualEffectManager.MarkCulled) instead of just forgotten.</summary>
+        private void ForgetCulledObject(WorldObject wo)
+        {
+            // the object itself first: a throw while walking its items must not lose it
+            VisualEffectManager.MarkCulled(Session, wo);
+            QuestStatus?.OnForgotten(wo);
+            DebuffFeed?.OnForgotten(wo);
+            HealthFeed?.OnForgotten(wo);
+
+            if (wo is Creature creature)
+            {
+                // a copy: this runs off the creature's own thread and EquippedObjects is a plain Dictionary
+                foreach (var wieldedItem in creature.EquippedObjects.Values.ToList())
+                {
+                    if (wieldedItem != null && SendsEquippedDelete(creature, wieldedItem))
+                        VisualEffectManager.MarkCulled(Session, wieldedItem);
+                }
             }
         }
 
@@ -446,6 +480,9 @@ namespace ACE.Server.WorldObjects
         private void ForgetObjectAndEquipped(WorldObject wo)
         {
             VisualEffectManager.Forget(Session, wo);
+            QuestStatus?.OnForgotten(wo);
+            DebuffFeed?.OnForgotten(wo);
+            HealthFeed?.OnForgotten(wo);
 
             if (wo is Creature creature)
             {

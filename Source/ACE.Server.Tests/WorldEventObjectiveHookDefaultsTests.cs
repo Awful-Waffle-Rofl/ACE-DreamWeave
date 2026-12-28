@@ -109,6 +109,9 @@ namespace ACE.Server.Tests
             bool IWorldEventObjective.AnnouncesLocally => Read(Local);
             public bool Staff;
             public string OutcomeOverride;
+            /// <summary>CountsAsCredit answers this for every creature (null: take the interface default).</summary>
+            public bool? CreditAnswer;
+            bool IWorldEventObjective.CountsAsCredit(Creature creature) => ThrowFromHooks ? throw new InvalidOperationException("hook threw") : CreditAnswer ?? true;
             bool IWorldEventObjective.CountsStaffTowardAudience => Read(Staff);
             string IWorldEventObjective.OutcomeTemplate(string template, bool success) => Read(OutcomeOverride ?? template);
 
@@ -401,6 +404,57 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
+        public void CreatureDeath_TheObjectiveCanRefuseCredit_NeitherTheClockNorTheThroughputMoves()
+        {
+            // Default (and a null objective): credit and throughput exactly as before, asserted on hard values.
+            foreach (var objective in new IWorldEventObjective[] { new PlainObjective(), null, new HookedObjective { CreditAnswer = true } })
+            {
+                var evt = BuildActive(objective);
+                evt.LastCreditAt = 0;
+                var monster = HoldFixtures.MakeCreature("Monster", maxHealth: 10000);
+                evt.OnCreatureDied(monster, null, null);
+
+                Assert.AreEqual(T0, evt.LastCreditAt, "credit by default");
+                Assert.AreEqual(1, evt.Throughput.ClearedCount, "counted by default");
+                Assert.AreEqual((double)monster.Health.MaxValue, evt.Throughput.TotalHealthCleared, 0.001);
+                Assert.IsTrue(evt.Throughput.TotalHealthCleared >= 10000d, "fixture: a real, positive health total");
+            }
+
+            // Refused: the run's last-credit time and the throughput stay put.
+            var refusing = new HookedObjective { CreditAnswer = false };
+            var refused = BuildActive(refusing);
+            refused.LastCreditAt = 0;
+            refused.OnCreatureDied(HoldFixtures.MakeCreature("Monster", maxHealth: 10000), null, null);
+
+            Assert.AreEqual(0d, refused.LastCreditAt, "an unearned death is no credit");
+            Assert.AreEqual(0, refused.Throughput.ClearedCount, "and is not measured throughput");
+
+            // The rest of the death is untouched: the objective still hears about it.
+            var spy = new DeathSpyObjective { CreditAnswer = false };
+            var withSpy = BuildActive(spy);
+            withSpy.OnCreatureDied(HoldFixtures.MakeCreature("Monster"), null, null);
+
+            Assert.AreEqual(1, spy.Deaths, "a refused death is still forwarded to the objective");
+
+            // A throwing hook reads as the old behaviour (credit), never as a run that cannot be credited.
+            var throwing = BuildActive(new HookedObjective { ThrowFromHooks = true });
+            throwing.LastCreditAt = 0;
+            throwing.OnCreatureDied(HoldFixtures.MakeCreature("Monster"), null, null);
+
+            Assert.AreEqual(T0, throwing.LastCreditAt, "a throwing CountsAsCredit reads as true");
+        }
+
+        private sealed class DeathSpyObjective : PlainObjective, IWorldEventObjective
+        {
+            public bool? CreditAnswer;
+            public int Deaths;
+
+            bool IWorldEventObjective.CountsAsCredit(Creature creature) => CreditAnswer ?? true;
+
+            void IWorldEventObjective.OnCreatureDied(Creature creature, DamageHistoryInfo lastDamager, DamageHistoryInfo topDamager) => Deaths++;
+        }
+
+        [TestMethod]
         public void OutcomeTemplate_DefaultIsTheCompositionTemplate_TheObjectiveCanFillIt()
         {
             var saved = WorldEventAnnouncer.BroadcastSink;
@@ -492,7 +546,9 @@ namespace ACE.Server.Tests
 
             // HoldObjective (World Events Hold H0) is the fourth: the shipping goals' three still override nothing, which is
             // what this test pins. Hold is gated off (world_events_hold_enabled) and listed by no source.
-            CollectionAssert.AreEqual(new List<string> { "DestroySourceObjective", "HoldObjective", "KillBossObjective", "KillCountObjective" }, implementations);
+            // BattleObjective (World Events Battle P4) is the fifth, gated like Hold by its own start rules: no shipping source
+            // lists the Battle for a random roll (the loop below still pins the three shipping goals' defaults).
+            CollectionAssert.AreEqual(new List<string> { "BattleObjective", "DestroySourceObjective", "HoldObjective", "KillBossObjective", "KillCountObjective" }, implementations);
 
             var hooks = new[]
             {

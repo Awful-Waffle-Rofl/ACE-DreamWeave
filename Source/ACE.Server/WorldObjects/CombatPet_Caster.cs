@@ -10,9 +10,10 @@ using ACE.Server.Pvp.Rules;
 namespace ACE.Server.WorldObjects
 {
     /// <summary>
-    /// Custom Summons Task 6: the caster pet's tick. Monster_Tick hands a caster pet (IsCasterPet) to TickCaster
-    /// right after target acquisition, and returns: a caster never reaches the melee/missile attack branch, so it
-    /// never melees and never takes GetNextAttackType's melee fallback.
+    /// Custom Summons Task 6: the caster pet's tick. Monster_Tick hands a brain caster (RunsCasterBrain: IsCasterPet but not
+    /// a fighting mule's hybrid) to TickCaster right after target acquisition, and returns: a brain caster never reaches the
+    /// melee/missile attack branch, so it never melees and never takes GetNextAttackType's melee fallback. A hybrid (IsHybridPet)
+    /// is a caster for the damage rules only and stays on that attack branch.
     ///
     /// The decision is PetCasterBrain.Decide, pure. This file is the world-touching half: BuildCasterContext
     /// reads the world into a CasterContext, and TickCaster carries the decision out.
@@ -34,6 +35,24 @@ namespace ACE.Server.WorldObjects
         /// summoned with a bound spell (ApplySummonStats). Cached; never changes while the pet is out.
         /// </summary>
         public bool IsCasterPet { get; private set; }
+
+        /// <summary>
+        /// TRUE for a fighting mule that casts AND swings or shoots (a hybrid): it is marked a caster (<see cref="IsCasterPet"/>, so a caster
+        /// summon's Focus spell damage reaches its spells) but it does NOT run the caster brain. The brain only ever casts, so a hybrid
+        /// stays on the ordinary monster tick, whose attack pick (Creature.GetNextAttackType) rolls the spellbook first and otherwise
+        /// attacks physically.
+        /// </summary>
+        public bool IsHybridPet { get; private set; }
+
+        /// <summary>TRUE when this pet's tick is the caster brain's: a caster pet that is not a hybrid.</summary>
+        internal bool RunsCasterBrain => IsCasterPet && !IsHybridPet;
+
+        /// <summary>Marks this pet a hybrid: a caster for the damage rules, never the caster brain (the fighting mule's call, with the never-initiates flag off).</summary>
+        internal void MarkHybridPet()
+        {
+            MarkCasterPet(false);
+            IsHybridPet = true;
+        }
 
         /// <summary>This pet's spells as the brain sees them, built on the first caster tick (BuildCasterSpells).</summary>
         private List<CasterSpell> casterSpells;
@@ -173,10 +192,11 @@ namespace ACE.Server.WorldObjects
         /// <summary>
         /// Whether the owner-assist pick should leave <paramref name="current"/> alone (CombatPet.HandleFindTarget ->
         /// PetAssistTargeting.Decide's casterHoldsCurrent): this is a caster, its last decision cast at or chased
-        /// exactly this enemy, and that enemy is still a valid, engaged target (<paramref name="currentValid"/>).
+        /// exactly this enemy, and that enemy is still a valid, engaged target (<paramref name="currentValid"/>). Only the brain records a
+        /// last caster enemy, so a hybrid never holds.
         /// </summary>
         internal bool CasterHoldsTarget(WorldObject current, bool currentValid) =>
-            IsCasterPet && currentValid && current != null && ReferenceEquals(lastCasterEnemy, current);
+            RunsCasterBrain && currentValid && current != null && ReferenceEquals(lastCasterEnemy, current);
 
         /// <summary>For tests: the enemy the last caster decision named.</summary>
         internal void SetLastCasterEnemyForTest(WorldObject enemy) => lastCasterEnemy = enemy;
@@ -348,7 +368,7 @@ namespace ACE.Server.WorldObjects
             ctx.PetTopLayers = casterPetLayers;
             ctx.OwnerTopLayers = casterOwnerLayers;
 
-            CollectCasterEnemies(PhysicsObj.ObjMaint.GetVisibleTargetsValuesOfTypeCreature(), GetCylinderDistance, casterEnemies, casterEnemyDistances);
+            CollectCasterEnemies(WithDuelOpponents(PhysicsObj.ObjMaint.GetVisibleTargetsValuesOfTypeCreature()), GetCylinderDistance, casterEnemies, casterEnemyDistances);
 
             casterEnemyProfile ??= i => BuildVulnerabilityProfile(casterEnemies[i], casterHasStrip);
             ctx.EnemyProfile = casterEnemyProfile;
@@ -519,7 +539,14 @@ namespace ACE.Server.WorldObjects
 
             foreach (var creature in visible)
             {
-                if (creature == null || ReferenceEquals(creature, this) || !SharesCasterTickThread(creature) || !AcceptsPetTarget(creature, neverInitiates))
+                if (creature == null || ReferenceEquals(creature, this) || !SharesCasterTickThread(creature))
+                    continue;
+
+                // a fighting mule's duel opponent (a hostile mule in duel range) is an enemy by its own rule: it is never engaged "with the
+                // owner's side" and never a visible target, so the monster filter would refuse it. False for every other pet.
+                var duelOpponent = IsDuelOpponent(creature);
+
+                if (!duelOpponent && !AcceptsPetTarget(creature, neverInitiates))
                     continue;
 
                 var distance = distanceTo(creature);
@@ -528,7 +555,7 @@ namespace ACE.Server.WorldObjects
                     continue;
 
                 // FindNextTarget's own test: squared cylinder distance against VisualAwarenessRangeSq, rejected when greater
-                if (aggroOn && distance * distance > VisualAwarenessRangeSq && !PetEngagement.IsEngagedWithOwner(creature, P_PetOwner))
+                if (aggroOn && !duelOpponent && distance * distance > VisualAwarenessRangeSq && !PetEngagement.IsFightingOwnersSide(creature, P_PetOwner))
                     continue;
 
                 if (ReferenceEquals(creature, AttackTarget))
@@ -553,11 +580,22 @@ namespace ACE.Server.WorldObjects
                 distances.Insert(0, currentDistance);
             }
 
+            // a subclass's own pick-time filter over the ordered list (the fighting mule's line of sight, capped), before the list is cut
+            LimitCasterEnemiesBySight(enemies, distances);
+
             if (enemies.Count > MaxCasterEnemies)
             {
                 enemies.RemoveRange(MaxCasterEnemies, enemies.Count - MaxCasterEnemies);
                 distances.RemoveRange(MaxCasterEnemies, distances.Count - MaxCasterEnemies);
             }
+        }
+
+        /// <summary>
+        /// Runs over the ordered caster enemies (the current target first, then nearest first, distances alongside) before they are cut to
+        /// MaxCasterEnemies. A no-op for every pet but a fighting mule, which drops the enemies it cannot see.
+        /// </summary>
+        protected virtual void LimitCasterEnemiesBySight(List<Creature> enemies, List<float> distances)
+        {
         }
 
         /// <summary>
@@ -601,6 +639,16 @@ namespace ACE.Server.WorldObjects
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Drops the brain's cached spell list, so the next caster tick rebuilds it from the spellbook as it stands (the fighting mule
+        /// re-tiers its book on a level change). The strip flag is rebuilt with it.
+        /// </summary>
+        internal void ResetCasterSpells()
+        {
+            casterSpells = null;
+            casterHasStrip = false;
         }
 
         /// <summary>For tests: the spells the brain would weigh, supplied directly (no dat, no spell table).</summary>

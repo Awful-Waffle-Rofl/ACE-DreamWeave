@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 
 using log4net;
 
@@ -25,6 +26,15 @@ namespace ACE.Server.Managers
         private static readonly ILog log = LogManager.GetLogger(System.Reflection.MethodBase.GetCurrentMethod().DeclaringType);
 
         private static readonly ConcurrentDictionary<uint, AccountVaultStore> stores = new ConcurrentDictionary<uint, AccountVaultStore>();
+
+        // Fighting Mules: when an account's mule levels load after a failed read, recompute the vault's cached level term.
+        private static readonly bool muleLevelRecoveryHooked = HookMuleLevelRecovery();
+
+        private static bool HookMuleLevelRecovery()
+        {
+            MuleLevelStore.LoadRecovered += RefreshCapacityBonuses;
+            return true;
+        }
 
         /// <summary>
         /// How often the idle sweep actually walks the store table. Ticked from the world heartbeat,
@@ -173,12 +183,17 @@ namespace ACE.Server.Managers
         }
 
         /// <summary>
-        /// Every grant naming this character as grantee, ordered by owner account. NULL means the read
-        /// FAILED, never "nothing is shared" - see IAccountVaultBackend's read contract.
+        /// Every grant that covers this character: the rows naming ANY character on its account, because a
+        /// grant is account-wide. Ordered by owner account. NULL means the read FAILED, never "nothing is
+        /// shared" - see IAccountVaultBackend's read contract. One query; the account's characters come
+        /// from PlayerManager's in-memory roster.
         /// </summary>
-        public static List<ACE.Database.Models.Shard.AccountVaultGrant> GetGrantsForGrantee(uint granteeCharacterGuid)
+        public static List<ACE.Database.Models.Shard.AccountVaultGrant> GetGrantsForGrantee(uint accountId, uint characterGuid)
         {
-            return shardBackend.GetAccountVaultGrantsForGrantee(granteeCharacterGuid);
+            var guids = VaultGrantRules.GranteeGuids(accountId, characterGuid,
+                id => PlayerManager.GetAccountPlayersSnapshot(id).Select(p => p.Guid.Full));
+
+            return shardBackend.GetAccountVaultGrantsForGrantees(guids);
         }
 
         #region Warm queue (/mule search all)
@@ -305,6 +320,26 @@ namespace ACE.Server.Managers
         }
 
         /// <summary>
+        /// <see cref="RefreshCapacityBonuses(uint)"/> for every loaded store, for a ladder reload (QuestStampMilestones.Reload). Never
+        /// creates a store and never throws: one store's failure is logged and the rest still refresh. Must not be called while holding a
+        /// store's stateLock.
+        /// </summary>
+        public static void RefreshAllCapacityBonuses()
+        {
+            foreach (var kvp in stores)
+            {
+                try
+                {
+                    kvp.Value.RefreshCapacityBonuses();
+                }
+                catch (Exception ex)
+                {
+                    log.Error($"[VAULT] capacity bonus refresh failed for account {kvp.Key}", ex);
+                }
+            }
+        }
+
+        /// <summary>
         /// Resolves a character name to the account that owns it, for the sharing commands.
         ///
         /// Works for an offline character as well as an online one: PlayerManager keeps both in one
@@ -355,6 +390,15 @@ namespace ACE.Server.Managers
                 accountId = player.Account?.AccountId ?? 0;
 
             return true;
+        }
+
+        /// <summary>
+        /// A character's account id from PlayerManager's in-memory roster (online and offline), 0 when the
+        /// character is not on it (deleted) or its account did not load. No database read.
+        /// </summary>
+        internal static uint ResolveCharacterAccountId(uint characterGuid)
+        {
+            return PlayerManager.FindByGuid(characterGuid)?.Account?.AccountId ?? 0;
         }
 
         /// <summary>

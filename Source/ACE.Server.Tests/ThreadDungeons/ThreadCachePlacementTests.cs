@@ -126,5 +126,116 @@ namespace ACE.Server.Tests.ThreadDungeons
             Assert.IsTrue(ThreadCachePlacement.IsExcluded(1.49f, 0f, 0f, ex));
             Assert.IsFalse(ThreadCachePlacement.IsExcluded(0f, 0f, 0f, null));
         }
+
+        private static double Dist(CacheCandidate c, (float X, float Y, float Z) e)
+            => Math.Sqrt(Math.Pow(c.X - e.X, 2) + Math.Pow(c.Y - e.Y, 2) + Math.Pow(c.Z - e.Z, 2));
+
+        private static List<CacheCandidate> Peddler(IReadOnlyList<(float X, float Y, float Z)> exits)
+            => ThreadCachePlacement.OrderPeddlerCandidates(OwnerCell, OX, OY, OZ, 0f, 1f, new List<DungeonSpawnPointDef>(), None, exits);
+
+        [TestMethod]
+        public void Peddler_with_exit_at_owner_spot_puts_a_candidate_at_least_5m_from_the_exit_first()
+        {
+            var exit = (OX, OY, OZ);
+            var list = Peddler(new[] { exit });
+
+            Assert.IsTrue(Dist(list[0], exit) >= 5.0, "first candidate must be 5 m or more from the exit");
+        }
+
+        [TestMethod]
+        public void Peddler_with_every_candidate_near_an_exit_orders_farthest_first()
+        {
+            var exits = new List<(float X, float Y, float Z)>();
+            for (var dx = -20; dx <= 20; dx += 4)
+                for (var dy = -20; dy <= 20; dy += 4)
+                    exits.Add((OX + dx, OY + dy, OZ));
+
+            var list = Peddler(exits);
+
+            Assert.IsTrue(list.Count > 1);
+            Assert.IsTrue(list.All(c => exits.Min(e => Dist(c, e)) < ThreadCachePlacement.PeddlerExitClearance));
+
+            for (var i = 1; i < list.Count; i++)
+                Assert.IsTrue(exits.Min(e => Dist(list[i - 1], e)) >= exits.Min(e => Dist(list[i], e)) - 1e-6, "descending distance at " + i);
+        }
+
+        [TestMethod]
+        public void Peddler_with_no_exits_keeps_cache_order_with_extra_rings_after_the_existing_rings()
+        {
+            var list = Peddler(null);
+            var plain = Build();
+
+            Assert.IsTrue(list.Count > 0);
+            Assert.AreEqual(CacheCandidateStage.InFront, list[0].Stage);
+            Assert.AreEqual(plain.Count + ThreadCachePlacement.RingHeadings * ThreadCachePlacement.PeddlerRingRadii.Count, list.Count);
+
+            for (var i = 0; i < 1 + ThreadCachePlacement.RingHeadings * ThreadCachePlacement.RingRadii.Count; i++)
+            {
+                Assert.AreEqual(plain[i].X, list[i].X, Tol);
+                Assert.AreEqual(plain[i].Y, list[i].Y, Tol);
+            }
+
+            Assert.AreEqual(CacheCandidateStage.OwnerSpot, list[list.Count - 1].Stage);
+        }
+
+        // Literal golden values: qz = 0, qw = 1 at (100, 100, 10), bump 0.05, heading 0 faces +Y.
+        [TestMethod]
+        public void Peddler_golden_first_clear_candidates_are_5m_then_7m_dead_ahead()
+        {
+            var list = Peddler(new[] { (100f, 100f, 10f) });
+
+            Assert.AreEqual(100f, list[0].X, Tol);
+            Assert.AreEqual(105f, list[0].Y, Tol);
+            Assert.AreEqual(10.05f, list[0].Z, Tol);
+            Assert.AreEqual(100f, list[1].X, Tol);
+            Assert.AreEqual(107f, list[1].Y, Tol);
+            Assert.AreEqual(10.05f, list[1].Z, Tol);
+        }
+
+        [TestMethod]
+        public void Peddler_golden_clear_tier_keeps_original_ring_order_and_is_not_resorted()
+        {
+            var clear = Peddler(new[] { (100f, 100f, 10f) }).Take(16).ToList();
+            var noExit = Peddler(null).Skip(1 + 16).Take(16).ToList();
+
+            for (var i = 0; i < 16; i++)
+            {
+                Assert.AreEqual(noExit[i].X, clear[i].X, Tol, "x at " + i);
+                Assert.AreEqual(noExit[i].Y, clear[i].Y, Tol, "y at " + i);
+            }
+
+            // heading +45 degrees (k = +1), 5 m then 7 m; heading -45 degrees (k = -1), 5 m then 7 m.
+            Assert.AreEqual(96.46447f, clear[2].X, Tol);
+            Assert.AreEqual(103.53553f, clear[2].Y, Tol);
+            Assert.AreEqual(95.05025f, clear[3].X, Tol);
+            Assert.AreEqual(104.94975f, clear[3].Y, Tol);
+            Assert.AreEqual(103.53553f, clear[4].X, Tol);
+            Assert.AreEqual(103.53553f, clear[4].Y, Tol);
+            Assert.AreEqual(104.94975f, clear[5].X, Tol);
+            Assert.AreEqual(104.94975f, clear[5].Y, Tol);
+        }
+
+        [TestMethod]
+        public void Peddler_exclusion_at_the_5m_spot_drops_it_but_keeps_the_7m_spot()
+        {
+            var list = ThreadCachePlacement.OrderPeddlerCandidates(OwnerCell, OX, OY, OZ, 0f, 1f, new List<DungeonSpawnPointDef>(),
+                new[] { (100f, 105f, 10f) }, new[] { (100f, 100f, 10f) });
+
+            Assert.IsFalse(list.Any(c => Math.Abs(c.X - 100f) < Tol && Math.Abs(c.Y - 105f) < Tol), "5 m heading-0 spot dropped");
+            Assert.AreEqual(100f, list[0].X, Tol);
+            Assert.AreEqual(107f, list[0].Y, Tol);
+            Assert.AreEqual(10.05f, list[0].Z, Tol);
+        }
+
+        [TestMethod]
+        public void IsWithinLandblock_is_inclusive_of_zero_and_exclusive_of_192()
+        {
+            Assert.IsTrue(ThreadCachePlacement.IsWithinLandblock(0f, 0f));
+            Assert.IsTrue(ThreadCachePlacement.IsWithinLandblock(191.99f, 100f));
+            Assert.IsFalse(ThreadCachePlacement.IsWithinLandblock(192f, 100f));
+            Assert.IsFalse(ThreadCachePlacement.IsWithinLandblock(100f, 192f));
+            Assert.IsFalse(ThreadCachePlacement.IsWithinLandblock(-0.01f, 100f));
+            Assert.IsFalse(ThreadCachePlacement.IsWithinLandblock(100f, -3f));
+        }
     }
 }

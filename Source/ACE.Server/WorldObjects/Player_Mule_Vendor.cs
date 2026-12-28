@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 using ACE.Database;
 using ACE.Entity.Enum;
@@ -37,21 +38,61 @@ namespace ACE.Server.WorldObjects
         /// </summary>
         public void HandleActionSummonMule(string playerName)
         {
-            if (!TrySummonMuleCore(playerName, DateTime.UtcNow, ResolveVaultCharacter, out var storeAccountId, out var ownerName, out var failReason))
-            {
+            if (!TrySummonMuleRouted(playerName, out var failReason))
                 SendTransientError(failReason);
-                return;
+        }
+
+        /// <summary>
+        /// The whole bare /mule summon, throttle and routing included, answering with the player-facing refusal instead of sending it. The
+        /// ONE path /mule and a completed Beast Effigy both take (Gem.TryHandleMuleFormTokenUse), so the effigy summons exactly what /mule
+        /// would: the combat mule outside the peaceful areas, the vault vendor inside them, a refusal otherwise.
+        ///
+        /// It takes the shared vault-command window ONCE, inside <see cref="TrySummonMuleCore"/> (Player_Mule_Search.cs and
+        /// HandleActionMuleSearch record why a second take would refuse the summon on its own stamp), so a caller must not take it first.
+        /// </summary>
+        internal bool TrySummonMuleRouted(string playerName, out string failReason)
+        {
+            if (!TrySummonMuleCore(playerName, DateTime.UtcNow, ResolveVaultCharacter, out var storeAccountId, out var ownerName, out failReason))
+                return false;
+
+            // Fighting Mules: a bare /mule outside a peaceful area summons the combat mule; inside one it is the vault vendor as ever
+            // (MuleSummonRouting). Contract-item summons never come through here, so they stay vault-only.
+            var route = DecideMuleRoute(storeAccountId, MuleSummonHandler.IsHousingSettlement, out var verdict, out var combatEnabled, out var ownAccount);
+
+            if (route == MuleSummonRoute.Combat)
+                return TrySummonCombatMule(storeAccountId, out failReason);
+
+            if (route == MuleSummonRoute.Refuse)
+            {
+                // a vault-denylisted landblock, or combat switched off, fall through to the vendor path, which refuses with its own sentence
+                var refusal = CombatRefusalText(verdict, combatEnabled, ownAccount, ownerName);
+
+                if (refusal != null)
+                {
+                    failReason = refusal;
+                    return false;
+                }
             }
 
             if (!MuleSummonHandler.TrySummon(this, storeAccountId, out failReason, ownerName))
             {
-                SendTransientError(failReason ?? AccountVaultStore.UnavailableMessage);
-                return;
+                failReason ??= AccountVaultStore.UnavailableMessage;
+                return false;
             }
+
+            // the vault vendor and the combat mule are one mule at a time: opening the vault sends the fighter home
+            QueueEndCombatMule("vendor");
+
+            // a player standing near houses expects the fighter: say why the vault opened instead
+            if (MuleSummonRouting.OpenedOnlyBecauseOfHousing(string.IsNullOrWhiteSpace(playerName), ownAccount, combatEnabled, verdict,
+                    MuleSummonHandler.CheckSummonArea(Location, _ => false)))
+                SendMuleChat(MuleCombatText.VaultOpenedNearHousing);
 
             // The vault-fullness line that used to sit here moved into MuleSummonHandler.TrySummon,
             // which is the ONLY path both callers share - the contract item reaches TrySummon through
             // TryHandleUse and was silent while this copy lived at the command call site.
+            failReason = null;
+            return true;
         }
 
         /// <summary>
@@ -364,28 +405,20 @@ namespace ACE.Server.WorldObjects
                 return;
             }
 
-            // Fix round B, B5: two things the owner was never told.
+            // Fix round B, B5: the owner is told how far a grant reaches.
             //
             // (1) A deposit-only grantee is still admitted to the FULL panel - gate 1 deliberately lets
             // them see everything in the vault, because an empty panel would be indistinguishable from a
-            // bug (DESIGN 10). "May now deposit" alone reads as a one-way letterbox; it is not, and the
-            // owner needs to know that before sharing something they would rather keep private.
+            // bug (DESIGN 10).
             //
-            // (2) Ownership is per ACCOUNT (AccountVaultStore keys on AccountId) but a grant is per
-            // CHARACTER (the grant row keys on GranteeCharacterGuid) - both correct, neither previously
-            // stated. A player with several characters on one account needs to know the grant does not
-            // follow them to an alt.
-            var confirmation = canWithdraw
-                ? $"{canonicalName} may now deposit to and withdraw from your vault. This grant covers only that character."
-                : $"{canonicalName} may now deposit to your vault. They can see everything in it, but cannot take anything out. This grant covers only that character.";
+            // (2) A grant covers every character on the named character's account. Only the typed name
+            // is ever shown: no other character name of that account is revealed.
+            Session.Network.EnqueueSend(new GameMessageSystemChat(VaultShareText.GrantConfirmation(canonicalName, canWithdraw), ChatMessageType.System));
 
-            Session.Network.EnqueueSend(new GameMessageSystemChat(confirmation, ChatMessageType.System));
-
-            // Fix round B, B4: the grantee is otherwise never told a grant exists at all. Notify them
-            // if online; there is no offline mail system to hang this on, so an offline grantee simply
-            // never sees it (out of scope for this fix - see the report). Resolved by the STORE's
-            // canonical name, same reasoning as the owner confirmation above (fix round 1, F5): a
-            // case-mismatched grant still finds the right online player.
+            // Fix round B, B4: the grantee is otherwise never told a grant exists at all. Notify every
+            // character of that account that is online; there is no offline mail system to hang this on,
+            // so an offline grantee simply never sees it. Resolved by the STORE's canonical name, same
+            // reasoning as the owner confirmation above (fix round 1, F5).
             //
             // Fix round 2, F6: nothing is sent for a grant that changed nothing, and TryNotifyGrantee
             // bounds how often the SAME grantee can be reached by one owner. The owner still gets the
@@ -395,22 +428,30 @@ namespace ACE.Server.WorldObjects
             if (!changed)
                 return;
 
-            var grantee = PlayerManager.GetOnlinePlayer(canonicalName);
+            // The command is quoted when the owner's name needs it. This line is the only place a
+            // grantee is ever told what to type, so an instruction that cannot be typed back
+            // verbatim strands exactly the player it exists to help - and a spaced or "+"-prefixed
+            // owner name is common enough on this fork to hit immediately.
+            var notice = VaultShareText.GrantNotice(Name, $"/mule {MuleCommandParser.QuoteNameIfNeeded(Name)}", canWithdraw);
 
-            if (grantee != null && TryNotifyGrantee(grantee.Guid.Full))
+            foreach (var grantee in OnlineCharactersSharingAccount(canonicalName))
             {
-                var granteeLevel = canWithdraw ? "deposit and withdraw" : "deposit only";
-
-                // The command is quoted when the owner's name needs it. This line is the only place a
-                // grantee is ever told what to type, so an instruction that cannot be typed back
-                // verbatim strands exactly the player it exists to help - and a spaced or "+"-prefixed
-                // owner name is common enough on this fork to hit immediately.
-                var openCommand = $"/mule {MuleCommandParser.QuoteNameIfNeeded(Name)}";
-
-                grantee.Session.Network.EnqueueSend(new GameMessageSystemChat(
-                    $"{Name} has shared their vault with you - use {openCommand} to open it. You may {granteeLevel}.",
-                    ChatMessageType.System));
+                if (TryNotifyGrantee(grantee.Guid.Full))
+                    grantee.Session.Network.EnqueueSend(new GameMessageSystemChat(notice, ChatMessageType.System));
             }
+        }
+
+        /// <summary>Every online character on the named character's account, the named one included.</summary>
+        private static List<Player> OnlineCharactersSharingAccount(string characterName)
+        {
+            var accountId = PlayerManager.FindByName(characterName)?.Account?.AccountId ?? 0;
+
+            if (accountId != 0)
+                return PlayerManager.GetAccountPlayersSnapshot(accountId).OfType<Player>().ToList();
+
+            var named = PlayerManager.GetOnlinePlayer(characterName);
+
+            return named == null ? new List<Player>() : new List<Player> { named };
         }
 
         /// <summary>
@@ -437,13 +478,13 @@ namespace ACE.Server.WorldObjects
                 return;
             }
 
-            if (!store.TryRevoke(this, granteeName, out var canonicalName, out var failReason))
+            if (!store.TryRevoke(this, granteeName, out var canonicalName, out var accountWide, out var failReason))
             {
                 SendTransientError(failReason ?? AccountVaultStore.UnavailableMessage);
                 return;
             }
 
-            Session.Network.EnqueueSend(new GameMessageSystemChat($"{canonicalName} no longer has access to your vault.", ChatMessageType.System));
+            Session.Network.EnqueueSend(new GameMessageSystemChat(VaultShareText.RevokeConfirmation(canonicalName, accountWide), ChatMessageType.System));
         }
 
         /// <summary>
@@ -472,27 +513,24 @@ namespace ACE.Server.WorldObjects
                 return;
             }
 
-            var grants = store.GetGrants();
+            var lines = store.GetAccessListLines();
 
-            if (grants == null)
+            if (lines == null)
             {
                 SendTransientError(AccountVaultStore.UnavailableMessage);
                 return;
             }
 
-            if (grants.Count == 0)
+            if (lines.Count == 0)
             {
                 Session.Network.EnqueueSend(new GameMessageSystemChat("You have not shared your vault with anyone.", ChatMessageType.System));
                 return;
             }
 
-            Session.Network.EnqueueSend(new GameMessageSystemChat("Your vault is shared with:", ChatMessageType.System));
+            Session.Network.EnqueueSend(new GameMessageSystemChat(VaultShareText.AccessHeader, ChatMessageType.System));
 
-            foreach (var grant in grants)
-            {
-                var level = grant.CanWithdraw ? "deposit and withdraw" : "deposit only";
-                Session.Network.EnqueueSend(new GameMessageSystemChat($"  {grant.GranteeCharacterName} ({level})", ChatMessageType.System));
-            }
+            foreach (var line in lines)
+                Session.Network.EnqueueSend(new GameMessageSystemChat(line, ChatMessageType.System));
         }
 
         /// <summary>

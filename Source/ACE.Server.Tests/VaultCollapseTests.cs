@@ -941,8 +941,8 @@ namespace ACE.Server.Tests
                 PropertiesString = new Dictionary<PropertyString, string>
                 {
                     { PropertyString.Name, "Amplifier Probe" },
-                    { PropertyString.Use, "Use on a cloak to strengthen its proc by 100% to 200%." },
-                    { PropertyString.LongDesc, "Use on a cloak to strengthen its proc by 100% to 200%." },
+                    { PropertyString.Use, "Use on a cloak to amplify its proc by 100% to 200%. Shroud of Darkness lasts longer instead of growing stronger." },
+                    { PropertyString.LongDesc, "Use on a cloak to amplify its proc by 100% to 200%. Shroud of Darkness lasts longer instead of growing stronger." },
                 },
             };
         }
@@ -968,7 +968,7 @@ namespace ACE.Server.Tests
                 var item = WorldObjectFactory.CreateNewWorldObject(RolledGemProbeWcid);
                 Assert.IsNotNull(item);
                 Assert.AreEqual(1.0, item.GetProperty(PropertyFloat.CloakProcAmplifier).Value, 1e-12, "creation must not roll: the gem keeps its marker value");
-                Assert.AreEqual("Use on a cloak to strengthen its proc by 100% to 200%.", item.GetProperty(PropertyString.Use));
+                Assert.AreEqual("Use on a cloak to amplify its proc by 100% to 200%. Shroud of Darkness lasts longer instead of growing stronger.", item.GetProperty(PropertyString.Use));
 
                 Assert.IsTrue(VaultCollapse.IsPristine(item), "an unrolled gem is a pristine copy of its weenie");
                 Assert.AreEqual(0, VaultCollapse.Diff(item).Count, "the diagnostic Diff must agree with IsPristine");

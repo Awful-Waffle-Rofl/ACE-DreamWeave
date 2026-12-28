@@ -10,8 +10,8 @@ namespace ACE.Server.Tests
     /// <summary>
     /// Eligibility, de-duplication and reward-threshold boundaries for the quest stamp system
     /// (<see cref="QuestStamps"/>): internal bookkeeping registry rows must never be worth a stamp, the login
-    /// backfill must count one stamp per distinct quest regardless of case, and the "next reward" lookup must
-    /// return the next threshold not yet reached (an account sitting exactly on a threshold has reached it).
+    /// backfill must count one stamp per distinct quest regardless of case. The reward ladder itself now lives in
+    /// QuestStampMilestones (see QuestStampMilestonesTests).
     ///
     /// Also covers the account-wide fold: the account total is the count of DISTINCT quest names stamped
     /// anywhere on the account, derived from the union of the per-character QuestStampSeen_ ledger rows, so two
@@ -45,6 +45,17 @@ namespace ACE.Server.Tests
         {
             Assert.IsFalse(QuestStamps.IsEligible("classability_Berserk"));
             Assert.IsFalse(QuestStamps.IsEligible("CLASSABILITY_BERSERK"));
+        }
+
+        [TestMethod]
+        public void IsEligible_QuestTrackerDetectorRowsRejected()
+        {
+            // the Quest Tracker's derived rows (QuestGuide.DetectorStamp) are progress marks, not quests: no stamp, no announcement
+            Assert.IsFalse(QuestStamps.IsEligible("QuestTracker:TrainingAcademy:hive"));
+            Assert.IsFalse(QuestStamps.IsEligible("questtracker:x:y"));
+            Assert.IsTrue(QuestStamps.IsEligible("QuestTrackerFan"), "the prefix includes the colon");
+            Assert.IsTrue(ACE.Server.QuestTracker.QuestGuide.DetectorStampPrefix == "QuestTracker:" && System.Array.IndexOf(QuestStamps.ExcludedPrefixes, ACE.Server.QuestTracker.QuestGuide.DetectorStampPrefix) >= 0,
+                "the prefix the guide builds is the one quest stamps exclude");
         }
 
         [TestMethod]
@@ -357,38 +368,6 @@ namespace ACE.Server.Tests
             Assert.AreEqual(2, stamped.Count);
             Assert.IsTrue(stamped.Contains("ALPHAQUEST"));
             Assert.IsTrue(stamped.Contains("betaquest"));
-        }
-
-        [TestMethod]
-        public void NextThreshold_BelowFirstTier()
-        {
-            Assert.AreEqual(100L, QuestStamps.NextThreshold(0).Value);
-            Assert.AreEqual(100L, QuestStamps.NextThreshold(99).Value);
-        }
-
-        [TestMethod]
-        public void NextThreshold_SittingExactlyOnATierAdvances()
-        {
-            Assert.AreEqual(250L, QuestStamps.NextThreshold(100).Value);
-            Assert.AreEqual(500L, QuestStamps.NextThreshold(250).Value);
-            Assert.AreEqual(750L, QuestStamps.NextThreshold(500).Value);
-            Assert.AreEqual(1000L, QuestStamps.NextThreshold(750).Value);
-        }
-
-        [TestMethod]
-        public void NextThreshold_JustBelowATier()
-        {
-            Assert.AreEqual(250L, QuestStamps.NextThreshold(249).Value);
-            Assert.AreEqual(500L, QuestStamps.NextThreshold(499).Value);
-            Assert.AreEqual(750L, QuestStamps.NextThreshold(749).Value);
-            Assert.AreEqual(1000L, QuestStamps.NextThreshold(999).Value);
-        }
-
-        [TestMethod]
-        public void NextThreshold_TopTierReachedIsNull()
-        {
-            Assert.IsNull(QuestStamps.NextThreshold(1000));
-            Assert.IsNull(QuestStamps.NextThreshold(1001));
         }
     }
 }

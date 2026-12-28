@@ -102,8 +102,31 @@ namespace ACE.Server.Pinnacles
                     return Reenter(player, lf, lf.Fight.Script.Data.ArrivalPoint, arm: false, out refusal);
 
                 case PinnacleEntryAction.ResumeHeld:
-                    if (!Reenter(player, lf, lf.Fight.Script.Data.FightEntryPoint, arm: true, out refusal))
+                    // A return to a hold the World Event shelter covered (PinnacleFight.ShelteredHold) is free ONCE: the owner left to join
+                    // the event, so the first return costs no Knot entry (the seam read it as KnotResume.SparedHold and admitted it at zero
+                    // entries too). The pass is taken BEFORE the teleport: the seam's read can be stale (the shelter closed and the tick
+                    // withdrew the pass since), and a return with no pass at zero entries must be refused here, not teleported first.
+                    var freePass = lf.Fight.State == PinnacleFightState.Held && lf.Fight.ConsumeShelteredHold();
+
+                    if (RefusesResumeAtZero(freePass, NoEntriesLeft(knot.GetProperty(PropertyInt.Structure))))
+                    {
+                        refusal = KnotItems.KnotHasNoEntries;
                         return false;
+                    }
+
+                    if (!Reenter(player, lf, lf.Fight.Script.Data.FightEntryPoint, arm: true, out refusal))
+                    {
+                        if (freePass)
+                            lf.Fight.RestoreShelteredHold();
+
+                        return false;
+                    }
+
+                    if (!SpendsEntryOnResume(lf.Fight.State, freePass))
+                    {
+                        log.Info($"[PINNACLE] {player.Name} returned to their sheltered held attempt; no entry spent");
+                        return true;
+                    }
 
                     // R1: every return into a running or held fight spends one entry (the seam refused the
                     // use already when there was none left to spend)
@@ -120,6 +143,20 @@ namespace ACE.Server.Pinnacles
                     return false;
             }
         }
+
+        /// <summary>
+        /// True when a return into a held fight must be refused: the Knot has no entries left and no World Event shelter pass was taken
+        /// for it (a pass that was withdrawn between the seam's read and this call must never yield a free zero-entry return). Pure.
+        /// </summary>
+        internal static bool RefusesResumeAtZero(bool freePassTaken, bool noEntriesLeft) => !freePassTaken && noEntriesLeft;
+
+        /// <summary>
+        /// Whether a return into a held (or running) fight spends a Knot entry (R1: every one does). The one exception is a Held fight
+        /// whose one-shot World Event shelter pass was just taken (<paramref name="freePassTaken"/>, from
+        /// <see cref="PinnacleFight.ConsumeShelteredHold"/>). Pure.
+        /// </summary>
+        internal static bool SpendsEntryOnResume(PinnacleFightState state, bool freePassTaken)
+            => !(state == PinnacleFightState.Held && freePassTaken);
 
         /// <summary>
         /// True when the Knot's stored entry count is zero or less. A Knot with no Structure yet holds its full
@@ -402,6 +439,14 @@ namespace ACE.Server.Pinnacles
 
                 realm.Admit(player);
                 log.Info($"[PINNACLE] re-admitted owner {player.Name} (0x{player.Guid.Full:X8}) after a stale Owner reference");
+            }
+
+            // /knot lower gave this attempt up between the decision and here: nobody is teleported and nothing is spent. Taken
+            // before the teleport, because the arm below lands too late to stop a give-up queued in between.
+            if (arm && !lf.Fight.TryClaimReturn())
+            {
+                refusal = ClosedLine;
+                return false;
             }
 
             // The resume is armed in the teleport FOLLOW-UP, which WorldManager.ThreadSafeTeleport queues on the world

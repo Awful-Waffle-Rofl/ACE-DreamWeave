@@ -95,13 +95,16 @@ namespace ACE.Server.Tests
             var flat = Flat(transfer);
 
             Assert.AreEqual(1, CountOf(transfer, "SummonerFocus."), "exactly one focus read in Drain");
+            Assert.AreEqual(0, CountOf(transfer, "SummonerFocus.HitMod("), "the wielder cut never applies to drains (owner ruling 2026-12-09)");
+            Assert.AreEqual(0, CountOf(transfer, "WielderDamageMod"), "the wielder cut never applies to drains (owner ruling 2026-12-09)");
+            Assert.AreEqual(0, CountOf(transfer, "WielderDamageModKey"), "the wielder cut setting is never read in Drain (owner ruling 2026-12-09)");
             Assert.AreEqual(1, CountOf(BodyRaw("private void HandleCastSpell_Transfer("), SiteComment));
 
             // The gain goes through RecomputeDrainGain, which returns min(recomputed, prior): a pet bonus that raises the
             // loss leaves the drainer's heal where it was, and a cut lowers it. Spelled with the named boostMod argument
             // so PvpDamageCapTests' one-line uniqueness pin on the C4 recompute stays exact.
             Assert.AreEqual(1, CountOf(flat,
-                "if (isDrain && spell.Source == PropertyAttribute2nd.Health && srcVitalChange > 0) { var summonerMod = SummonerFocus.HitMod(this, transferSource); "
+                "if (isDrain && spell.Source == PropertyAttribute2nd.Health && srcVitalChange > 0) { var summonerMod = SummonerFocus.PetHitMod(this, transferSource); "
                 + "if (summonerMod != 1.0f) { srcVitalChange = (uint)Math.Round(srcVitalChange * summonerMod); "
                 + "destVitalChange = PvpRules.RecomputeDrainGain(srcVitalChange, destVitalChange, spell.LossPercent, boostMod: boostMod); } }"),
                 "the read is the first statement under the harmful Drain Health gate, and the loss and gain are rewritten together");
@@ -112,14 +115,14 @@ namespace ACE.Server.Tests
         {
             var transfer = Transfer();
 
-            AssertBefore(transfer, "destVitalChange = maxDestVitalChange;", "SummonerFocus.HitMod(", "after the TransferCap and overflow bounds");
-            AssertBefore(transfer, "SummonerFocus.HitMod(", "PvpChokePoint.N4", "before the PvP normalization");
-            AssertBefore(transfer, "SummonerFocus.HitMod(", "PvpChokePoint.C4", "before the PvP cap");
-            AssertBefore(transfer, "SummonerFocus.HitMod(", "PinReductionMath.AppliesTo(", "before the pin rider");
-            AssertBefore(transfer, "SummonerFocus.HitMod(", "var equippedCloak = targetCreature?.EquippedCloak;", "before the cloak proc");
-            AssertBefore(transfer, "SummonerFocus.HitMod(", "MonsterDrainAfterAbsorb(", "before the monster effects");
-            AssertBefore(transfer, "SummonerFocus.HitMod(", "ApplyPreWriteDamageClassAbilities(", "before the wards");
-            AssertBefore(transfer, "SummonerFocus.HitMod(", "transferSource.UpdateVitalDelta(transferSource.Health", "before the write");
+            AssertBefore(transfer, "destVitalChange = maxDestVitalChange;", "SummonerFocus.PetHitMod(", "after the TransferCap and overflow bounds");
+            AssertBefore(transfer, "SummonerFocus.PetHitMod(", "PvpChokePoint.N4", "before the PvP normalization");
+            AssertBefore(transfer, "SummonerFocus.PetHitMod(", "PvpChokePoint.C4", "before the PvP cap");
+            AssertBefore(transfer, "SummonerFocus.PetHitMod(", "PinReductionMath.AppliesTo(", "before the pin rider");
+            AssertBefore(transfer, "SummonerFocus.PetHitMod(", "var equippedCloak = targetCreature?.EquippedCloak;", "before the cloak proc");
+            AssertBefore(transfer, "SummonerFocus.PetHitMod(", "MonsterDrainAfterAbsorb(", "before the monster effects");
+            AssertBefore(transfer, "SummonerFocus.PetHitMod(", "ApplyPreWriteDamageClassAbilities(", "before the wards");
+            AssertBefore(transfer, "SummonerFocus.PetHitMod(", "transferSource.UpdateVitalDelta(transferSource.Health", "before the write");
         }
 
         // ---- DoT sizing at cast ------------------------------------------------------------------------

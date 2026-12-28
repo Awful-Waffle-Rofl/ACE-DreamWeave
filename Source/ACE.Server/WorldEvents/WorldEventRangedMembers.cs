@@ -287,19 +287,15 @@ namespace ACE.Server.WorldEvents
         }
 
         /// <summary>
-        /// The ranged members a ranged slot draws from (D6 - pure apart from <see cref="IsRanged"/>): those inside
-        /// <paramref name="band"/>, else every ranged member of the roster (a family with only out-of-band
-        /// archers still gets ranged). Empty when the family has none at all.
+        /// The ranged members a ranged slot draws from (D6 - pure apart from <see cref="IsRanged"/>): every ranged member of the
+        /// roster, whatever its level (owner ruling 2026-12-20: monster selection does not read the crowd). Empty when the family
+        /// has none at all.
         /// </summary>
-        public static List<uint> Pool(IEnumerable<FamilyMember> members, LevelBand band, Func<FamilyMember, bool> isRanged = null)
+        public static List<uint> Pool(IEnumerable<FamilyMember> members, Func<FamilyMember, bool> isRanged = null)
         {
             isRanged ??= IsRanged;
 
-            var ranged = (members ?? Enumerable.Empty<FamilyMember>()).Where(m => m != null && isRanged(m)).ToList();
-
-            var inBand = ranged.Where(m => band.Contains(m.Level)).Select(m => m.Wcid).Distinct().ToList();
-
-            return inBand.Count > 0 ? inBand : ranged.Select(m => m.Wcid).Distinct().ToList();
+            return (members ?? Enumerable.Empty<FamilyMember>()).Where(m => m != null && isRanged(m)).Select(m => m.Wcid).Distinct().ToList();
         }
 
         private static bool SafeLookup(uint wcid)

@@ -62,6 +62,14 @@ namespace ACE.Server.ThreadDungeons.Defs
         [JsonPropertyName("maxPerRun")]
         public int? MaxPerRun { get; set; }
 
+        /// <summary>
+        /// Encounter Lures: the harder variant of a lureable kind, placed only through a Taut Lure
+        /// (ThreadEncounterLure.RowFor) or by admin. Must be weight 0 and of a lureable kind, at most one per kind
+        /// (ThreadEncounterStore.Validate and Parse). Absent = false, a plain row.
+        /// </summary>
+        [JsonPropertyName("taut")]
+        public bool Taut { get; set; }
+
         [JsonPropertyName("placement")]
         public ThreadEncounterPlacementDef Placement { get; set; } = new ThreadEncounterPlacementDef();
 

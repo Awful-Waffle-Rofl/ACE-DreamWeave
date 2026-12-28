@@ -77,6 +77,14 @@ namespace ACE.Server.WorldObjects
                 return;
             }
 
+            // Fighting Mules (owner ruling 2026-12-17): any player's kit heals a combat mule, their own or another account's. Its own path:
+            // the vital write runs on the mule's thread. One type test for every other target.
+            if (target is FightingMule fightingMule)
+            {
+                HealFightingMule(healer, fightingMule);
+                return;
+            }
+
             if (!(target is Player targetPlayer) || targetPlayer.Teleporting)
             {
                 healer.SendUseDoneEvent(WeenieError.YouCantHealThat);
@@ -471,6 +479,170 @@ namespace ACE.Server.WorldObjects
 
             if (UsesLeft <= 0 && !UnlimitedUse)
                 healer.TryConsumeFromInventoryWithNetworking(this, 1);
+        }
+
+        /// <summary>
+        /// Fighting Mules (owner ruling 2026-12-17): a kit used on a combat mule. The player path's animation, movement rule, skill check and
+        /// use count, for any of the three vitals the kit restores; the write itself runs on the MULE's thread
+        /// (<see cref="Player.MuleOnMuleThread"/>) because the mule may sit in another landblock group, and goes through
+        /// <see cref="ApplyMuleHeal"/>. A dead or ended mule, and a mule already at full on that vital, are refused before a use is spent.
+        /// </summary>
+        private void HealFightingMule(Player healer, FightingMule mule)
+        {
+            if (mule.IsDead || mule.IsDestroyed || mule.Teleporting)
+            {
+                healer.SendUseDoneEvent(WeenieError.YouCantHealThat);
+                return;
+            }
+
+            var vital = mule.GetCreatureVital(BoosterEnum);
+
+            if (vital.Current >= vital.MaxValue)
+            {
+                healer.Session.Network.EnqueueSend(new GameEventCommunicationTransientString(healer.Session, $"{mule.Name} is already at full {MuleVitalName(vital.Vital)}!"));
+                healer.SendUseDoneEvent();
+                return;
+            }
+
+            if (healer.IsJumping)
+            {
+                healer.SendUseDoneEvent(WeenieError.YouCantDoThatWhileInTheAir);
+                return;
+            }
+
+            healer.IsBusy = true;
+
+            var motionCommand = MotionCommand.SkillHealOther;
+            var currentStance = healer.CurrentMotionState.Stance;
+            var animLength = MotionTable.GetAnimationLength(healer.MotionTableId, currentStance, motionCommand);
+
+            var startPos = new Physics.Common.Position(healer.PhysicsObj.Position);
+
+            var actionChain = new ActionChain();
+            actionChain.AddAction(healer, () => healer.SendMotionAsCommands(motionCommand, currentStance));
+            actionChain.AddDelaySeconds(animLength);
+            actionChain.AddAction(healer, () =>
+            {
+                var moved = startPos.Distance(new Physics.Common.Position(healer.PhysicsObj.Position));
+
+                if (moved < Healing_MaxMove || healer.PlayerKillerStatus == PlayerKillerStatus.NPK)
+                    DoHealingFightingMule(healer, mule);
+                else
+                    healer.Session.Network.EnqueueSend(new GameMessageSystemChat("Your movement disrupted healing!", ChatMessageType.Broadcast));
+
+                healer.IsBusy = false;
+                healer.SendUseDoneEvent();
+            });
+
+            healer.EnqueueMotion(actionChain, MotionCommand.Ready);
+
+            actionChain.EnqueueChain();
+
+            healer.NextUseTime = DateTime.UtcNow.AddSeconds(animLength);
+        }
+
+        private static string MuleVitalName(PropertyAttribute2nd vital) => vital switch
+        {
+            PropertyAttribute2nd.MaxStamina => "stamina",
+            PropertyAttribute2nd.MaxMana => "mana",
+            _ => "health",
+        };
+
+        private void DoHealingFightingMule(Player healer, FightingMule mule)
+        {
+            if (mule.IsDead || mule.IsDestroyed)
+                return;
+
+            var remainingMsg = "";
+
+            if (!UnlimitedUse)
+            {
+                UsesLeft--;
+                var s = UsesLeft == 1 ? "" : "s";
+                remainingMsg = UsesLeft > 0 ? $" Your {Name} has {UsesLeft} use{s} left." : $" Your {Name} is used up.";
+
+                Value -= StructureUnitValue;
+
+                if (Value < 0)
+                    Value = 0;
+            }
+
+            var stackSize = new GameMessagePublicUpdatePropertyInt(this, PropertyInt.Structure, UsesLeft.Value);
+
+            var vital = mule.GetCreatureVital(BoosterEnum);
+            var missingVital = vital.Missing;
+
+            // the skill check is the player path's (healing skill plus the kit, against twice the missing vital)
+            var healingSkill = healer.GetCreatureSkill(Skill.Healing);
+            var trainedMod = healingSkill.AdvancementClass == SkillAdvancementClass.Specialized ? 1.5f : 1.1f;
+            var combatMod = healer.CombatMode == CombatMode.NonCombat ? 1.0f : 1.1f;
+            var difficulty = (int)Math.Round(missingVital * 2 * combatMod);
+            var effectiveSkill = (int)Math.Round((healingSkill.Current + BoostValue) * trainedMod);
+
+            if (!(SkillCheck.GetSkillChance(effectiveSkill, difficulty) > ThreadSafeRandom.Next(0.0f, 1.0f)))
+            {
+                healer.Session.Network.EnqueueSend(new GameMessageSystemChat($"You fail to heal {mule.Name}.{remainingMsg}", ChatMessageType.Broadcast), stackSize);
+
+                if (UsesLeft <= 0 && !UnlimitedUse)
+                    healer.TryConsumeFromInventoryWithNetworking(this, 1);
+
+                return;
+            }
+
+            var healBase = healingSkill.Current * (float)(HealkitMod ?? 1.0);
+            var healAmount = ThreadSafeRandom.Next(healBase * 0.2f, healBase * 0.5f);
+            var critical = ThreadSafeRandom.Next(0.0f, 1.0f) < 0.1f;
+
+            if (critical)
+                healAmount *= 2;
+
+            if (healAmount > missingVital)
+                healAmount = missingVital;
+
+            // 1 stamina per 5 vital healed, as for a player
+            var staminaCost = (uint)Math.Round(healAmount / 5.0f);
+
+            if (staminaCost > healer.Stamina.Current)
+            {
+                staminaCost = healer.Stamina.Current;
+                healAmount = staminaCost * 5;
+            }
+
+            healer.UpdateVitalDelta(healer.Stamina, (int)-staminaCost);
+
+            var amount = (uint)Math.Round(healAmount * mule.GetHealingRatingMod());
+            var boosterEnum = BoosterEnum;
+            var crit = critical ? "expertly " : "";
+            var muleName = mule.Name;
+
+            Player.MuleOnMuleThread(mule, () =>
+            {
+                var healed = ApplyMuleHeal(mule, boosterEnum, amount);
+
+                healer.Session?.Network.EnqueueSend(new GameMessageSystemChat($"You {crit}heal {muleName} for {healed} {boosterEnum} points.{remainingMsg}", ChatMessageType.Broadcast), stackSize);
+            });
+
+            if (UsesLeft <= 0 && !UnlimitedUse)
+                healer.TryConsumeFromInventoryWithNetworking(this, 1);
+        }
+
+        /// <summary>
+        /// The write of a kit heal on a combat mule: <paramref name="amount"/> added to the vital the kit restores, clamped at the maximum,
+        /// credited to the heal side of its damage history when it is health. Nothing when the mule is dead or ended. Its landblock thread.
+        /// Returns the points actually restored.
+        /// </summary>
+        internal static uint ApplyMuleHeal(FightingMule mule, PropertyAttribute2nd kitVital, uint amount)
+        {
+            if (mule == null || mule.IsDead || mule.IsDestroyed || amount == 0)
+                return 0;
+
+            var vital = mule.GetCreatureVital(kitVital);
+            var healed = (uint)Math.Max(0, mule.UpdateVitalDelta(vital, (int)Math.Min(amount, int.MaxValue)));
+
+            if (vital.Vital == PropertyAttribute2nd.MaxHealth)
+                mule.DamageHistory.OnHeal(healed);
+
+            return healed;
         }
 
         private void DoHealingHoldKnight(Player healer, Creature knight)

@@ -210,6 +210,10 @@ namespace ACE.Server.Tests
 
             public bool TryResolveCharacter(string characterName, out uint characterGuid, out string canonicalName, out uint accountId)
                 => inner.TryResolveCharacter(characterName, out characterGuid, out canonicalName, out accountId);
+
+            public uint ResolveCharacterAccountId(uint characterGuid) => inner.ResolveCharacterAccountId(characterGuid);
+
+            public bool CharacterExists(uint characterGuid) => inner.CharacterExists(characterGuid);
         }
 
         // ------------------------------------------------- mitigation 1, residual half

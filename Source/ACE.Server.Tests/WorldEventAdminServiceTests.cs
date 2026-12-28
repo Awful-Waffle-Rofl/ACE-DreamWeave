@@ -78,6 +78,21 @@ namespace ACE.Server.Tests
         private const string Bosses =
             @"{ ""bosses"": [ { ""id"": ""ember_boss"", ""displayName"": ""Ember Boss"", ""wcid"": 1002619 } ] }";
 
+        // A manualOnly boss that brings its own minion family and reward profile (fixture, not shipped content).
+        private const string XmasRewards = @"{ ""rewards"": [
+            { ""id"": ""standard"", ""displayName"": ""Hammer Crate"", ""successCrateWcid"": 1002600, ""consolationCrateWcid"": 1002601,
+              ""cacheWcid"": 1002602, ""participantsPerCache"": 8, ""claimWindowSeconds"": 300 },
+            { ""id"": ""xmas"", ""displayName"": ""Present"", ""successCrateWcid"": 1002700, ""consolationCrateWcid"": 1002701,
+              ""cacheWcid"": 1002702, ""participantsPerCache"": 8, ""claimWindowSeconds"": 300 } ] }";
+
+        private const string XmasBosses =
+            @"{ ""bosses"": [ { ""id"": ""ember_boss"", ""displayName"": ""Ember Boss"", ""wcid"": 1002619 }, " +
+            @"{ ""id"": ""xmas_boss"", ""displayName"": ""Xmas Boss"", ""wcid"": 1002701, ""manualOnly"": true, " +
+            @"""minionFamilyIds"": [ ""frostbound"" ], ""rewardId"": ""xmas"" } ] }";
+
+        private static WorldEventAxisStore XmasStore() =>
+            WorldEventAxisStore.Parse(Sources(false), Families, Goals, XmasRewards, null, XmasBosses);
+
         private static WorldEventAxisStore Store(bool? ambushWebStartable = false) =>
             WorldEventAxisStore.Parse(Sources(ambushWebStartable), Families, Goals, Rewards, null, Bosses);
 
@@ -406,6 +421,9 @@ namespace ACE.Server.Tests
             Assert.IsTrue(store.Sources.ContainsKey("ambush"));
             Assert.IsFalse(store.Sources["ambush"].WebStartable, "sources.json must ship ambush with webStartable false");
 
+            // battlefield is NOT an opt-out any more: the Battle rolls like every other option, on the web panel too.
+            Assert.IsTrue(store.Sources["battlefield"].WebStartable, "sources.json must ship battlefield web-startable");
+
             foreach (var source in store.Sources.Values.Where(s => s.Id != "ambush"))
                 Assert.IsTrue(source.WebStartable, $"{source.Id} has no webStartable key and must default to true");
         }
@@ -533,6 +551,67 @@ namespace ACE.Server.Tests
 
                 Assert.IsNull(accepted, $"{boss ?? "blank"}: {accepted?.Reason}");
             }
+        }
+
+        private static WorldEventStartBody BattleBody(string boss = null, params string[] families)
+        {
+            var body = Body(source: "battlefield", goal: "battle", boss: boss, family: null);
+            body.FamilyIds = families.ToList();
+            return body;
+        }
+
+        /// <summary>
+        /// The Battle is web-startable now. A pinned web start names exactly two families and no boss, in web-field wording
+        /// (the composer's own refusals say "--family a,b" and "--boss"); a random request is not refused here.
+        /// </summary>
+        [TestMethod]
+        public void BattleGoal_WebStart_AcceptsTwoFamilies_RefusesOneFamily_AndAPinnedBoss_InWebWording()
+        {
+            var store = ShippedStore();
+
+            Assert.IsNull(WorldEventAdminService.TryBuildRequest(BattleBody(null, "emberwrought", "frostbound"), store, RealmZeroOnly, 180, "t", out var request, out _));
+            CollectionAssert.Contains(request.AllowedSourceIds.ToList(), "battlefield");
+            Assert.IsNull(WorldEventAdminService.TryBuildRequest(BattleBody("none", "emberwrought", "frostbound"), store, RealmZeroOnly, 180, "t", out _, out _));
+
+            var one = WorldEventAdminService.TryBuildRequest(BattleBody(null, "emberwrought"), store, RealmZeroOnly, 180, "t", out _, out _);
+            Assert.AreEqual(MarketError.WorldEventRefused, one?.Error);
+            StringAssert.Contains(one.Reason, "family_ids needs exactly two families");
+            Assert.IsFalse(one.Reason.Contains("--"), one.Reason);
+
+            foreach (var boss in new[] { "family_champion", "auto" })
+            {
+                var refused = WorldEventAdminService.TryBuildRequest(BattleBody(boss, "emberwrought", "frostbound"), store, RealmZeroOnly, 180, "t", out _, out _);
+
+                Assert.AreEqual(MarketError.WorldEventRefused, refused?.Error, boss);
+                StringAssert.Contains(refused.Reason, "warlords", boss);
+                StringAssert.Contains(refused.Reason, "boss_id", boss);
+                Assert.IsFalse(refused.Reason.Contains("--"), refused.Reason);
+            }
+
+            // A random request carrying a boss_id is not refused by the web guard (the composer skips the Battle for it).
+            var random = BattleBody("family_champion", "emberwrought");
+            random.Random = true;
+            Assert.IsNull(WorldEventAdminService.TryBuildRequest(random, store, RealmZeroOnly, 180, "t", out _, out _));
+        }
+
+        [TestMethod]
+        public void BattleGoal_WebPreview_OfATwoFamilyStart_ResolvesWithoutStagingARun()
+        {
+            WorldEventManager.InitializeWith(() => (ShippedStore(), Catalog()));
+
+            var service = Service();
+            var preview = service.Preview(BattleBody(null, "emberwrought", "frostbound"));
+
+            Assert.AreEqual(MarketError.None, preview.Error, preview.Reason);
+            Assert.IsNull(WorldEventManager.Current, "preview stages nothing");
+
+            var json = Parse(preview.Body);
+            Assert.AreEqual("battlefield", json.GetProperty("source_id").GetString());
+            Assert.AreEqual(2, json.GetProperty("family_ids").GetArrayLength());
+
+            var refused = service.Preview(BattleBody(null, "emberwrought"));
+            Assert.AreEqual(MarketError.WorldEventRefused, refused.Error);
+            StringAssert.Contains(refused.Reason, "family_ids needs exactly two families");
         }
 
         /// <summary>
@@ -832,6 +911,86 @@ namespace ACE.Server.Tests
             Assert.IsNull(WorldEventManager.Current);
 
             Assert.AreEqual(MarketError.None, service.Start(Body(goal: "kill_boss", boss: "family_champion"), Account).Error);
+        }
+
+        [TestMethod]
+        public void Start_ExplicitManualOnlyBoss_NeedsNoFamily_AndRunsWithItsMinionsAndItsReward()
+        {
+            WorldEventManager.InitializeWith(() => (XmasStore(), Catalog()));
+
+            var started = Service().Start(Body(goal: "kill_boss", boss: "xmas_boss", family: null), Account);
+            Assert.AreEqual(MarketError.None, started.Error, started.Reason);
+
+            // what the running event actually received, not what the body said
+            var composition = WorldEventManager.Current.Composition;
+
+            Assert.AreEqual("xmas_boss", composition.Boss.Id);
+            CollectionAssert.AreEqual(new[] { "frostbound" }, composition.Families.Select(f => f.Id).ToArray());
+            Assert.AreEqual("xmas", composition.Reward.Id);
+        }
+
+        [TestMethod]
+        public void Start_ExplicitManualOnlyBoss_AnAdminFamilyAndRewardStillWin()
+        {
+            WorldEventManager.InitializeWith(() => (XmasStore(), Catalog()));
+
+            var body = Body(goal: "kill_boss", boss: "xmas_boss", family: "emberwrought");
+            body.RewardId = "standard";
+
+            var started = Service().Start(body, Account);
+            Assert.AreEqual(MarketError.None, started.Error, started.Reason);
+
+            var composition = WorldEventManager.Current.Composition;
+
+            CollectionAssert.AreEqual(new[] { "emberwrought" }, composition.Families.Select(f => f.Id).ToArray());
+            Assert.AreEqual("standard", composition.Reward.Id);
+        }
+
+        [TestMethod]
+        public void Start_NoFamily_AndNoBossThatBringsOne_IsStillRefused()
+        {
+            WorldEventManager.InitializeWith(() => (XmasStore(), Catalog()));
+
+            var refused = Service().Start(Body(goal: "kill_boss", boss: "ember_boss", family: null), Account);
+
+            Assert.AreEqual(MarketError.WorldEventRefused, refused.Error);
+            StringAssert.Contains(refused.Reason, "family_ids");
+            Assert.IsNull(WorldEventManager.Current);
+        }
+
+        [TestMethod]
+        public void Start_ABossThatBringsItsReward_NeedsNoStandardProfileOrRewardId()
+        {
+            // a server with no "standard" profile: reward_id is required unless the named boss brings its own
+            const string onlyXmas = @"{ ""rewards"": [ { ""id"": ""xmas"", ""displayName"": ""Present"", ""successCrateWcid"": 1002700,
+                ""consolationCrateWcid"": 1002701, ""cacheWcid"": 1002702, ""participantsPerCache"": 8, ""claimWindowSeconds"": 300 } ] }";
+
+            WorldEventManager.InitializeWith(() => (WorldEventAxisStore.Parse(Sources(false), Families, Goals, onlyXmas, null, XmasBosses), Catalog()));
+
+            var refused = Service().Start(Body(goal: "kill_boss", boss: "ember_boss"), Account);
+            Assert.AreEqual(MarketError.WorldEventRefused, refused.Error);
+            StringAssert.Contains(refused.Reason, "reward_id is required");
+
+            var started = Service().Start(Body(goal: "kill_boss", boss: "xmas_boss", family: null), Account);
+            Assert.AreEqual(MarketError.None, started.Error, started.Reason);
+            Assert.AreEqual("xmas", WorldEventManager.Current.Composition.Reward.Id);
+        }
+
+        [TestMethod]
+        public void Catalog_ListsEachBossesManualOnlyMinionsAndReward()
+        {
+            WorldEventManager.InitializeWith(() => (XmasStore(), Catalog()));
+
+            var bosses = Parse(Service().Catalog().Body).GetProperty("bosses").EnumerateArray().ToList();
+
+            var xmas = bosses.Single(b => b.GetProperty("id").GetString() == "xmas_boss");
+            Assert.IsTrue(xmas.GetProperty("manual_only").GetBoolean());
+            Assert.AreEqual("frostbound", xmas.GetProperty("minion_family_ids")[0].GetString());
+            Assert.AreEqual("xmas", xmas.GetProperty("reward_id").GetString());
+
+            var ember = bosses.Single(b => b.GetProperty("id").GetString() == "ember_boss");
+            Assert.IsFalse(ember.GetProperty("manual_only").GetBoolean());
+            Assert.AreEqual(0, ember.GetProperty("minion_family_ids").GetArrayLength());
         }
 
         [TestMethod]

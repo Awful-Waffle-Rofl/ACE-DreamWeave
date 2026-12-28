@@ -42,6 +42,14 @@ namespace ACE.Server.Tests.Pinnacles
 
         public bool OwnerSettled => OwnerPresent && !OwnerInPortalSpace;
 
+        /// <summary>What the World Event shelter says about this fight's owner (IPinnacleWorld.SampleShelter). Default: no shelter. Not in <see cref="Calls"/>.</summary>
+        public PinnacleShelterSample Shelter { get; set; } = PinnacleShelterSample.None;
+
+        /// <summary>SampleShelter throws (the fight must read that as no shelter).</summary>
+        public bool ThrowOnShelter { get; set; }
+
+        public PinnacleShelterSample SampleShelter() => ThrowOnShelter ? throw new InvalidOperationException("fake shelter failure") : Shelter;
+
         /// <summary>The owner has a session. Default true; false models a logout.</summary>
         public bool OwnerOnline { get; set; } = true;
 

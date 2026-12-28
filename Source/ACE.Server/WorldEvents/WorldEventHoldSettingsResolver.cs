@@ -140,6 +140,14 @@ namespace ACE.Server.WorldEvents
         }
 
         internal static WorldEventHoldSetting ResolveStored(WorldEventSettingRow row, GoalDef goal, string stored)
+            => ResolveStored(row, goal, stored, GoalValue);
+
+        /// <summary>
+        /// The same resolution with the goal's own reader of a row's JSON value: the Hold rows read goals.json's protect block, the
+        /// Battle rows (WorldEventBattleSettingsResolver) its battle block.
+        /// </summary>
+        internal static WorldEventHoldSetting ResolveStored(WorldEventSettingRow row, GoalDef goal, string stored,
+            Func<WorldEventSettingRow, GoalDef, string> goalValue)
         {
             var raw = stored ?? WorldEventSettingsRegistry.PropertyDefaultText(row);
 
@@ -161,7 +169,7 @@ namespace ACE.Server.WorldEvents
                         return new WorldEventHoldSetting { Row = row, Source = SettingSource.Property, Number = c, Clamped = c != n };
                     }
 
-                    if (row.JsonPath != null && TryNumber(GoalValue(row, goal), out var j))
+                    if (row.JsonPath != null && TryNumber(goalValue(row, goal), out var j))
                         return new WorldEventHoldSetting { Row = row, Source = SettingSource.Json, Number = j };
 
                     double? def = TryNumber(row.CodeDefault, out var cd) && !WorldEventSettingsService.IsUnsetNumber(row, cd) ? cd : (double?)null;
@@ -179,7 +187,7 @@ namespace ACE.Server.WorldEvents
                     if (text.Length > 0 && (row.Kind == SettingKind.Text || row.Choices.Contains(text)))
                         return new WorldEventHoldSetting { Row = row, Source = SettingSource.Property, Text = text };
 
-                    var json = row.JsonPath != null ? GoalValue(row, goal) : null;
+                    var json = row.JsonPath != null ? goalValue(row, goal) : null;
 
                     if (!string.IsNullOrEmpty(json))
                         return new WorldEventHoldSetting { Row = row, Source = SettingSource.Json, Text = json };
@@ -312,7 +320,7 @@ namespace ACE.Server.WorldEvents
 
         // ---- the live lookup ----------------------------------------------------------------------------------------
 
-        private static string ReadProperty(string property)
+        internal static string ReadProperty(string property)
         {
             if (!WorldEventSettingsRegistry.Default.TryFind(property, out var row))
                 return null;

@@ -62,6 +62,13 @@ namespace ACE.Server.WorldObjects
             // other characters' counts are frozen until this one logs out. See Player_QuestStamps.
             InitQuestStamps();
 
+            // Fighting Mules: a form already at mastery (level 300) that no character on the account has a stamp for gets one now. See BackfillMuleMasteryStamps.
+            BackfillMuleMasteryStamps();
+
+            // Load this account's claimed quest stamp reward crates and Drift Packs (reward_claim) off the world thread, for /quests and the web
+            // ladder. Not needed to claim: the Watari Jun claim re-reads the ledger itself. See Player_QuestStampClaims.
+            PreloadQuestStampRewardClaims();
+
             // Warm this account's pooled pyreal balance and fold in any legacy per-character balance
             // this character still carries. MUST run before SendSelf() below: GameEventPlayerDescription
             // snapshots GetSpendableCoinValue, which reads BankedPyreals, so a cold pool would put the

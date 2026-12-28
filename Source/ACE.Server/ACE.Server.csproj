@@ -14,6 +14,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="ACE.Server.Tests" />
     <InternalsVisibleTo Include="ACE.Content.Tools" />
+    <InternalsVisibleTo Include="ACE.Content.Tools.Tests" />
   </ItemGroup>
 
   <ItemGroup>
@@ -207,6 +208,10 @@
       <Link>Content\dungeons\dynamic\outdoor\%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Include="..\..\Content\quest-guides\*.json">
+      <Link>Content\quest-guides\%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Include="..\..\Content\dungeons\gauntlet\*.json">
       <Link>Content\dungeons\gauntlet\%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -215,6 +220,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="config-metadata.tsv" LogicalName="ACE.Server.config-metadata.tsv" />
+    <EmbeddedResource Include="Entity\AccountVault\mule-level-curve.tsv" LogicalName="ACE.Server.mule-level-curve.tsv" />
     <EmbeddedResource Include="command-classification.tsv" LogicalName="ACE.Server.command-classification.tsv" />
     <EmbeddedResource Include="Managers\Analytics\ace_analytics.sql" />
     <EmbeddedResource Include="Entity\Mutations\ArmorLevel\armor_level_extremity.txt" />

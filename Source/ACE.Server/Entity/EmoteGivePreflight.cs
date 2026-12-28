@@ -87,8 +87,12 @@ namespace ACE.Server.Entity
         ///
         /// <paramref name="context"/> is caller-supplied text identifying the NPC and item, so a thrown
         /// pre-flight names what it was looking at.
+        ///
+        /// The optional arguments exist for the InqPackSpace burden check, which shares this decision but
+        /// walks further and logs under its own tag. The defaults are the hand-in gate's behaviour.
         /// </summary>
-        public static bool Decide(PropertiesEmote emoteSet, IEnumerable<PropertiesEmote> allSets, Func<IReadOnlyList<ForecastedReward>, PreflightPathCost> costPath, string context, out PreflightPathCost worst)
+        public static bool Decide(PropertiesEmote emoteSet, IEnumerable<PropertiesEmote> allSets, Func<IReadOnlyList<ForecastedReward>, PreflightPathCost> costPath, string context, out PreflightPathCost worst,
+            int maxDepth = 8, int maxPaths = 64, bool followClaimRewardOnce = false, string logTag = "[GIVE PREFLIGHT]", bool warnOnTruncated = false, bool stopWhenTruncated = false)
         {
             worst = null;
 
@@ -97,11 +101,16 @@ namespace ACE.Server.Entity
 
             try
             {
-                var forecast = EmoteRewardForecast.Build(emoteSet, allSets);
+                var forecast = EmoteRewardForecast.Build(emoteSet, allSets, maxDepth, maxPaths, followClaimRewardOnce, stopWhenTruncated);
 
                 // a truncated walk may hide worse paths than it reported - never refuse on a partial picture
                 if (forecast.Truncated)
+                {
+                    if (warnOnTruncated)
+                        log.Warn($"{logTag} {context}: the reward forecast was truncated (depth {maxDepth}, paths {maxPaths}); allowing it through unchecked");
+
                     return true;
+                }
 
                 if (TotalRewardCount(forecast) == 0)
                     return true;
@@ -122,7 +131,7 @@ namespace ACE.Server.Entity
             }
             catch (Exception ex)
             {
-                log.Error($"[GIVE PREFLIGHT] {context}: the reward pre-flight threw; allowing the give through unchecked", ex);
+                log.Error($"{logTag} {context}: the reward pre-flight threw; allowing the give through unchecked", ex);
 
                 worst = null;
 

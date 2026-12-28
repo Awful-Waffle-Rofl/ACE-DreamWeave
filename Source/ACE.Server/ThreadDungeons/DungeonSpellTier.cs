@@ -79,7 +79,15 @@ namespace ACE.Server.ThreadDungeons
         /// </summary>
         public static int SetTier(IDictionary<int, float> book, int tier) => Retier(book, tier, lowerToo: true);
 
-        private static int Retier(IDictionary<int, float> book, int tier, bool lowerToo)
+        /// <summary>
+        /// <see cref="SetTier(IDictionary{int, float}, int)"/> with the collision rule chosen by the caller: when two entries land on one spell id,
+        /// <paramref name="merge"/> (existing, incoming) gives the probability of the single entry that replaces them. The dungeon paths never
+        /// call this (they keep the maximum, above); a fighting mule's hybrid merges with the union of the two chances, because the
+        /// donor rolled both spells and the mule must still cast as often as the donor did (MuleSpellBook.Union).
+        /// </summary>
+        internal static int SetTier(IDictionary<int, float> book, int tier, Func<float, float, float> merge) => Retier(book, tier, lowerToo: true, merge);
+
+        private static int Retier(IDictionary<int, float> book, int tier, bool lowerToo, Func<float, float, float> merge = null)
         {
             if (book == null || book.Count == 0 || tier <= 0)
                 return 0;
@@ -108,7 +116,9 @@ namespace ACE.Server.ThreadDungeons
 
                 if (probabilityOf.TryGetValue(finalId, out var existingProbability))
                 {
-                    if (probability > existingProbability)
+                    if (merge != null)
+                        probabilityOf[finalId] = merge(existingProbability, probability);
+                    else if (probability > existingProbability)
                         probabilityOf[finalId] = probability;
                 }
                 else

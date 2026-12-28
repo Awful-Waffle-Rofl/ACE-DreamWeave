@@ -184,6 +184,10 @@ namespace ACE.Server.WorldObjects
                 if (creature is CombatPet && (player != null || this is CombatPet))
                     continue;
 
+                // Fighting Mules (owner ruling 2026-12-17): a player's extra arrow never goes to a combat mule (see GetCleaveTarget).
+                if (FightingMule.RefusesPlayerHarm(this, creature))
+                    continue;
+
                 // the shooter's own extra-target rule: a no-op for every creature except a combat pet, which
                 // holds its extra arrows to its own target filter (and, for a never-initiates pet, to monsters
                 // already engaged with its owner - CombatPet.AcceptsMultiShotExtraTarget)
@@ -312,6 +316,9 @@ namespace ACE.Server.WorldObjects
 
             var shotMultipliers = WeaponMultiShotMultipliers(weapon);
 
+            // arrows this shooter grants on top of its weapon's (a mastered fighting mule's one extra arrow); none for every other creature
+            AddExtraMultiShotMultipliers(shotMultipliers);
+
             if (shotMultipliers.Count == 0)
                 return;
 
@@ -320,6 +327,12 @@ namespace ACE.Server.WorldObjects
 
             FireMultiShotVolley(launcher, ammo, weapon, primary, projectileSpeed, shotMultipliers, PrimaryInSight);
         }
+
+        /// <summary>
+        /// Extra arrows a combat-pet shooter fires beyond its weapon's MultiShot ones, added to <paramref name="multipliers"/> before the volley
+        /// is planned. Nothing for every creature; FightingMule overrides it (mastery, MuleMastery.AddExtraArrows).
+        /// </summary>
+        internal virtual void AddExtraMultiShotMultipliers(List<float> multipliers) { }
 
         /// <summary>
         /// Fires one cleave-style multi-shot arrow at a target: spawns the cosmetic projectile and schedules
@@ -456,7 +469,7 @@ namespace ACE.Server.WorldObjects
         /// <paramref name="target"/>, so the flight looks right. The misfire and hit-the-environment chat is
         /// suppressed: the player never fired it.
         /// </summary>
-        public WorldObject LaunchProjectile(WorldObject weapon, WorldObject ammo, WorldObject target, Vector3 origin, Quaternion orientation, Vector3 velocity, bool cosmetic = false, bool? volleyPinRoll = null)
+        public WorldObject LaunchProjectile(WorldObject weapon, WorldObject ammo, WorldObject target, Vector3 origin, Quaternion orientation, Vector3 velocity, bool cosmetic = false, bool? volleyPinRoll = null, float damageFraction = 1.0f, bool extraVolleyBall = false)
         {
             var player = this as Player;
 
@@ -483,6 +496,19 @@ namespace ACE.Server.WorldObjects
                 // its damage spells too; a projectile casts nothing, so there is no applied enchantment to take back
                 ACE.Server.ThreadDungeons.DungeonCreatureNormalizer.StripItemDamageSpells(proj, ACE.Server.ThreadDungeons.DungeonCreatureNormalizer.LiveSpellStat, null);
             }
+
+            // a monster's thrown weapon in flight is the size of the one in its hand (see ResolveThrownProjectileScale); stamped
+            // before AddObject, which builds the physics object from ObjScale
+            var matchedScale = ResolveThrownProjectileScale(player != null, ammo.IsThrownWeapon, ammo.ThrownProjectileMatchesHeldScale, ammo.ObjScale);
+
+            if (matchedScale.HasValue)
+                proj.ObjScale = matchedScale;
+
+            // one ball of a monster's multishot volley carries its share of the weapon's damage (default 1.0 = unchanged)
+            proj.MultiShotDamageFraction = damageFraction;
+
+            // an extra ball's scenery hits are not the shooter's misses (stamped before AddObject, which can collide at once)
+            proj.CountsTowardMissileMisses = !extraVolleyBall;
 
             proj.ProjectileSource = this;
             proj.IsCosmeticProjectile = cosmetic;
@@ -543,6 +569,152 @@ namespace ACE.Server.WorldObjects
             }*/
 
             return proj;
+        }
+
+        /// <summary>
+        /// The ObjScale a launched projectile is stamped with so a monster's thrown weapon flies at the size it was held at, or null
+        /// to leave the projectile at its weenie's own scale (every player shot, every bow or crossbow arrow, every monster whose
+        /// held weapon has no scale of its own).
+        ///
+        /// A projectile is a FRESH copy of the ammo's wcid (LaunchProjectile), so it never inherits what happened to the equipped
+        /// copy: World Events multiplies a boss's held items by world_events_boss_scale_multiplier (0.67 by default), and
+        /// ScaleWieldedToBody scales them to the body. A thrown weapon is both the held object and the missile, so the ball left the
+        /// hand at 0.67 of its own size and flew at 1.0 - the Christmas boss's snowball visibly grew when thrown.
+        ///
+        /// OPT-IN per weapon (<paramref name="weaponOptsIn"/>, PropertyBool 9111 ThrownProjectileMatchesHeldScale on the ball): the
+        /// stamp also changes the projectile's physics sphere, and other scaled throwers (a Hold wave's corrupted creatures, a finale
+        /// boss) keep the weenie's own projectile. Pure.
+        /// </summary>
+        internal static float? ResolveThrownProjectileScale(bool shooterIsPlayer, bool ammoIsThrownWeapon, bool weaponOptsIn, float? heldScale)
+        {
+            if (shooterIsPlayer || !ammoIsThrownWeapon || !weaponOptsIn || !heldScale.HasValue)
+                return null;
+
+            return heldScale;
+        }
+
+        /// <summary>One ball of a monster's multishot volley: who it flies at, how far to the side it leaves the hand, how much of the damage it carries.</summary>
+        internal readonly struct MonsterMultiShotBall
+        {
+            /// <summary>Index into the extra-target list, or -1 for the primary target.</summary>
+            public readonly int TargetIndex;
+
+            /// <summary>Lateral slot beside the main ball: 0 is the centre, +1 / -1 / +2 / -2 step out to either side.</summary>
+            public readonly int LateralSlot;
+
+            public readonly float DamageMultiplier;
+
+            public MonsterMultiShotBall(int targetIndex, int lateralSlot, float damageMultiplier)
+            {
+                TargetIndex = targetIndex;
+                LateralSlot = lateralSlot;
+                DamageMultiplier = damageMultiplier;
+            }
+        }
+
+        /// <summary>
+        /// The extra balls of a monster's multishot volley, one per entry of <paramref name="extraMultipliers"/> (the weapon's
+        /// MultiShotCount, via WeaponMultiShotMultipliers - the count is ADDITIONAL, the main ball is not in the list). Ball i goes
+        /// to the i-th extra target while there are any; a ball with none left is a spread at the primary target, leaving the hand
+        /// +1, -1, +2, -2 ... to the side of the main ball so the volley reads as several balls and not one. Every ball is aimed at
+        /// its target from its own spawn point, so a spread ball still lands on the primary. Pure.
+        /// </summary>
+        internal static List<MonsterMultiShotBall> PlanMonsterMultiShot(IReadOnlyList<float> extraMultipliers, int extraTargetsAvailable)
+        {
+            var balls = new List<MonsterMultiShotBall>();
+
+            if (extraMultipliers == null)
+                return balls;
+
+            var spreadIndex = 0;
+
+            for (var i = 0; i < extraMultipliers.Count; i++)
+            {
+                if (i < extraTargetsAvailable)
+                {
+                    balls.Add(new MonsterMultiShotBall(i, 0, extraMultipliers[i]));
+                    continue;
+                }
+
+                // 0 -> +1, 1 -> -1, 2 -> +2, 3 -> -2
+                var slot = spreadIndex % 2 == 0 ? spreadIndex / 2 + 1 : -(spreadIndex / 2 + 1);
+                spreadIndex++;
+
+                balls.Add(new MonsterMultiShotBall(-1, slot, extraMultipliers[i]));
+            }
+
+            return balls;
+        }
+
+        /// <summary>
+        /// Whether a creature is near enough to take one of a monster volley's extra balls: within MultiShotTargetProximityRange of the
+        /// primary target and within the shooter's missile range. Both distances are global (Position.DistanceTo). Pure.
+        /// </summary>
+        internal static bool IsMonsterMultiShotCandidateInReach(float distanceToPrimary, float distanceFromShooter, float maxRange)
+            => distanceToPrimary <= MultiShotTargetProximityRange && distanceFromShooter <= maxRange;
+
+        /// <summary>Metres between neighbouring balls of a volley, in projectile diameters (a ball and a bit of air).</summary>
+        internal const float MonsterMultiShotSpacingDiameters = 1.2f;
+
+        /// <summary>
+        /// A non-pet monster's weapon multishot (a boss whose thrown weapon carries MultiShot / MultiShotCount, the Christmas boss's
+        /// snowball): the extra balls after the real one, from Monster_Missile.LaunchMissile. Each is a REAL projectile at its own target, so
+        /// it resolves through ProjectileCollisionHelper like the main ball (evade, reflect, shields, the hit message) and scales to
+        /// the weapon's MultiShotDamageMultiplier through the projectile's damage fraction. Extra targets are the monster's own attack
+        /// targets near the primary (GetAttackTargets, within MultiShotTargetProximityRange of it and the shooter's missile range, in
+        /// the clear); a ball with none left spreads at the primary (PlanMonsterMultiShot). The held ammo is never touched: the volley
+        /// makes new projectiles, so the equipped weapon is neither spent nor hidden again (the caller's UpdateAmmoAfterLaunch ran once).
+        /// A weapon without the MultiShot flag has no extra balls, so every other monster is unchanged.
+        /// </summary>
+        internal void FireMonsterWeaponMultiShot(WorldObject launcher, WorldObject ammo, WorldObject weapon, Creature primary, float projectileSpeed)
+        {
+            if (primary == null || !primary.IsAlive)
+                return;
+
+            var extraMultipliers = WeaponMultiShotMultipliers(weapon);
+
+            if (extraMultipliers.Count == 0)
+                return;
+
+            var extraTargets = new List<Creature>();
+            var maxRange = GetMultiShotMaxRange();
+
+            // the same candidate set the monster's own targeting picks from (Monster_Awareness: tether, then outdoor perimeter)
+            var candidates = FilterOutdoorPerimeterTargets(FilterTetheredTargets(GetAttackTargets()));
+
+            // GLOBAL distances (Position.DistanceTo crosses landblocks), nearest to the primary first
+            foreach (var candidate in candidates.OrderBy(c => c.Location.DistanceTo(primary.Location)))
+            {
+                if (extraTargets.Count >= extraMultipliers.Count)
+                    break;
+
+                if (candidate == primary || candidate == this || !candidate.IsAlive || candidate.Teleporting)
+                    continue;
+
+                if (!IsMonsterMultiShotCandidateInReach(candidate.Location.DistanceTo(primary.Location), candidate.Location.DistanceTo(Location), maxRange))
+                    continue;
+
+                if (!IsDirectVisible(candidate))
+                    continue;
+
+                extraTargets.Add(candidate);
+            }
+
+            var spacing = GetProjectileRadius(ammo.WeenieClassId) * 2.0f * MonsterMultiShotSpacingDiameters;
+
+            foreach (var ball in PlanMonsterMultiShot(extraMultipliers, extraTargets.Count))
+            {
+                var ballTarget = ball.TargetIndex < 0 ? primary : extraTargets[ball.TargetIndex];
+
+                var aimLevel = GetAimLevel(GetAimVelocity(ballTarget, projectileSpeed));
+
+                var localOrigin = GetProjectileSpawnOrigin(ammo.WeenieClassId, aimLevel);
+                localOrigin.X += ball.LateralSlot * spacing;
+
+                var velocity = CalculateProjectileVelocity(localOrigin, ballTarget, projectileSpeed, out var origin, out var orientation, out _);
+
+                LaunchProjectile(launcher, ammo, ballTarget, origin, orientation, velocity, damageFraction: ball.DamageMultiplier, extraVolleyBall: true);
+            }
         }
 
         public const float ProjSpawnHeight = 0.8454f;

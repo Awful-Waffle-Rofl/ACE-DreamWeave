@@ -87,7 +87,8 @@ namespace ACE.Server.ClassAbilities
             // stays reserved in ClassAbilityDefinition, its token catalog slot stays reserved, and
             // RetiredClassAbilities["shieldcheck"] refunds held ranks. The parry-to-Thorns conversion it
             // owned is gone from Player.OnClassAbilityAttackAvoided with it - blocked hits still trigger
-            // Thorns at full strength, parried hits now trigger nothing but Riposte. Kinetic Charge takes
+            // Thorns at full strength, and from 2026-12-17 so do parried hits (owner decision, no ability
+            // needed; they used to trigger nothing but Riposte between the two dates). Kinetic Charge takes
             // the Vanguard T2 slot.
             new RiposteAbility(),
 

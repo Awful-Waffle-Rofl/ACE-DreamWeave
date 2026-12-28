@@ -19,8 +19,13 @@ namespace ACE.Server.WorldObjects
         /// intent is to let a player experiment with alternate characters while their primary catches back up
         /// at a relatively similar pace once they return to it.
         ///
-        /// The bank is driven ENTIRELY by an automatic, activity-gated clock - there is no player-facing pause.
-        /// The three states are:
+        /// By default the bank is driven by an automatic, activity-gated clock ("auto mode"). A player may opt out with
+        /// /offlinebonus off (<see cref="OfflineExperienceBonusDisabled"/>); /offlinebonus on returns to auto mode. While
+        /// disabled nothing is spent: no boost and no drain. The bank still FILLS during IDLE time, at the idle rate,
+        /// exactly as an idle opted-in character's would (opted-out combat is stamped as activity, so fighting does
+        /// not fill it) - as do
+        /// offline accrual at login and granted time (AddOfflineBonusSeconds). Opting back in makes the accrued bank
+        /// available. The three automatic states are:
         ///  - OFFLINE: accrues 1:1 (AccrueOfflineBonus, at login).
         ///  - ONLINE and ACTIVE (earning qualifying XP/Luminance, plus a trailing offline_bonus_idle_timeout_seconds
         ///    window after the last one): drains 1:1.
@@ -63,6 +68,23 @@ namespace ACE.Server.WorldObjects
                     RemoveProperty(PropertyFloat.OfflineExperienceBonusRemaining);
                 else
                     SetProperty(PropertyFloat.OfflineExperienceBonusRemaining, value);
+            }
+        }
+
+        /// <summary>
+        /// TRUE if the player has opted out of the offline bonus (/offlinebonus off). Absent from the biota = automatic
+        /// mode (the setter removes the property when false). Deliberately NOT the retired PropertyBool 9051
+        /// (OfflineExperienceBonusPaused), which old biotas may still carry.
+        /// </summary>
+        public bool OfflineExperienceBonusDisabled
+        {
+            get => GetProperty(PropertyBool.OfflineExperienceBonusDisabled) ?? false;
+            set
+            {
+                if (!value)
+                    RemoveProperty(PropertyBool.OfflineExperienceBonusDisabled);
+                else
+                    SetProperty(PropertyBool.OfflineExperienceBonusDisabled, true);
             }
         }
 
@@ -142,8 +164,10 @@ namespace ACE.Server.WorldObjects
             var awayFor = FormatOfflineBonusDuration(offlineBonusLastAccruedSeconds);
             var banked = FormatOfflineBonusDuration(GetOfflineExperienceBonusRemaining());
 
+            var disabledNote = OfflineExperienceBonusDisabled ? " It is disabled; use /offlinebonus on to use it." : "";
+
             Session.Network.EnqueueSend(new GameMessageSystemChat(
-                $"Welcome back - you were away for {awayFor}. Your offline experience bonus bank has been increased to {banked}.",
+                $"Welcome back - you were away for {awayFor}. Your offline experience bonus bank has been increased to {banked}.{disabledNote}",
                 ChatMessageType.Broadcast));
 
             offlineBonusLastAccruedSeconds = 0;
@@ -188,6 +212,15 @@ namespace ACE.Server.WorldObjects
 
             if (!PropertyManager.GetBool("offline_bonus_enabled").Item)
                 return;
+
+            // opted out: nothing is spent (no drain, no transition chat), but idle time still accrues
+            if (OfflineExperienceBonusDisabled)
+            {
+                var accrued = ProjectOptedOutBank(OfflineExperienceBonusRemaining, start, now);
+                if (accrued != OfflineExperienceBonusRemaining)
+                    OfflineExperienceBonusRemaining = accrued;
+                return;
+            }
 
             var (activeSeconds, idleSeconds) = OfflineBonus.SplitOnlineInterval(start, now, OfflineBonusActiveWindowEnd());
 
@@ -260,8 +293,23 @@ namespace ACE.Server.WorldObjects
         }
 
         /// <summary>
+        /// The bank of an opted-out character after the online span [start, now]: active seconds (inside the trailing
+        /// window after the last stamped combat grant) change nothing - no drain - and idle seconds accrue at the
+        /// idle rate, capped like any accrual. Shared by the writing reconcile and the read-side projection so the
+        /// two cannot drift.
+        /// </summary>
+        private double ProjectOptedOutBank(double bank, double start, double now)
+        {
+            var (_, idleSeconds) = OfflineBonus.SplitOnlineInterval(start, now, OfflineBonusActiveWindowEnd());
+            var maxSeconds = PropertyManager.GetLong("offline_bonus_max_seconds", 86400).Item;
+            var idleRate = PropertyManager.GetDouble("offline_bonus_idle_accrual_rate", 1.0).Item;
+
+            return OfflineBonus.Accrue(bank, idleSeconds * idleRate, maxSeconds);
+        }
+
+        /// <summary>
         /// Returns the currently-available banked bonus time, in seconds, without mutating stored state. Applies
-        /// the same active/idle split as <see cref="UpdateOfflineBonus"/>, so this can return a value HIGHER than
+        /// the same active/idle split as <see cref="UpdateOfflineBonus"/> (only idle accrues when opted out), so this can return a value HIGHER than
         /// the stored one - it projects idle accrual forward to the current instant rather than waiting for the
         /// next heartbeat reconcile. Safe to read from any thread (e.g. the combat XP path, which may run off
         /// the player's thread); never writes.
@@ -277,6 +325,10 @@ namespace ACE.Server.WorldObjects
             if (now <= offlineBonusLastCheck)
                 return remaining;
 
+            // opted out: no drain, only the idle part projects as accrual (same helper as UpdateOfflineBonus)
+            if (OfflineExperienceBonusDisabled)
+                return ProjectOptedOutBank(remaining, offlineBonusLastCheck, now);
+
             var (activeSeconds, idleSeconds) = OfflineBonus.SplitOnlineInterval(offlineBonusLastCheck, now, OfflineBonusActiveWindowEnd());
 
             var maxSeconds = PropertyManager.GetLong("offline_bonus_max_seconds", 86400).Item;
@@ -290,7 +342,7 @@ namespace ACE.Server.WorldObjects
         /// TRUE if this character currently has offline bonus time banked and the feature is enabled.
         /// </summary>
         public bool IsOfflineExperienceBonusActive =>
-            PropertyManager.GetBool("offline_bonus_enabled").Item && GetOfflineExperienceBonusRemaining() > 0;
+            PropertyManager.GetBool("offline_bonus_enabled").Item && !OfflineExperienceBonusDisabled && GetOfflineExperienceBonusRemaining() > 0;
 
         /// <summary>
         /// The character's currently-banked offline bonus time formatted for display (e.g. "12h 5m"), for the
@@ -316,6 +368,13 @@ namespace ACE.Server.WorldObjects
         {
             if (amount <= 0 || !PropertyManager.GetBool("offline_bonus_enabled").Item)
                 return amount;
+
+            // opted out: no boost, but combat is still activity, so fighting does not count as idle accrual
+            if (OfflineExperienceBonusDisabled)
+            {
+                Interlocked.Exchange(ref offlineBonusLastEarnUnix, (long)Time.GetUnixTime());
+                return amount;
+            }
 
             // read the bank BEFORE stamping the activity marker below. GetOfflineExperienceBonusRemaining
             // splits [offlineBonusLastCheck, now] against the active window, so if the stamp ran first it
@@ -347,7 +406,7 @@ namespace ACE.Server.WorldObjects
         /// </summary>
         public long PreviewOfflineExperienceBonus(long amount)
         {
-            if (amount <= 0 || !PropertyManager.GetBool("offline_bonus_enabled").Item)
+            if (amount <= 0 || !PropertyManager.GetBool("offline_bonus_enabled").Item || OfflineExperienceBonusDisabled)
                 return amount;
 
             var multiplier = PropertyManager.GetDouble("offline_bonus_multiplier").Item;
@@ -367,6 +426,16 @@ namespace ACE.Server.WorldObjects
             }
 
             var remaining = GetOfflineExperienceBonusRemaining();
+
+            if (OfflineExperienceBonusDisabled)
+            {
+                Session.Network.EnqueueSend(new GameMessageSystemChat(
+                    remaining > 0
+                        ? $"Offline experience bonus: DISABLED with {FormatOfflineBonusDuration(remaining)} banked. Use /offlinebonus on to return it to automatic."
+                        : "Offline experience bonus: DISABLED with nothing banked. Use /offlinebonus on to return it to automatic.",
+                    ChatMessageType.Broadcast));
+                return;
+            }
 
             if (remaining <= 0)
             {
@@ -389,6 +458,53 @@ namespace ACE.Server.WorldObjects
             Session.Network.EnqueueSend(new GameMessageSystemChat(
                 $"Offline experience bonus: +{percent}% to your combat experience and Luminance for the next {FormatOfflineBonusDuration(remaining)}, {state}.",
                 ChatMessageType.Broadcast));
+        }
+
+        /// <summary>
+        /// Player opt-out toggle (/offlinebonus off, /offlinebonus on|auto). Settles the bank up to now under the OLD
+        /// state, flips the flag, re-anchors the reconcile clock, and resets the in-memory activity state on both
+        /// transitions so re-enabling starts idle (auto mode) with no spurious "now active"/"exhausted" ping. No-op (with a
+        /// message) if the feature is disabled server-side or the character is already in the requested state.
+        /// </summary>
+        public void SetOfflineExperienceBonusDisabled(bool disabled)
+        {
+            if (!PropertyManager.GetBool("offline_bonus_enabled").Item)
+            {
+                Session?.Network.EnqueueSend(new GameMessageSystemChat("The offline experience bonus is not enabled on this server.", ChatMessageType.Broadcast));
+                return;
+            }
+
+            if (OfflineExperienceBonusDisabled == disabled)
+            {
+                Session?.Network.EnqueueSend(new GameMessageSystemChat(
+                    disabled ? "Your offline experience bonus is already disabled." : "Your offline experience bonus is already on automatic.",
+                    ChatMessageType.Broadcast));
+                return;
+            }
+
+            // settle the bank up to now under the old state before flipping it
+            UpdateOfflineBonus();
+
+            OfflineExperienceBonusDisabled = disabled;
+            offlineBonusLastCheck = Time.GetUnixTime();
+
+            // both directions: start from "idle, no recent kill" so nothing pings and auto mode resumes cleanly
+            Interlocked.Exchange(ref offlineBonusLastEarnUnix, 0);
+            offlineBonusWasActive = false;
+            offlineBonusWasBanked = OfflineExperienceBonusRemaining > 0;
+
+            if (disabled)
+            {
+                Session?.Network.EnqueueSend(new GameMessageSystemChat(
+                    "Your offline experience bonus is now disabled. Banked time will not be used or drained while you play, but it keeps growing. Use /offlinebonus on to return it to automatic.",
+                    ChatMessageType.Broadcast));
+            }
+            else
+            {
+                Session?.Network.EnqueueSend(new GameMessageSystemChat("Your offline experience bonus is back on automatic.", ChatMessageType.Broadcast));
+                if (Session != null)
+                    ShowOfflineExperienceBonusStatus();
+            }
         }
 
         private static string FormatOfflineBonusDuration(double seconds)

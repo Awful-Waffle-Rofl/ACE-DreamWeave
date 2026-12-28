@@ -64,12 +64,11 @@ namespace ACE.Server.Knots
         // ---- glue ----
 
         /// <summary>
-        /// Creates an unbound Knot of <paramref name="knotLevel"/> and places it in the player's pack. False (and
+        /// Creates a Knot of <paramref name="knotLevel"/> (bound to <paramref name="def"/> when given, else unbound) and places it in the player's pack. False (and
         /// nothing placed, nothing left behind) when the weenie does not create or the pack has no room; the caller
-        /// sends the refusal and must not consume anything. The Pattern completion (KnotSeam.TryCompletePattern)
-        /// binds the Knot right after.
+        /// sends the refusal and must not consume anything.
         /// </summary>
-        internal static bool TryPlaceKnot(Player player, int knotLevel, out WorldObject knot)
+        internal static bool TryPlaceKnot(Player player, int knotLevel, PinnacleDef def, out WorldObject knot)
         {
             knot = WorldObjectFactory.CreateNewWorldObject(KnotItems.KnotWcid);
 
@@ -79,9 +78,16 @@ namespace ACE.Server.Knots
                 return false;
             }
 
-            // Unbound: no PinnacleKey and no entries. Those are set when the Pattern binds it or on its first use.
+            // Unbound until a pinnacle is applied: no PinnacleKey and no entries.
             knot.SetProperty(PropertyInt.KnotLevel, knotLevel);
             knot.Name = KnotItems.KnotName(knotLevel);
+
+            // Bound BEFORE placement when the caller names a pinnacle: the CreateObject the placement sends then carries the
+            // key, name and entries, and nothing is queued for the Knot afterwards. (Property messages are UIQueue and the
+            // create is SmartboxQueue, which the session flushes later, so a property update sent right after a create
+            // reaches the client BEFORE the object exists.)
+            if (def != null)
+                KnotSeam.ApplyBinding(knot, def);
 
             // Placement goes through the ordinary spill path, which never picks the Pouch (Container.TryAddToInventory).
             if (!player.TryCreateInInventoryWithNetworking(knot))

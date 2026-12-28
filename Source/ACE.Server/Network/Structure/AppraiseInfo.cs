@@ -7,6 +7,7 @@ using ACE.Entity.Enum;
 using ACE.Entity.Enum.Properties;
 using ACE.Entity.Models;
 using ACE.Server.Entity;
+using ACE.Server.Entity.AccountVault;
 using ACE.Server.EquipmentMods;
 using ACE.Server.KnotLoot;
 using ACE.Server.Managers;
@@ -231,6 +232,10 @@ namespace ACE.Server.Network.Structure
                 PropertiesString.Add(PropertyString.LongDesc, longDesc);
             }
 
+            // Fighting Mules: an attuned Beast Effigy shows the EXAMINER's account level for its form. Appraisal copy only.
+            if (examiner?.Account != null && MuleFormToken.IsToken(wo))
+                MuleEffigyText.ApplyToAppraisal(PropertiesString, wo, examiner.Account.AccountId, MuleFormName);
+
             if (wo is Container)
             {
                 if (PropertiesInt.ContainsKey(PropertyInt.Value))
@@ -450,6 +455,14 @@ namespace ACE.Server.Network.Structure
 
             BuildFlags();
         }
+
+        /// <summary>
+        /// The donor weenie's name for the effigy level line, from the world cache ONLY (final review M6): appraisal runs on the examiner's
+        /// thread, so it never loads a weenie, the same no-load lookup /mule status uses. A donor that is not cached reads "form &lt;wcid&gt;",
+        /// the text /mule status shows on a miss (Player.ResolveMuleFormName). The account's saved form name is not consulted: that read can
+        /// hit the shard on this thread.
+        /// </summary>
+        internal static string MuleFormName(uint wcid) => Player.ResolveMuleFormName(wcid, Player.MuleFormCacheLookup, null);
 
         /// <summary>
         /// Last word on the Value the identify response reports, after every type-specific mask above.

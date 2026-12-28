@@ -120,6 +120,9 @@ namespace ACE.Server.Knots
 
         public const string KnotReturnToCache = "Your Knot pulls you back to the reward you left behind.";
 
+        /// <summary>The return into a held trial that the World Event shelter spared an entry (PinnacleFight.ShelteredHold).</summary>
+        public const string KnotResumeHeldSpared = "Your Knot pulls you back to your held trial. The World Event spared this entry.";
+
         public const string KnotNoEntriesTrialLost = "Your Knot has no entries left to carry you back. The trial is lost, and the Knot comes apart in your hands.";
 
         /// <summary>A return into a running or held fight spent one entry (owner ruling R1).</summary>
@@ -139,6 +142,7 @@ namespace ACE.Server.Knots
             {
                 case KnotResume.Free:
                 case KnotResume.Owed: return KnotReturnToCache;
+                case KnotResume.SparedHold: return KnotResumeHeldSpared;
                 case KnotResume.Paid: return KnotResumeHeld;
                 default: return KnotEnterArrival;
             }

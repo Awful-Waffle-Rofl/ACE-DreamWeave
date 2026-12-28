@@ -393,13 +393,33 @@ namespace ACE.Server.Tests
             var knight = HurtKnight(run, 0.9);
             var budget = (int)Math.Floor(0.15 * knight.Health.MaxValue);
 
-            long healedA = 0, healedB = 0;
-            var ta = System.Threading.Tasks.Task.Run(() => { for (var i = 0; i < 5000; i++) healedA += knight.ApplyHoldKnightHeal(0.0005, HoldHealSource.Regen, T0, out _); });
-            var tb = System.Threading.Tasks.Task.Run(() => { for (var i = 0; i < 5000; i++) healedB += knight.ApplyHoldKnightHeal(0.0005, HoldHealSource.Regen, T0, out _); });
+            // Only the recorded spend is asserted. The method is for the knight's own landblock thread: the budget is reserved
+            // under a lock, but the health write and its read-back are not, so a returned amount can include the other
+            // healer's.
+            var ta = System.Threading.Tasks.Task.Run(() => { for (var i = 0; i < 5000; i++) knight.ApplyHoldKnightHeal(0.0005, HoldHealSource.Regen, T0, out _); });
+            var tb = System.Threading.Tasks.Task.Run(() => { for (var i = 0; i < 5000; i++) knight.ApplyHoldKnightHeal(0.0005, HoldHealSource.Regen, T0, out _); });
             System.Threading.Tasks.Task.WaitAll(ta, tb);
 
-            Assert.IsTrue(healedA + healedB <= budget, $"healed {healedA + healedB} within the budget {budget}");
-            Assert.AreEqual(healedA + healedB, (long)knight.HoldHealSpentThisWave, "the budget records exactly what was restored");
+            var spent = knight.HoldHealSpentThisWave;
+            Assert.IsTrue(spent > 0, "something was healed");
+            Assert.IsTrue(spent <= budget, $"spent {spent} within the budget {budget}");
+        }
+
+        [TestMethod]
+        public void ApplyHoldKnightHeal_ManyHeals_SpendMatchesReturnedAndHealthGained()
+        {
+            var run = Run(WorldEventHoldTuning.Defaults with { HealBudgetPerWave = 0.15, HealReductionAfterHit = 0 });
+            var knight = HurtKnight(run, 0.9);
+            var budget = (int)Math.Floor(0.15 * knight.Health.MaxValue);
+            var before = knight.Health.Current;
+
+            long healed = 0;
+            for (var i = 0; i < 10000; i++)
+                healed += knight.ApplyHoldKnightHeal(0.0005, HoldHealSource.Regen, T0, out _);
+
+            Assert.AreEqual((long)budget, healed, "every point of the budget is handed out");
+            Assert.AreEqual(healed, (long)knight.HoldHealSpentThisWave, "the budget records exactly what was restored");
+            Assert.AreEqual(healed, (long)knight.Health.Current - before, "the knight gained exactly what was returned");
         }
 
         // ---- source pins (paths no unit test can drive: a Player cannot be built here) --------------------------

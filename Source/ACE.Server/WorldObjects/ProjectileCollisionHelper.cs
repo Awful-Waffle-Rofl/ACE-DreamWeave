@@ -61,6 +61,13 @@ namespace ACE.Server.WorldObjects
                     if (damageEvent != null && damageEvent.HasDamage)
                         worldObject.EnqueueBroadcast(new GameMessageSound(worldObject.Guid, Sound.Collision, 1.0f));
                 }
+                else if (sourceCreature != null && (sourceCreature.RefusesTarget(targetCreature) || TargetLevelGate.RefusesMuleHit(sourceCreature, targetCreature)))
+                {
+                    // Drift Tier level gate: a creature's shot at a target its gate now refuses (raised while the arrow
+                    // flew) lands nothing. damageEvent stays null, so no riders, damage, Dirty Fighting or item procs run,
+                    // and the projectile is removed below like any other. A branch of its own so the monster-missile
+                    // branch below keeps its bare 'sourceCreature != null' condition (MonsterMissileRecipientSourceTests).
+                }
                 else if (sourceCreature != null)
                 {
                     // The player this shot hurts is the creature it STRUCK, never the firer's CURRENT AttackTarget.
@@ -82,6 +89,10 @@ namespace ACE.Server.WorldObjects
                     // a shot at a PLAYER holds its monster-effect riders back until Reflect has decided below:
                     // a bounced shot's DoT, debuff and leech must never reach the player it was aimed at
                     damageEvent = DamageEvent.CalculateDamage(sourceCreature, targetCreature, worldObject, deferOutgoingHitEffects: targetPlayer != null);
+
+                    // one ball of a monster multishot volley carries its share of the weapon's damage (1.0 for every other projectile)
+                    if (damageEvent.HasDamage && worldObject.MultiShotDamageFraction != 1.0f)
+                        damageEvent.Damage *= worldObject.MultiShotDamageFraction;
 
                     // survival arena engagement-stall test: a monster missile reaching a player counts whether it
                     // hit, was evaded or was reflected (see Player.NoteSurvivalEngagement). Keyed on the creature
@@ -183,6 +194,9 @@ namespace ACE.Server.WorldObjects
             worldObject.HitMsg = true;
         }
 
+        /// <summary>Whether a projectile's environment hit feeds its shooter's scenery-hit counter: not for an extra volley ball. Pure.</summary>
+        internal static bool CountsAsMissileMiss(bool projectileCountsTowardMisses) => projectileCountsTowardMisses;
+
         public static void OnCollideEnvironment(WorldObject worldObject)
         {
             if (!worldObject.PhysicsObj.is_active()) return;
@@ -205,7 +219,9 @@ namespace ACE.Server.WorldObjects
                 }
                 else if (worldObject.ProjectileSource is Creature creature)
                 {
-                    creature.MonsterProjectile_OnCollideEnvironment();
+                    // an extra ball of a multishot volley never counts toward the shooter's scenery-hit threshold
+                    if (CountsAsMissileMiss(worldObject.CountsTowardMissileMisses))
+                        creature.MonsterProjectile_OnCollideEnvironment();
                 }
             }
 

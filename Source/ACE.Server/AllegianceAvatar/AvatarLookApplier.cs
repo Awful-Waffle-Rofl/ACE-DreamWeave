@@ -377,6 +377,15 @@ public static class AvatarLookApplier
 
         wo.Biota.PropertiesTextureMap = textures;
         wo.Biota.PropertiesPalette = palettes;
+
+        // Replace, not merge, like Tailoring.CopyObjDescRows: the captured part list belongs to the captured Setup, so the
+        // template's own rows must not survive. A look stored before anim parts were captured (AnimPartsCaptured false)
+        // keeps the template rows, which is what it rendered with when it was stored.
+        if (piece.AnimPartsCaptured)
+        {
+            wo.Biota.PropertiesAnimPart = piece.ObjDescRows.Where(r => r.Kind == AvatarLookRowKind.AnimPart)
+                .Select(r => new PropertiesAnimPart { Index = (byte)r.A, AnimationId = r.B }).ToList();
+        }
     }
 
     private static void StripToCosmetic(WorldObject wo)

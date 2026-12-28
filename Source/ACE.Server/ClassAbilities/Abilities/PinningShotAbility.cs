@@ -92,7 +92,7 @@ namespace ACE.Server.ClassAbilities.Abilities
             DescriptionTemplate = "Your missile volleys and damaging spell projectiles can pin a target in place for " +
                           "{v:class_ability_pinningshot_duration_seconds|num} seconds. A volley rolls once: on a win every arrow " +
                           "that lands pins its target, on a loss none do. A pinned creature can still attack and cast, but its melee, " +
-                          "missile and spell hits on players and combat pets deal {v:class_ability_pinningshot_damage_reduction|pct}% " +
+                          "missile and spell hits on players and combat pets (not mules) deal {v:class_ability_pinningshot_damage_reduction|pct}% " +
                           "less damage while it is pinned and while it is slowed afterwards; damage over time is not reduced. Higher Assess Creature adds to that " +
                           "reduction, by at most {v:class_ability_pinningshot_damage_reduction_affinity_cap|pct} percentage points. " +
                           "A target cannot be pinned again for {v:class_ability_pinningshot_immunity_seconds|num} seconds after a pin ends.",

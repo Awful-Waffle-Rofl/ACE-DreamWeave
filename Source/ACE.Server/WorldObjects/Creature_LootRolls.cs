@@ -147,8 +147,10 @@ namespace ACE.Server.WorldObjects
         /// by OnDeath (which then skips every on-kill reward: killer hooks, kill tasks, death spawn, XP and
         /// luminance) and once by Die (corpse and treasure, death emote, speed-boss and objective-lock reports,
         /// the CreatureKills counter). One predicate, two consumers, so the two halves cannot disagree.
+        /// A Battle army creature that died with no player damage on it (<see cref="IsBattleDeathUnearned"/>, decided once
+        /// per death and cached) is rewardless the same way: the armies killing each other pays nothing.
         /// </summary>
-        internal static bool IsRewardlessDeath(bool isPuzzleAmbush) => isPuzzleAmbush;
+        internal static bool IsRewardlessDeath(bool isPuzzleAmbush, bool isUnearnedBattleDeath) => isPuzzleAmbush || isUnearnedBattleDeath;
 
         /// <summary>
         /// True when this death belongs to the World Events pooled-loot model (world_events_pooled_loot_enabled): the
@@ -163,5 +165,53 @@ namespace ACE.Server.WorldObjects
         /// <summary>The same rule over plain values, so its truth table is testable without a run.</summary>
         internal static bool IsWorldEventPooledDeath(bool hasEventReference, int? runIdStamp, bool runLatchedOn, bool isBoss)
             => hasEventReference && runIdStamp != null && runLatchedOn && !isBoss;
+
+        /// <summary>
+        /// True when this death is a World Events TRASH death that leaves no corpse and banks nothing
+        /// (world_events_trash_corpses_enabled latched off): the event hook's two keys (back-reference AND persisted run
+        /// stamp, so a creature from a finished run is inert), the run's per-run latch, and NOT the run's boss, which
+        /// keeps its normal corpse and loot (never a ground drop; see <see cref="IsWorldEventCorpseRequired"/>). Same boundary as <see cref="IsWorldEventPooledDeath(ACE.Server.WorldEvents.WorldEvent, int?, uint)"/>
+        /// but keyed on the corpseless latch, never on a bank. The two are mutually exclusive by construction (a corpseless
+        /// run never creates a bank). OR-ed into the same corpse local in Die.
+        /// </summary>
+        internal static bool IsWorldEventTrashCorpselessDeath(ACE.Server.WorldEvents.WorldEvent evt, int? runIdStamp, uint creatureGuid)
+            => IsWorldEventTrashCorpselessDeath(evt != null, runIdStamp, evt != null && evt.TrashCorpseless, evt != null && evt.IsPooledLootBoss(creatureGuid));
+
+        /// <summary>The same rule over plain values, so its truth table is testable without a run.</summary>
+        internal static bool IsWorldEventTrashCorpselessDeath(bool hasEventReference, int? runIdStamp, bool runCorpseless, bool isBoss)
+            => hasEventReference && runIdStamp != null && runCorpseless && !isBoss;
+
+        /// <summary>
+        /// True when this death is a World Events creature that has been cut loose from its run and is not the run's boss:
+        /// it was adopted by the spawner (<see cref="WorldEventOwned"/>) but the in-memory back-reference is gone
+        /// (WorldEventSpawner nulls it on every held creature the instant the run enters Rewarding, before the destroy
+        /// is enqueued, so a creature killed in that gap has no run to ask), or it never had one (an npc, an inert
+        /// objective, a generated add). Owner ruling 2026-12-11: event creatures other than the boss leave NOTHING when
+        /// they die, so this death makes no corpse and generates no treasure. The boss and the Battle warlords are
+        /// recorded on the creature itself (<see cref="WorldEventBoss"/>) because the run's boss lookup is unavailable once
+        /// the back-reference is null; they keep their corpse. <paramref name="addKeepsCorpse"/> is the one exception: a
+        /// generated add of a run that is still open and latched corpses ON follows its run's trash rule and keeps the normal
+        /// corpse (the tunable is the owner's switch). Complements <see cref="IsWorldEventTrashCorpselessDeath(bool, int?, bool, bool)"/>,
+        /// which covers the creatures that do hold the reference. OR-ed into the same corpse local in Die.
+        /// </summary>
+        internal static bool IsWorldEventOrphanDeath(bool hasEventReference, bool isEventOwned, bool isRecordedBoss, bool addKeepsCorpse)
+            => !hasEventReference && isEventOwned && !isRecordedBoss && !addKeepsCorpse;
+
+        /// <summary>
+        /// The add exception to <see cref="IsWorldEventOrphanDeath"/>: the add belongs to a run (it was adopted as a generated
+        /// add), that run's creature pass has not run yet, and the run latched world_events_trash_corpses_enabled ON.
+        /// </summary>
+        internal static bool IsWorldEventAddKeepsCorpse(bool hasAddRun, bool runClosed, bool runLatchedCorpsesOn)
+            => hasAddRun && !runClosed && runLatchedCorpsesOn;
+
+        /// <summary>
+        /// True when a creature that reaches CreateCorpse with PropertyBool.NoCorpse set must still get a real corpse instead
+        /// of CreateCorpse's NoCorpse branch, which rolls its treasure and scatters it on the ground (DropLootInWorld): the
+        /// run's boss or a recorded warlord, or a creature of a run that latched corpses ON (its loot is meant to sit in a
+        /// corpse). Trash of a run that never latched, or latched corpseless, is NOT overridden: under the default it dies
+        /// through suppressCorpse before CreateCorpse, and a Rift or Source weenie that ships NoCorpse keeps its intent.
+        /// Every other creature is unchanged.
+        /// </summary>
+        internal static bool IsWorldEventCorpseRequired(bool isRecordedBoss, bool runLatchedCorpsesOn) => isRecordedBoss || runLatchedCorpsesOn;
     }
 }

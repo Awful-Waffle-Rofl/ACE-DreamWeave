@@ -672,7 +672,7 @@ namespace ACE.Server.ThreadDungeons
         /// </summary>
         public static string NewStartGroup() => Guid.NewGuid().ToString("N");
 
-        public bool IsExpired(DateTime nowUtc) => nowUtc >= ExpiresUtc;
+        public bool IsExpired(DateTime nowUtc) => nowUtc >= EffectiveExpiresUtc;
 
         /// <param name="bossWcid">The boss that ACTUALLY entered the world; 0 for none.</param>
         /// <param name="bossWcidIntended">

@@ -61,6 +61,11 @@ public sealed record AvatarLookBody(
 /// <summary>
 /// One worn piece. The look fields are what Tailoring.SetCommonProperties copies (less Name/LongDesc) plus the worn-model
 /// strings; Name is kept for display only (AvatarLookCapture.Describe), it is not part of what is copied onto an NPC.
+/// AnimPartsCaptured is last and optional, like AvatarLookBody.Pose: a look stored before anim-part rows were captured has
+/// no such property, parses as false, and so leaves the rebuilt piece's own template anim-part rows alone (the old
+/// behaviour). A capture sets it true and the applier then REPLACES the piece's rows with the captured ones (possibly none),
+/// which is what keeps a tailored Eye from being rebuilt with its wcid's template mesh swap. It is omitted from the JSON when
+/// false, so an old-shape look serializes byte-for-byte as before and no look Version bump is needed.
 /// </summary>
 public sealed record AvatarLookPiece(
     uint Wcid,
@@ -71,7 +76,8 @@ public sealed record AvatarLookPiece(
     Dictionary<PropertyBool, bool> Bools,
     List<AvatarLookObjDescRow> ObjDescRows,
     string Name,
-    Dictionary<PropertyString, string> Strings)
+    Dictionary<PropertyString, string> Strings,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AnimPartsCaptured = false)
 {
     public bool Equals(AvatarLookPiece other) =>
         other != null
@@ -95,9 +101,12 @@ public enum AvatarLookRowKind
 
     /// <summary>A PropertiesPalette row: A = SubPaletteId, B = Offset, C = Length.</summary>
     Palette = 1,
+
+    /// <summary>A PropertiesAnimPart row: A = Index, B = AnimationId, C = unused (0).</summary>
+    AnimPart = 2,
 }
 
-/// <summary>One instance-level texture-map or palette row, the two kinds Tailoring.CopyObjDescRows copies.</summary>
+/// <summary>One instance-level texture-map, palette or anim-part row, the kinds Tailoring.CopyObjDescRows copies.</summary>
 public sealed record AvatarLookObjDescRow(AvatarLookRowKind Kind, uint A, uint B, uint C);
 
 internal static class AvatarLookEq

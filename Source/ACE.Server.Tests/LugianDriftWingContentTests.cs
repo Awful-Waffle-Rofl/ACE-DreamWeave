@@ -501,12 +501,12 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void Wing_PlacesSixteenRowsInsideItsGuidBand()
+        public void Wing_PlacesEightRowsInsideItsGuidBand()
         {
             var rows = LoadPlacements("drift_lugian_wing.sql");
 
-            Assert.AreEqual(16, rows.Count, "wing row count.");
-            Assert.AreEqual(16, rows.Select(r => r.Guid).Distinct().Count(), "wing guids must be distinct.");
+            Assert.AreEqual(8, rows.Count, "wing row count.");
+            Assert.AreEqual(8, rows.Select(r => r.Guid).Distinct().Count(), "wing guids must be distinct.");
             Assert.IsTrue(rows.All(r => r.Guid >= WingBandLow && r.Guid <= WingBandHigh), "every wing guid must sit in 0x70007E87-0x70007E96.");
 
             foreach (var p in Portals)
@@ -528,7 +528,7 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void Security_TotalsStayNineHonorGuardsAndSixWarriorsAcrossBayAndWing()
+        public void Security_BayKeepsItsGuards_WingHasNone()
         {
             var bay = LoadPlacements("drift_marae_lassel_bay.sql");
             var wing = LoadPlacements("drift_lugian_wing.sql");
@@ -537,10 +537,9 @@ namespace ACE.Server.Tests
 
             Assert.AreEqual(5, bay.Count(Honor), "bay keeps 5 honor guards.");
             Assert.AreEqual(2, bay.Count(Warrior), "bay keeps 2 warriors.");
-            Assert.AreEqual(4, wing.Count(Honor), "wing has 4 honor guards.");
-            Assert.AreEqual(4, wing.Count(Warrior), "wing has 4 warriors.");
-            Assert.AreEqual(9, bay.Concat(wing).Count(Honor), "9 honor guards in total.");
-            Assert.AreEqual(6, bay.Concat(wing).Count(Warrior), "6 warriors in total.");
+            // The owner had the wing's eight guards removed on 2026-12-24.
+            Assert.AreEqual(0, wing.Count(Honor), "wing has no honor guards.");
+            Assert.AreEqual(0, wing.Count(Warrior), "wing has no warriors.");
 
             // The eight rows the split removed from the bay must not come back, and no guid may exist in both units.
             foreach (var g in new long[] { 0x70007EA5, 0x70007EA4, 0x70007E9E, 0x70007E9D, 0x70007E9C, 0x70007E9A, 0x70007E99, 0x70007E97 })
@@ -604,33 +603,6 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void Wing_CitadelGuards_FaceTheMovedPortal()
-        {
-            var rows = LoadPlacements("drift_lugian_wing.sql");
-            var text = File.ReadAllText(FindRealmFile("drift_lugian_wing.sql"));
-            var portal = rows.Single(r => r.Wcid == 1008466);
-
-            // Positions pinned to the owner-feedback layout.
-            var expected = new (long Guid, double X, double Y)[]
-            {
-                (0x70007E8E, 59.0, -41.5), (0x70007E8D, 59.0, -38.5), (0x70007E8C, 57.5, -43.5), (0x70007E8B, 57.5, -36.5),
-            };
-            foreach (var (guid, x, y) in expected)
-            {
-                var g = rows.Single(r => r.Guid == guid);
-                Assert.AreEqual((x, y), (g.X, g.Y), $"0x{guid:X8} position");
-                Assert.AreEqual(0x00070131L, g.Cell, $"0x{guid:X8} hall cell");
-
-                // Facing = the bay's formula toward the portal: theta = atan2(dx, dy), quat (cos(theta/2), 0, 0, -sin(theta/2)).
-                var theta = Math.Atan2(portal.X - g.X, portal.Y - g.Y);
-                var row = Regex.Match(text, @"\(1,\s*0x" + guid.ToString("X8") + @",[^\n]*?,\s*([\d.]+),\s*0,\s*0,\s*(-?[\d.]+),\s*0\)");
-                Assert.IsTrue(row.Success, $"0x{guid:X8} row");
-                Assert.AreEqual(Math.Cos(theta / 2), double.Parse(row.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), 2e-6, $"0x{guid:X8} W");
-                Assert.AreEqual(-Math.Sin(theta / 2), double.Parse(row.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture), 2e-6, $"0x{guid:X8} Z");
-            }
-        }
-
-        [TestMethod]
         public void Portals_AreNamedDriftHillsCitadelAndDriftLugianExcavation()
         {
             StringAssert.Contains(File.ReadAllText(FindWeenieFile(1008466)), "'Drift Hills Citadel') /* Name */");
@@ -665,26 +637,6 @@ namespace ACE.Server.Tests
                 Assert.IsTrue(Regex.IsMatch(text, @"\*/;\s*\n\s*\nINSERT INTO `weenie_properties_string`"), $"{w}: the float table still closes with a semicolon.");
             }
         }
-
-        [TestMethod]
-        public void Wing_EachPortalHasOneMageOneArcherTwoWarriors()
-        {
-            var rows = LoadPlacements("drift_lugian_wing.sql");
-
-            foreach (var p in Portals)
-            {
-                var portal = rows.Single(r => r.Wcid == p.Wcid);
-                var guards = rows.Where(r => r.Wcid == 1001440 || r.Wcid == 1001013 || r.Wcid == 1001441)
-                    .Where(r => rows.Where(o => Portals.Any(pp => pp.Wcid == o.Wcid)).OrderBy(o => Math.Sqrt(Math.Pow(o.X - r.X, 2) + Math.Pow(o.Y - r.Y, 2))).First().Wcid == p.Wcid)
-                    .ToList();
-
-                Assert.AreEqual(1, guards.Count(g => g.Wcid == 1001440), $"{p}: one mage.");
-                Assert.AreEqual(1, guards.Count(g => g.Wcid == 1001013), $"{p}: one archer.");
-                Assert.AreEqual(2, guards.Count(g => g.Wcid == 1001441), $"{p}: two warriors.");
-                Assert.IsTrue(guards.All(g => Math.Sqrt(Math.Pow(g.X - portal.X, 2) + Math.Pow(g.Y - portal.Y, 2)) < 8), $"{p}: guards stand within 8 m of their portal.");
-            }
-        }
-
 
         private static Emote Single(List<Emote> emotes, int category, string quest)
         {

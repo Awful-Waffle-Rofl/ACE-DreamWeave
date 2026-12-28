@@ -300,7 +300,7 @@ namespace ACE.Server.Tests.KnotLoot
         private static string RollSpec(string kind) => kind == "caster" ? "v1|f29=1.15:1.25:0.01" : "v1|f29=1.15:1.25:0.01;f62=1.15:1.25:0.01";
 
         [TestMethod]
-        public void EveryWeapon_RollsDefenseAndOffenseOnEveryDrop_AndOnlyTheArmGuardAlsoTakesObsidianAndTailoring()
+        public void EveryWeapon_RollsDefenseAndOffenseOnEveryDrop_AndOnlyTheArmGuardAlsoTakesObsidian()
         {
             foreach (var r in Rares)
             {
@@ -317,7 +317,8 @@ namespace ACE.Server.Tests.KnotLoot
                     continue;
                 }
 
-                Assert.AreEqual("3", ints[9095], $"{r.Wcid} ModSalvageAllowMask (Tourmaline, Amethyst; refuses Obsidian and other salvage)");
+                // Owner 2026-11-28: the weapons are tailorable too (Tailoring 8) but still refuse Obsidian (4).
+                Assert.AreEqual("11", ints[9095], $"{r.Wcid} ModSalvageAllowMask (Tourmaline, Amethyst, Tailoring; refuses Obsidian and other salvage)");
 
                 Assert.AreEqual("1.04", floats[149], $"{r.Wcid} WeaponMissileDefense");
                 Assert.AreEqual("1.04", floats[150], $"{r.Wcid} WeaponMagicDefense");
@@ -683,6 +684,43 @@ namespace ACE.Server.Tests.KnotLoot
 
             Assert.AreEqual("15", Rows(1008268, "weenie_properties_int")[9095], "the inserted value matches the weenie template");
             Assert.AreEqual(7 | 8, int.Parse(Rows(1008268, "weenie_properties_int")[9095]), "the 11-20 insert (7) plus this update's bit (8) lands on the template");
+        }
+
+        /// <summary>
+        /// Owner 2026-11-28: the 16 fork rare weapons (Voidclaw, three Hive Batons, twelve Harbinger weapons) take tailoring kits.
+        /// Existing items keep their own biota copy of ModSalvageAllowMask, so this shard update must OR the Tailoring bit into
+        /// exactly those 16 wcids' rows, sort after the Arm Guard tailoring update, and insert each weenie's template value.
+        /// </summary>
+        [TestMethod]
+        public void RareWeaponsTailoringMigration_OrsTheTailoringBitIntoTheSixteenWeaponsOnly()
+        {
+            const string name = "2026-11-28-00-Rare-Weapons-Tailoring-Existing-Items.sql";
+            const string armGuard = "2026-11-21-03-Harbinger-Arm-Guard-Tailoring-Existing-Items.sql";
+            var wcids = new uint[] { 1007600, 1007603, 1007604, 1007605, 1008269, 1008270, 1008271, 1008272, 1008273, 1008274, 1008275, 1008276, 1008277, 1008278, 1008279, 1008280 };
+            var path = Path.Combine(Path.GetDirectoryName(ContentDir()), "Database", "Updates", "Shard", name);
+            Assert.IsTrue(File.Exists(path), $"shard update {name} not found at {path}");
+            Assert.IsTrue(string.CompareOrdinal(armGuard, name) < 0, "the weapons update sorts after the Arm Guard tailoring update");
+            var sql = File.ReadAllText(path);
+
+            Assert.AreEqual(1, Regex.Matches(sql, @"\*/").Count, "the migration header comment must close exactly once");
+
+            var body = Regex.Replace(sql, @"/\*.*?\*/", " ", RegexOptions.Singleline).Trim();
+
+            StringAssert.StartsWith(body, "INSERT INTO `biota_properties_int`", "the migration is a single INSERT statement");
+            Assert.AreEqual(1, body.Count(c => c == ';'), "exactly one statement");
+            Assert.IsTrue(body.EndsWith(";"), "the statement ends the file");
+
+            var inList = Regex.Match(body, @"WHERE\s+b\.`weenie_Class_Id`\s+IN\s*\(([^)]*)\)");
+            Assert.IsTrue(inList.Success, "scoped by weenie_Class_Id IN (...)");
+            var listed = inList.Groups[1].Value.Split(',').Select(t => uint.Parse(t.Trim())).ToArray();
+            CollectionAssert.AreEquivalent(wcids, listed, "exactly the 16 weapons (never the Arm Guard 1008268, which has its own update)");
+            Assert.AreEqual(16, listed.Length, "no duplicates");
+
+            StringAssert.Matches(body, new Regex(@"SELECT\s+b\.`id`,\s*9095,\s*11\s+FROM\s+`biota`"), "inserts the template mask where no row exists");
+            StringAssert.Matches(body, new Regex(@"ON DUPLICATE KEY UPDATE\s+`value`\s*=\s*`value`\s*\|\s*8\s*;"), "ORs in the Tailoring bit, keeping the others");
+
+            foreach (var wcid in wcids)
+                Assert.AreEqual("11", Rows(wcid, "weenie_properties_int")[9095], $"{wcid}: the inserted value matches the weenie template");
         }
 
         /// <summary>

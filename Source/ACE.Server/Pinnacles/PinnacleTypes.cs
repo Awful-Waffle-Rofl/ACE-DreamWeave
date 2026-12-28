@@ -215,6 +215,18 @@ namespace ACE.Server.Pinnacles
     /// </summary>
     public sealed record PinnaclePlateFloor(float MinX, float MaxX, float MinY, float MaxY, float BottomZ, float LowestZ, float LiftZ, float TeleportZ);
 
+    /// <summary>
+    /// What the World Event shelter (WorldEvents/WorldEventShelter.cs) says about one fight at one moment, sampled by the fight once per
+    /// tick through <see cref="IPinnacleWorld.SampleShelter"/>. <see cref="Sheltered"/>: the shelter covers this fight's owner (open,
+    /// returning, or closed, a shelter that never covered them is <see cref="None"/>). <see cref="Open"/>: it is open or returning right
+    /// now. <see cref="SecondsSinceClose"/>: how long ago it closed, null while it has not. The fight turns that into its own monotonic
+    /// clock once per tick; the UTC and monotonic clocks are never compared directly.
+    /// </summary>
+    public readonly record struct PinnacleShelterSample(bool Sheltered, bool Open, double? SecondsSinceClose)
+    {
+        public static readonly PinnacleShelterSample None = default;
+    }
+
     public sealed class PinnacleFightConfig
     {
         public double HoldSeconds { get; init; } = 600;

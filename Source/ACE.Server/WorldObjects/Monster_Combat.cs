@@ -24,10 +24,7 @@ namespace ACE.Server.WorldObjects
     /// </summary>
     partial class Creature
     {
-        /// <summary>
-        /// The current attack target for the monster
-        /// </summary>
-        public WorldObject AttackTarget;
+        // AttackTarget is a property in Creature_TargetLevelGate.cs (the Drift Tier level gate's chokepoint A).
 
         /// <summary>
         /// A monster chooses 1 attack height
@@ -161,6 +158,44 @@ namespace ACE.Server.WorldObjects
         }
 
         /// <summary>
+        /// The AiCastOnly filter, pure: a cast-only monster keeps Magic and turns every other pick into null, which
+        /// means skip this attack. Every other monster gets its pick back unchanged.
+        /// </summary>
+        internal static CombatType? CastOnlyAttack(bool castOnly, CombatType chosen) => castOnly && chosen != CombatType.Magic ? null : chosen;
+
+        /// <summary>
+        /// GetNextAttackType through the AiCastOnly filter. Null only for a cast-only monster whose spell roll did not
+        /// fire. With AiCastOnly unset this is GetNextAttackType exactly, with the same random draws in the same order.
+        /// </summary>
+        internal CombatType? SelectAttackType() => CastOnlyAttack(AiCastOnly, GetNextAttackType());
+
+        /// <summary>
+        /// The tick's attack selection (CurrentAttack is null). Returns false when there is no attack this tick, and the
+        /// tick then returns without moving or attacking. Only a cast-only monster can get false: inside the magic
+        /// interval it does not roll at all, and a roll that does not fire (here, or at GetMaxRange's line-of-sight
+        /// reroll or fallback) starts a new interval at RunningTime, so a failed roll costs one magic interval rather
+        /// than a reroll every tick. For every other monster this is the old inline selection, unchanged.
+        /// </summary>
+        internal bool TrySelectNextAttack()
+        {
+            if (AiCastOnly && Timers.RunningTime < NextMagicAttackTime)
+                return false;
+
+            CurrentAttack = SelectAttackType();
+
+            if (CurrentAttack != null)
+                MaxRange = GetMaxRange();
+
+            if (CurrentAttack == null)
+            {
+                PrevAttackTime = Timers.RunningTime;
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
         /// Reads the combat maneuvers table from the DAT file
         /// </summary>
         public void GetCombatTable()
@@ -246,15 +281,21 @@ namespace ACE.Server.WorldObjects
                     // ensure direct los
                     if (!isVisible.Value)
                     {
-                        // reroll attack type
-                        CurrentAttack = GetNextAttackType();
+                        // reroll attack type. Null only for an AiCastOnly monster whose roll did not fire: the
+                        // caller (TrySelectNextAttack) skips the attack, so the range returned is never used
+                        CurrentAttack = SelectAttackType();
+                        if (CurrentAttack == null)
+                            return 0.0f;
                         it++;
 
                         // max iterations to melee?
                         if (it >= 10)
                         {
                             //log.Warn($"{Name} ({Guid}) reached max iterations");
-                            CurrentAttack = NoLineOfSightFallbackAttack(AiAllowedCombatStyle);
+                            // AiCastOnly turns the Melee fallback into null: skip the attack (see the reroll above)
+                            CurrentAttack = CastOnlyAttack(AiCastOnly, NoLineOfSightFallbackAttack(AiAllowedCombatStyle));
+                            if (CurrentAttack == null)
+                                return 0.0f;
 
                             // StubbornMagic casts anyway: it keeps the projectile spell it holds instead of falling to melee
                             if (CurrentAttack == CombatType.Magic)
@@ -471,6 +512,11 @@ namespace ACE.Server.WorldObjects
         /// sites pass DirectHit. See IncomingDamageOrigin.</param>
         public virtual uint TakeDamage(WorldObject source, DamageType damageType, float amount, bool crit = false, IncomingDamageOrigin origin = IncomingDamageOrigin.Secondary)
         {
+            // Drift Tier level gate, the mule side (Fighting Mules I2): a gated creature takes nothing from a mule whose owner is below its
+            // level. Melee, missiles and every other damage source arrive here. Two field reads for every creature that is not gated.
+            if (minPlayerTargetLevel > 0 && TargetLevelGate.RefusesMuleHit(source, this))
+                return 0;
+
             // Open World Threads R12, the damage-intake choke point: melee, missile, cleave, class-ability procs (acid and
             // poison ticks included), thorns and reflect, and pet melee and missile all land here. A player, or a player's
             // pet, standing past an outdoor run's circle deals nothing. One null check for every other creature.
@@ -494,7 +540,7 @@ namespace ACE.Server.WorldObjects
 
             // Allegiance Gauntlet: the Avatar fighter's damage intake cap (max health over fighter_min_death_seconds), the
             // first of its three damage paths. Unchanged after one type test for every other creature.
-            amount = ACE.Server.Avatars.Gauntlet.GauntletAvatarFighter.CapGauntletFighterHit(this, amount);
+            amount = ACE.Server.Avatars.Gauntlet.GauntletAvatarFighter.CapGauntletFighterHit(this, source, amount);
 
             var tryDamage = (int)Math.Round(amount);
 
@@ -545,6 +591,11 @@ namespace ACE.Server.WorldObjects
                 // check below, so the clearing tick still counts. One field read for every other source-less write.
                 ACE.Server.ThreadDungeons.ThreadContributionHook.OnDotTickApplied(this, damage);
             }
+
+            // Allegiance Gauntlet damage totals: a staged DoT tick is counted here, from the health this write removed (after the
+            // ward, clamped to what was left) and BEFORE the death check below. One field read for every other source-less write.
+            if (source == null && P_PendingGauntletDotTick != null)
+                ACE.Server.Avatars.Gauntlet.GauntletHooks.OnDotTickApplied(this, damage);
 
             if (Health.Current <= 0)
             {

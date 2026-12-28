@@ -41,15 +41,39 @@ namespace ACE.Server.WorldObjects
 
         public static List<WorldObject> GenerateWieldedTreasureSets(List<TreasureWielded> items)
         {
-            var curIdx = 0;
             List<WorldObject> results = null;
-            GenerateWieldedTreasureSets(items, ref results, ref curIdx);
+
+            WalkWieldedTreasureSets(items, () => ThreadSafeRandom.Next(0.0f, 1.0f), item =>
+            {
+                var wo = CreateWieldedTreasure(item);
+
+                if (wo != null)
+                {
+                    if (results == null)
+                        results = new List<WorldObject>();
+
+                    results.Add(wo);
+                }
+            });
+
             return results;
         }
 
-        private static void GenerateWieldedTreasureSets(List<TreasureWielded> items, ref List<WorldObject> results, ref int curIdx, bool skip = false)
+        /// <summary>
+        /// The one reading of a wielded-treasure table's set, subset and continuation flags: calls
+        /// <paramref name="onWin"/> for each row that wins, in table order, at the moment it wins.
+        /// <paramref name="nextUnit"/> answers a number in [0, 1). <see cref="GenerateWieldedTreasureSets(List{TreasureWielded})"/>
+        /// passes the server's random source; a caller that needs a repeatable roll (the fighting mule's outfit) passes a seeded one.
+        /// </summary>
+        internal static void WalkWieldedTreasureSets(List<TreasureWielded> items, Func<double> nextUnit, Action<TreasureWielded> onWin)
         {
-            var rng = ThreadSafeRandom.Next(0.0f, 1.0f);
+            var curIdx = 0;
+            WalkWieldedTreasureSets(items, nextUnit, onWin, ref curIdx, false);
+        }
+
+        private static void WalkWieldedTreasureSets(List<TreasureWielded> items, Func<double> nextUnit, Action<TreasureWielded> onWin, ref int curIdx, bool skip)
+        {
+            var rng = nextUnit();
             var probability = 0.0f;
             var rolled = false;
             var continued = false;
@@ -75,7 +99,7 @@ namespace ACE.Server.WorldObjects
                 {
                     if (item.SetStart || probability >= 1.0f)
                     {
-                        rng = ThreadSafeRandom.Next(0.0f, 1.0f);
+                        rng = nextUnit();
                         probability = 0.0f;
                         rolled = false;
                     }
@@ -87,23 +111,15 @@ namespace ACE.Server.WorldObjects
                         rolled = true;
                         skipNext = false;
 
-                        // item roll successful, add to generated list
-                        var wo = CreateWieldedTreasure(item);
-
-                        if (wo != null)
-                        {
-                            if (results == null)
-                                results = new List<WorldObject>();
-
-                            results.Add(wo);
-                        }
+                        // item roll successful
+                        onWin(item);
                     }
                 }
 
                 if (item.HasSubSet)
                 {
                     curIdx++;
-                    GenerateWieldedTreasureSets(items, ref results, ref curIdx, skipNext);
+                    WalkWieldedTreasureSets(items, nextUnit, onWin, ref curIdx, skipNext);
                     continued = true;
                 }
             }

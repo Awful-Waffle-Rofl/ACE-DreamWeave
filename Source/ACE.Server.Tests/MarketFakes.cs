@@ -592,7 +592,12 @@ namespace ACE.Server.Tests
         /// <summary>Current character names by guid, for the granter-name lookup (PlayerManager.FindByGuid in production).</summary>
         public readonly Dictionary<uint, string> CurrentNames = new Dictionary<uint, string>();
 
-        public List<ACE.Database.Models.Shard.AccountVaultGrant> GetGrantsForGrantee(uint granteeCharacterGuid)
+        /// <summary>Character guid to account id (PlayerManager's roster in production). Absent: not known, 0.</summary>
+        public readonly Dictionary<uint, uint> CharacterAccounts = new Dictionary<uint, uint>();
+
+        public uint ResolveCharacterAccountId(uint characterGuid) => CharacterAccounts.TryGetValue(characterGuid, out var account) ? account : 0;
+
+        public List<ACE.Database.Models.Shard.AccountVaultGrant> GetGrantsForGrantee(uint accountId, uint granteeCharacterGuid)
         {
             if (FailGranteeRead)
                 return null;
@@ -600,7 +605,8 @@ namespace ACE.Server.Tests
             if (GranteeReadOverride != null)
                 return GranteeReadOverride(granteeCharacterGuid);
 
-            return Grants.Where(g => g.GranteeCharacterGuid == granteeCharacterGuid).OrderBy(g => g.OwnerAccountId).ToList();
+            return Grants.Where(g => g.GranteeCharacterGuid == granteeCharacterGuid || (accountId != 0 && ResolveCharacterAccountId(g.GranteeCharacterGuid) == accountId))
+                         .OrderBy(g => g.OwnerAccountId).ToList();
         }
 
         public bool TryGetAccess(uint ownerAccountId, VaultActor actor, out VaultAccess access)
@@ -611,17 +617,14 @@ namespace ACE.Server.Tests
                 return false;
 
             // The real rule (AccountVaultStore.TryGetAccess): the owner account has full access; anyone else needs a
-            // grant naming THIS character on THIS owner's store.
+            // grant covering this character's account on THIS owner's store, by the production VaultGrantRules.
             if (actor.AccountId != 0 && actor.AccountId == ownerAccountId)
             {
                 access = VaultAccess.DepositWithdraw;
                 return true;
             }
 
-            var grant = Grants.FirstOrDefault(g => g.OwnerAccountId == ownerAccountId && g.GranteeCharacterGuid == actor.CharacterGuid);
-
-            if (grant != null)
-                access = grant.CanWithdraw ? VaultAccess.DepositWithdraw : VaultAccess.Deposit;
+            access = VaultGrantRules.AccessFor(Grants.Where(g => g.OwnerAccountId == ownerAccountId), actor.CharacterGuid, actor.AccountId, ResolveCharacterAccountId);
 
             return true;
         }

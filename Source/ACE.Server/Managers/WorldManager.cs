@@ -453,7 +453,8 @@ namespace ACE.Server.Managers
             if (olthoiPlayerReturnedToLifestone)
                 session.Player.Location = new Position(session.Player.Sanctuary);
 
-            // DreamWeave opening scene: on a character's first-ever login, route them through the
+            // DreamWeave opening scene (gated by the loom_opening_scene server setting, default OFF
+            // since 2026-12-06; see ShouldRouteToLoom): on a character's first-ever login, route them through the
             // Loom - a per-character-private ephemeral instance of Portal Space (realm 2). Their
             // normal starting Location (the training hall of the starter town they chose) becomes
             // the exit target, stamped as EphemeralRealmExitTo so leaving the Loom lands them
@@ -471,8 +472,8 @@ namespace ACE.Server.Managers
 
             var routedToLoom = false;
 
-            if ((character.TotalLogins == 0 || inLoom) && !session.Player.IsOlthoiPlayer
-                && session.Player.Location != null && RealmManager.GetRealm(LoomRealmId) != null)
+            if (ShouldRouteToLoom(PropertyManager.GetBool("loom_opening_scene").Item, character.TotalLogins, inLoom,
+                session.Player.IsOlthoiPlayer, session.Player.Location != null, RealmManager.GetRealm(LoomRealmId) != null))
             {
                 // on a first login the player's Location IS the hall, and becomes the exit target;
                 // on a resume their Location is the dead Loom instance and the hall is already stamped
@@ -664,7 +665,9 @@ namespace ACE.Server.Managers
             var popup_header = PropertyManager.GetString("popup_header").Item;
             var popup_motd = PropertyManager.GetString("popup_motd").Item;
 
-            if (routedToLoom && session.Player.Location?.RealmID == LoomRealmId)
+            var welcome = DecideWelcomePopup(routedToLoom && session.Player.Location?.RealmID == LoomRealmId, character.TotalLogins, inLoom);
+
+            if (welcome == WelcomePopupKind.Defer)
             {
                 // the welcome popup sends the player off to find the Society Greeter, who is in the
                 // training hall - so it must not arrive while they are still standing in the Loom,
@@ -677,11 +680,12 @@ namespace ACE.Server.Managers
                 // MOTD-only popup below is skipped here rather than sent twice.
                 player.DeferredWelcomePopup = true;
             }
-            else if (character.TotalLogins <= 1)
+            else if (welcome == WelcomePopupKind.SendWelcome)
             {
+                // inLoom: resumed from a dead Loom instance with the scene switched off; the welcome was deferred last time and never seen
                 SendWelcomePopup(session);
             }
-            else if (!string.IsNullOrEmpty(popup_motd))
+            else if (welcome == WelcomePopupKind.MotdOnly && !string.IsNullOrEmpty(popup_motd))
             {
                 session.Network.EnqueueSend(new GameEventPopupString(session, AppendLines(popup_header, popup_motd)));
             }
@@ -706,6 +710,9 @@ namespace ACE.Server.Managers
 
             // Knots: a refund, loss or kill report a pinnacle attempt could not deliver while this character was offline. No-op when none is pending.
             ACE.Server.Knots.KnotPendingEvents.ScheduleApplyOnLogin(session.Player);
+
+            // Drift Tiers: a pending stamp that outlived its run (a crash, a restart, an abort while offline) refunds its tomes. No-op when none is pending.
+            ACE.Server.DriftTiers.DriftTierRefund.ScheduleOnLogin(session.Player);
 
             // Let an under-leveled alt know it is receiving the catch-up bonus. No-op when the feature is
             // disabled or this is already the furthest-along character on the account.
@@ -748,6 +755,33 @@ namespace ACE.Server.Managers
         /// thing they must do there. "DreamWeave" is the name of the portal object (wcid 1000052).
         /// </summary>
         public const string LoomEnterWorldPrompt = "To enter the world, use the DreamWeave object in the middle of the room.";
+
+        /// <summary>
+        /// Whether a login is sent through the Loom opening scene. Pure so the decision can be pinned without a Player.
+        /// Requires the loom_opening_scene setting (default off); then a first-ever login or a resume from inside the
+        /// Loom, never an Olthoi, and only when the player has a Location and the Loom realm is registered.
+        /// </summary>
+        internal static bool ShouldRouteToLoom(bool sceneEnabled, int totalLogins, bool inLoom, bool isOlthoi, bool hasLocation, bool realmRegistered)
+        {
+            return sceneEnabled && (totalLogins == 0 || inLoom) && !isOlthoi && hasLocation && realmRegistered;
+        }
+
+        internal enum WelcomePopupKind { Defer, SendWelcome, MotdOnly }
+
+        /// <summary>
+        /// Which login popup a player gets. Pure so the three-way decision can be pinned without a Player.
+        /// Defer: routed into the Loom and still standing in it. SendWelcome: a first login, or a resume
+        /// from inside the Loom (inLoom) that was not routed back in because the scene is off - that player's
+        /// welcome was deferred last time and never seen. MotdOnly: everyone else.
+        /// </summary>
+        internal static WelcomePopupKind DecideWelcomePopup(bool routedAndInLoom, int totalLogins, bool inLoom)
+        {
+            if (routedAndInLoom)
+                return WelcomePopupKind.Defer;
+            if (totalLogins <= 1 || inLoom)
+                return WelcomePopupKind.SendWelcome;
+            return WelcomePopupKind.MotdOnly;
+        }
 
         /// <summary>
         /// The first-login welcome popup. Normally sent as the player enters the world, but a
@@ -934,6 +968,19 @@ namespace ACE.Server.Managers
             // objects are transient and must be destroyed while the landblocks are still up.
             WorldEventHooks.OnShutdown();
 
+            // Test Your Might: a running contest ends as Cancelled (objects destroyed, zone released, no crates) while the landblocks are still up.
+            ACE.Server.TestYourMight.TestYourMightManager.OnShutdown();
+
+            // Drift Tiers: an armed or running tier ends as Abort (its tomes are refunded) while the landblocks are still up.
+            try
+            {
+                ACE.Server.DriftTiers.DriftTierManager.OnShutdown();
+            }
+            catch (Exception ex)
+            {
+                log.Error("WorldManager: DriftTierManager.OnShutdown() threw", ex);
+            }
+
             // Allegiance Avatars: credit what is queued and hand the last batch to the shard queue while the world
             // thread still owns the state, ahead of the shard drain in ServerManager. Contained: a throw here
             // must not stop WorldActive from clearing.
@@ -1014,6 +1061,27 @@ namespace ACE.Server.Managers
             catch (Exception ex)
             {
                 log.Error("WorldManager.UpdateGameWorld(): GauntletManager.Tick() threw; skipping it this heartbeat", ex);
+            }
+
+            try
+            {
+                // Test Your Might: self-throttled to tickSeconds; takes the world event's hand-off when no contest runs and drives the
+                // one contest (its world-object work is enqueued on the anchor landblock).
+                ACE.Server.TestYourMight.TestYourMightManager.Tick();
+            }
+            catch (Exception ex)
+            {
+                log.Error("WorldManager.UpdateGameWorld(): TestYourMightManager.Tick() threw; skipping it this heartbeat", ex);
+            }
+
+            try
+            {
+                // Drift Tiers: self-rate-limited to once a second; moves an armed tier to Active when its turn-in NPC despawns.
+                ACE.Server.DriftTiers.DriftTierManager.TickLive();
+            }
+            catch (Exception ex)
+            {
+                log.Error("WorldManager.UpdateGameWorld(): DriftTierManager.Tick() threw; skipping it this heartbeat", ex);
             }
             WorldTickProfile.Lap(WorldTickPhase.WorldManagers);
 
@@ -1109,6 +1177,17 @@ namespace ACE.Server.Managers
             catch (Exception ex)
             {
                 log.Error("WorldManager.UpdateGameWorld(): AccountVaultManager.Tick() threw; skipping it this heartbeat", ex);
+            }
+
+            try
+            {
+                // WaffleACE Fighting Mules: saves mule level progress that has sat dirty for mule_level_flush_seconds.
+                // Returns at once when nothing is dirty; otherwise the writes run on a thread-pool thread, never here.
+                ACE.Server.Entity.AccountVault.MuleLevelStore.TickFromHeartbeat(DateTime.UtcNow);
+            }
+            catch (Exception ex)
+            {
+                log.Error("WorldManager.UpdateGameWorld(): MuleLevelStore.TickFromHeartbeat() threw; skipping it this heartbeat", ex);
             }
 
             try

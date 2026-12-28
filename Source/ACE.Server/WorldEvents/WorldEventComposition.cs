@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 
 using ACE.Entity;
+using ACE.Server.WorldEvents.Battle;
 using ACE.Server.WorldEvents.Defs;
 
 namespace ACE.Server.WorldEvents
@@ -163,10 +164,23 @@ namespace ACE.Server.WorldEvents
             }
         }
 
+        /// <summary>
+        /// World Events Battle: the named boss each army sends as its warlord, index 0 = side A (the first composed family), 1 = side B
+        /// (<see cref="WorldEventBattleWarlords.Pick"/>, drawn once at compose time). Null for every goal that is not a Battle.
+        /// </summary>
+        public IReadOnlyList<BossDef> BattleWarlords { get; }
+
+        /// <summary>True when the Battle's warlords came from an admin's --warlords pin rather than the random draw.</summary>
+        public bool WarlordsPinned { get; set; }
+
+        /// <summary>For a pinned Battle whose two warlords carry different rewards and no --reward was given: the line saying side A's was used. Else null.</summary>
+        public string WarlordRewardNote { get; set; }
+
         public WorldEventComposition(SourceThemeDef source, IReadOnlyList<FamilyDef> families, BossDef boss,
             GoalDef goal, RewardDef reward, AnchorDef anchor, Position anchorPosition,
-            WorldEventAxisStore storeSnapshot)
+            WorldEventAxisStore storeSnapshot, IReadOnlyList<BossDef> battleWarlords = null)
         {
+            BattleWarlords = battleWarlords;
             Source = source;
             Families = families == null
                 ? new List<FamilyDef>()
@@ -208,6 +222,40 @@ namespace ACE.Server.WorldEvents
                 DisplayName = displayName,
                 Members = members.OrderBy(m => m.Level).ThenBy(m => m.Wcid).ToList()
             };
+        }
+
+        /// <summary>
+        /// World Events Battle: the warning for a Battle whose two armies share a kin (a pinned --family a,b that pits a kind
+        /// against its own variant; a random draw never does), or null when it is not a Battle, the kins differ, or the
+        /// composition has no store to ask. A warning, never a refusal: the admin pinned it on purpose.
+        /// </summary>
+        public string BattleSameKinWarning()
+        {
+            if (Goal == null || Goal.TypeKind != GoalType.Battle || Families.Count != 2 || StoreSnapshot == null)
+                return null;
+
+            var a = Families[0]?.Id;
+            var b = Families[1]?.Id;
+
+            if (a == null || b == null)
+                return null;
+
+            var kin = StoreSnapshot.KinOf(a);
+
+            return kin == StoreSnapshot.KinOf(b)
+                ? $"warning: both armies are kin '{kin}' ({a} vs {b}); a Battle reads best with a different kin on each side"
+                : null;
+        }
+
+        /// <summary>
+        /// World Events Battle: the start-log text naming each side's warlord (ids only), or null when this run has none.
+        /// </summary>
+        public string BattleWarlordsSummary()
+        {
+            if (BattleWarlords == null || BattleWarlords.Count != 2)
+                return null;
+
+            return $"battle warlords A={BattleWarlords[0]?.Id} ({Families.ElementAtOrDefault(0)?.Id}) B={BattleWarlords[1]?.Id} ({Families.ElementAtOrDefault(1)?.Id})";
         }
 
         /// <summary>

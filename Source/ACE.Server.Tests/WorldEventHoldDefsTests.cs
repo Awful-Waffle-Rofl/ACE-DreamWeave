@@ -270,7 +270,7 @@ namespace ACE.Server.Tests
             var store = WorldEventAxisStore.Parse(null, null, File.ReadAllText(Path.Combine(axes, "goals.json")), null, null);
 
             Assert.AreEqual(0, store.Diagnostics.Count, string.Join(" | ", store.Diagnostics));
-            CollectionAssert.AreEquivalent(new[] { "kill_count", "destroy_source", "kill_boss", "defend_envoys" }, store.Goals.Keys.ToArray());
+            CollectionAssert.AreEquivalent(new[] { "kill_count", "destroy_source", "kill_boss", "defend_envoys", "battle" }, store.Goals.Keys.ToArray());
             Assert.AreEqual(1, store.Goals.Values.Count(g => g.TypeKind == GoalType.Hold), "exactly one shipped goal (defend_envoys) is a Hold goal; the others carry no Hold data");
 
             var killCount = store.Goals["kill_count"];
@@ -292,7 +292,11 @@ namespace ACE.Server.Tests
             Assert.AreEqual(GoalType.KillBoss, boss.TypeKind);
             Assert.AreEqual("The champion still stands.", boss.ProgressTemplate);
 
-            foreach (var goal in store.Goals.Values.Where(g => g.TypeKind != GoalType.Hold))
+            // The Battle goal (World Events Battle P4) carries a battle block instead of a count: no protect block, no Hold data.
+            Assert.IsNull(store.Goals["battle"].Protect, "battle has no protect block");
+            Assert.IsNotNull(store.Goals["battle"].Battle);
+
+            foreach (var goal in store.Goals.Values.Where(g => g.TypeKind != GoalType.Hold && g.TypeKind != GoalType.Battle))
             {
                 Assert.IsNull(goal.Protect, goal.Id + " has no protect block");
                 Assert.AreEqual(0, goal.Count.PlayersFrom, goal.Id);

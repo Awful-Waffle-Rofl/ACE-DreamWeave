@@ -1450,7 +1450,14 @@ namespace ACE.Server.ThreadDungeons
         /// modified template clone), with its Wield-row items resolved from the world weenie cache exactly as the live read does.
         /// </summary>
         internal static CreaturePerHit PerHitOfWeenie(ACE.Entity.Models.Weenie weenie, SpellStripConfig strip)
-            => CreaturePerHit.FromWeenie(weenie, w => DatabaseManager.World.GetCachedWeenie(w),
+            => PerHitOfWeenie(weenie, strip, w => DatabaseManager.World.GetCachedWeenie(w));
+
+        /// <summary>
+        /// <see cref="PerHitOfWeenie(ACE.Entity.Models.Weenie, SpellStripConfig)"/> with the Wield-row item reader supplied: the bakelevel tool answers a
+        /// drift weapon clone (which no world cache holds) from the clone it just built, and every other wcid from the cache.
+        /// </summary>
+        internal static CreaturePerHit PerHitOfWeenie(ACE.Entity.Models.Weenie weenie, SpellStripConfig strip, Func<uint, ACE.Entity.Models.Weenie> weenieOf)
+            => CreaturePerHit.FromWeenie(weenie, weenieOf,
                 new PerHitSpellReader(strip, SpellProjectileCountOf, ArchetypeFactsResolver.LiveProjectileMeanOf));
 
         /// <summary>
@@ -2112,16 +2119,38 @@ namespace ACE.Server.ThreadDungeons
             => beforeUplift ?? beforeStamp ?? liveMax;
 
         /// <summary>
-        /// The perimeter binding for a run creature placed OUTSIDE the normal placement path (an encounter's adds, through
-        /// ThreadEncounterPlaceRequest.BindToRunPerimeter): exactly what TryPlaceOnce applies, via the same
-        /// <see cref="BindToOutdoorPerimeter"/>. A no-op when <paramref name="outdoor"/> is null (a dungeon run). Before EnterWorld.
+        /// The leash binding for a run creature placed OUTSIDE the normal placement path (an encounter's adds, through
+        /// ThreadEncounterPlaceRequest.BindToRunPerimeter): exactly what TryPlaceOnce applies. Outdoors that is
+        /// <see cref="BindToOutdoorPerimeter"/>; when <paramref name="outdoor"/> is null (a dungeon run) it is
+        /// <see cref="RaiseToDefaultHomeRadius"/>. Before EnterWorld.
         /// </summary>
         internal static void BindToRunPerimeter(Creature creature, OutdoorRunPerimeter outdoor, DungeonSpawnPointDef point)
         {
-            if (creature == null || outdoor == null || point == null)
+            if (creature == null)
+                return;
+
+            if (outdoor == null)
+            {
+                RaiseToDefaultHomeRadius(creature);
+                return;
+            }
+
+            if (point == null)
                 return;
 
             BindToOutdoorPerimeter(creature, outdoor, point);
+        }
+
+        /// <summary>
+        /// An indoor run creature leashes no closer than an ordinary monster: a weenie HomeRadius below
+        /// <see cref="Creature.DefaultHomeRadius"/> (1004016 Duskstone Golem carries 15 m for its open-world placements) is raised to it.
+        /// A larger value stays, and a creature with no row already gets the default. Before EnterWorld, because
+        /// Creature.HomeRadiusSq is cached on first read.
+        /// </summary>
+        internal static void RaiseToDefaultHomeRadius(Creature creature)
+        {
+            if (creature?.HomeRadius < Creature.DefaultHomeRadius)
+                creature.HomeRadius = Creature.DefaultHomeRadius;
         }
 
         /// <summary>
@@ -3621,8 +3650,11 @@ namespace ACE.Server.ThreadDungeons
             // Open World Threads (R10, R13, R14): an outdoor run creature is bound to the circle BEFORE EnterWorld. Both
             // HomeRadiusSq and VisualAwarenessRangeSq are cached on first read, and nothing reads them until the creature
             // is in the world, so these writes are what the cache is built from. TetherRadius is deliberately NOT set.
+            // A dungeon creature instead has a short authored leash raised to the normal one.
             if (outdoor != null)
                 BindToOutdoorPerimeter(creature, outdoor, p);
+            else
+                RaiseToDefaultHomeRadius(creature);
 
             PrepareForPlacement(run, creature, entry, plan, observedMaxNonBoss, out var ceilingLowered);
 

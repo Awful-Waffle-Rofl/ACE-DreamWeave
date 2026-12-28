@@ -169,7 +169,7 @@ namespace ACE.Server.Tests
         }
 
         /// <summary>
-        /// has_hammer on GET /v1/materials. Granite is the discriminator on the false side: it is a
+        /// has_hammer on GET /v1/materials. Pine is the discriminator on the false side: it is a
         /// perfectly orderable BAG material with no Hammer, so a flag that was simply always true would
         /// pass every other assertion here.
         /// </summary>
@@ -182,7 +182,7 @@ namespace ACE.Server.Tests
             CollectionAssert.AreEquivalent(SalvageForge.MaterialTable.Keys.Select(m => (int)m).ToList(), flagged);
 
             Assert.IsTrue(MarketSalvageMaterials.HasHammer((int)MaterialType.Tourmaline));
-            Assert.IsFalse(MarketSalvageMaterials.HasHammer((int)MaterialType.Granite));
+            Assert.IsFalse(MarketSalvageMaterials.HasHammer((int)MaterialType.Pine));
 
             // Every row still describes the BAG, whatever has_hammer says.
             foreach (var m in all)
@@ -203,9 +203,9 @@ namespace ACE.Server.Tests
             Assert.AreEqual((uint)Player.MaterialSalvage[(int)MaterialType.Tourmaline], bag.Wcid);
             Assert.AreNotEqual(bag.Wcid, hammer.Wcid, "the two kinds must not resolve to the same wcid");
 
-            // Granite HAS salvage, so this is not the invalid-material case - it is the no-hammer one.
-            Assert.IsTrue(MarketSalvageMaterials.TryGet((int)MaterialType.Granite, MarketBuyOrderKind.SalvageBag, out _));
-            Assert.IsFalse(MarketSalvageMaterials.TryGet((int)MaterialType.Granite, MarketBuyOrderKind.SalvageHammer, out _));
+            // Pine HAS salvage, so this is not the invalid-material case - it is the no-hammer one.
+            Assert.IsTrue(MarketSalvageMaterials.TryGet((int)MaterialType.Pine, MarketBuyOrderKind.SalvageBag, out _));
+            Assert.IsFalse(MarketSalvageMaterials.TryGet((int)MaterialType.Pine, MarketBuyOrderKind.SalvageHammer, out _));
 
             // And a material the market knows no salvage of at all fails for both kinds.
             Assert.IsFalse(MarketSalvageMaterials.TryGet(999, MarketBuyOrderKind.SalvageBag, out _));

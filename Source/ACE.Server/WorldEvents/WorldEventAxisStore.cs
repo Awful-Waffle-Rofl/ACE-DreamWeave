@@ -310,6 +310,9 @@ namespace ACE.Server.WorldEvents
             var bosses = ParseBosses(bossesJson, diagnostics);
             var speciesTables = ParseSpeciesTables(speciesFiles, diagnostics, notes, families);
 
+            // Last, because a boss names families (families.json plus the species tables just registered) and a reward profile.
+            ValidateBossLinks(bosses, rewards, diagnostics);
+
             return new WorldEventAxisStore(sources, randomGroups, families, bosses, goals, rewards, anchors, speciesTables,
                 diagnostics, notes, resolvedFolder);
         }
@@ -501,6 +504,58 @@ namespace ACE.Server.WorldEvents
         }
 
         /// <summary>
+        /// Checks the references a named boss makes to other axes, once every axis is parsed: minionFamilyIds (0 to
+        /// <see cref="WorldEventComposer.MaxComposedFamilies"/> distinct, well-formed ids; an empty or absent list is "none") and
+        /// rewardId (a profile the store loaded; absent is "none"). A boss that points at a missing reward would otherwise silently pay
+        /// the standard crate, so the ENTRY is dropped with a diagnostic - the loud failure is "unknown boss" at the admin command.
+        /// The reward may be missing because ITS profile was dropped (a bad bonus group, say), so the diagnostic says so. Whether a minion
+        /// family exists is NOT checked here: the composer accepts a family from the weenie catalog too, which the store never sees, so
+        /// that test is <see cref="WorldEventComposer.FamilyKnown"/>, run at boot by WorldEventManager (a warning) and at start (a
+        /// refusal). Ids are trimmed and lower-cased, the way the composer reads a request.
+        /// </summary>
+        private static void ValidateBossLinks(Dictionary<string, BossDef> bosses, Dictionary<string, RewardDef> rewards, List<string> diagnostics)
+        {
+            foreach (var boss in bosses.Values.Where(b => b.Kind == BossKind.Named).ToList())
+            {
+                string problem = null;
+
+                boss.MinionFamilyIds ??= new List<string>();
+
+                var ids = boss.MinionFamilyIds.Select(f => f?.Trim().ToLowerInvariant()).ToList();
+
+                if (ids.Count > WorldEventComposer.MaxComposedFamilies)
+                    problem = $"names {ids.Count} minionFamilyIds (at most {WorldEventComposer.MaxComposedFamilies})";
+                else if (ids.Any(f => !IsValidId(f)))
+                    problem = "has a blank or malformed id in minionFamilyIds";
+                else if (ids.Distinct(StringComparer.Ordinal).Count() != ids.Count)
+                    problem = "lists the same family twice in minionFamilyIds";
+
+                if (problem == null && !string.IsNullOrWhiteSpace(boss.RewardId))
+                {
+                    var rewardId = boss.RewardId.Trim().ToLowerInvariant();
+
+                    if (!rewards.ContainsKey(rewardId))
+                        problem = $"has an unknown rewardId '{boss.RewardId}' (that reward profile may itself have been dropped; see the earlier rewards.json diagnostics for '{rewardId}')";
+                    else
+                        boss.RewardId = rewardId;
+                }
+                else if (problem == null)
+                {
+                    boss.RewardId = null;
+                }
+
+                if (problem != null)
+                {
+                    diagnostics.Add($"bosses.json: boss '{boss.Id}' {problem}, dropped");
+                    bosses.Remove(boss.Id);
+                    continue;
+                }
+
+                boss.MinionFamilyIds = ids;
+            }
+        }
+
+        /// <summary>
         /// Parses species/*.json (TECH-DESIGN C15, 2026-08-16). A malformed file, an id that does not match
         /// its file stem, or a missing displayName drops the whole table with a diagnostic; a malformed
         /// individual member (wcid 0, role outside 0..2) drops just that member. Every kept table also
@@ -578,6 +633,12 @@ namespace ACE.Server.WorldEvents
                     }
                 }
 
+                if (table.Kin != null && !IsValidId(table.Kin))
+                {
+                    diagnostics.Add($"species/{fileName}: kin '{table.Kin}' is not lower-case [a-z0-9_], ignored");
+                    table.Kin = null;
+                }
+
                 if (result.ContainsKey(table.Id))
                 {
                     diagnostics.Add($"species/{fileName}: duplicate species id '{table.Id}', later entry dropped");
@@ -630,6 +691,7 @@ namespace ACE.Server.WorldEvents
                         Id = table.Id,
                         DisplayName = table.DisplayName,
                         HueKey = table.HueKey,
+                        Kin = table.Kin,
                         BiomeTags = table.BiomeTags != null ? new List<string>(table.BiomeTags) : new List<string>()
                     };
                 }
@@ -677,10 +739,39 @@ namespace ACE.Server.WorldEvents
                     continue;
                 }
 
+                if (family.Kin != null && !IsValidId(family.Kin))
+                {
+                    diagnostics.Add($"families.json: family '{family.Id}' kin '{family.Kin}' is not lower-case [a-z0-9_], ignored");
+                    family.Kin = null;
+                }
+
                 result[family.Id] = family;
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// The kin group of a family (World Events Battle): the species table's kin, else the families.json entry's kin,
+        /// else the family id itself, lower-cased. Two families with the same kin are variants of one kind, and a random
+        /// Battle will not pit them against each other. Never null for a non-blank id.
+        /// </summary>
+        public string KinOf(string familyId)
+        {
+            if (string.IsNullOrWhiteSpace(familyId))
+                return familyId;
+
+            var id = familyId.Trim();
+
+            string kin = null;
+
+            if (SpeciesTables.TryGetValue(id, out var table) && table != null)
+                kin = table.Kin;
+
+            if (string.IsNullOrWhiteSpace(kin) && Families.TryGetValue(id, out var family) && family != null)
+                kin = family.Kin;
+
+            return (string.IsNullOrWhiteSpace(kin) ? id : kin).ToLowerInvariant();
         }
 
         /// <summary>
@@ -929,14 +1020,7 @@ namespace ACE.Server.WorldEvents
             {
                 var a = protect.ClearArea;
 
-                if (!IsFinite(a.TargetClearance) || a.TargetClearance < 1 || a.TargetClearance > 10
-                    || !IsFinite(a.PortalClearance) || a.PortalClearance < 1 || a.PortalClearance > 10
-                    || !IsFinite(a.PathClearance) || a.PathClearance < 0.5 || a.PathClearance > 5
-                    || !IsFinite(a.MaxPortalShiftDegrees) || a.MaxPortalShiftDegrees < 0 || a.MaxPortalShiftDegrees > 60
-                    || !IsFinite(a.MaxPortalShiftMetres) || a.MaxPortalShiftMetres < 0 || a.MaxPortalShiftMetres > 15
-                    || a.MinPortals < 1 || a.MinPortals > 8
-                    || !IsFinite(a.SearchRadius) || a.SearchRadius < 0 || a.SearchRadius > 100
-                    || !IsFinite(a.IgnoreRadius) || a.IgnoreRadius < 0 || a.IgnoreRadius > 2)
+                if (ClearAreaDef.IsInvalid(a))
                     return "has an invalid protect.clearArea (targetClearance and portalClearance 1 to 10, pathClearance 0.5 to 5, " +
                            "maxPortalShiftDegrees 0 to 60, maxPortalShiftMetres 0 to 15, minPortals 1 to 8, searchRadius 0 to 100, ignoreRadius 0 to 2)";
             }
@@ -1306,6 +1390,17 @@ namespace ACE.Server.WorldEvents
                         diagnostics.Add($"goals.json: goal '{goal.Id}' sets protect.health, which is ignored because protect.undefendedSeconds makes damage time-based; remove it");
                 }
 
+                if (typeKind == GoalType.Battle)
+                {
+                    var battleError = BattleDef.Validate(goal.Battle, goal.MaxDurationSeconds);
+
+                    if (battleError != null)
+                    {
+                        diagnostics.Add($"goals.json: goal '{goal.Id}' {battleError}, dropped");
+                        continue;
+                    }
+                }
+
                 // goals.json townReach (any goal type): a bad block drops the goal, as the contributor's loader did.
                 var reachError = WorldEventTownReach.Validate(goal.TownReach);
 
@@ -1430,6 +1525,12 @@ namespace ACE.Server.WorldEvents
                     diagnostics.Add($"rewards.json: reward '{reward.Id}' has no valid pool entries left, dropped");
                     continue;
                 }
+
+                if (!ValidateBundle(reward, diagnostics))
+                    continue;
+
+                if (!ValidateBonusPickGroups(reward, diagnostics))
+                    continue;
 
                 result[reward.Id] = reward;
             }
@@ -2097,50 +2198,7 @@ namespace ACE.Server.WorldEvents
             for (var i = 0; i < reward.Pool.Count; i++)
             {
                 var entry = reward.Pool[i];
-                string problem = null;
-
-                if (entry == null)
-                    problem = "is null";
-                else if (entry.Wcid == 0 && (entry.Wcids == null || entry.Wcids.Count == 0))
-                    problem = "has neither a wcid nor a wcids list";
-                else if (entry.Wcid != 0 && entry.Wcids != null && entry.Wcids.Count > 0)
-                    problem = "sets both wcid and wcids";
-                else if (entry.Wcids != null && entry.Wcids.Contains(0))
-                    problem = "has a zero inside wcids";
-                else if (entry.ItemMaxLevel.HasValue && (entry.ItemMaxLevel.Value < 1 || entry.ItemMaxLevel.Value > 5))
-                    problem = $"has itemMaxLevel {entry.ItemMaxLevel.Value} outside 1 to 5";
-                else if (entry.Qty < 1)
-                    problem = "has qty below 1";
-                else if (double.IsNaN(entry.Weight) || double.IsInfinity(entry.Weight) || entry.Weight <= 0)
-                    problem = "has a weight that is not above 0";
-                else if (entry.KnotItem != null && entry.KnotItem != RewardPoolEntryDef.KnotPattern && entry.KnotItem != RewardPoolEntryDef.KnotFiber)
-                    problem = $"has an unknown knotItem '{entry.KnotItem}'";
-                else if (entry.KnotItem != null && ((entry.Wcids != null && entry.Wcids.Count > 0) || entry.ItemMaxLevel.HasValue))
-                    problem = "combines knotItem with wcids or itemMaxLevel";
-                else if (entry.KnotItem == RewardPoolEntryDef.KnotPattern && entry.Wcid != ACE.Server.Knots.KnotItems.PatternWcid)
-                    problem = "is knotItem pattern with a wcid that is not the Pattern wcid";
-                else if (entry.KnotItem == RewardPoolEntryDef.KnotFiber && entry.Wcid != ACE.Server.Knots.KnotItems.FiberWcid)
-                    problem = "is knotItem fiber with a wcid that is not the Fiber wcid";
-                else
-                {
-                    var scale = entry.Scale?.Trim().ToLowerInvariant();
-
-                    if (scale != RewardPoolEntryDef.ScaleStack && scale != RewardPoolEntryDef.ScaleChance && scale != RewardPoolEntryDef.ScaleBags)
-                        problem = $"has an unknown scale '{entry.Scale}'";
-                    else
-                    {
-                        entry.Scale = scale;
-
-                        if (scale == RewardPoolEntryDef.ScaleBags && entry.KnotItem != null)
-                            problem = "combines knotItem with scale bags";
-                        else if (scale == RewardPoolEntryDef.ScaleBags && entry.Wcids != null && entry.Wcids.Count > 0)
-                            problem = "is scale bags with a wcids list";
-                        else if (scale == RewardPoolEntryDef.ScaleBags && (entry.BagWcid == null || entry.BagWcid.Value == 0))
-                            problem = "is scale bags with no bagWcid";
-                        else if (scale == RewardPoolEntryDef.ScaleBags && entry.BagsPerUnit < 1)
-                            problem = "is scale bags with bagsPerUnit below 1";
-                    }
-                }
+                var problem = EntryProblem(entry, bundle: false);
 
                 if (problem != null)
                 {
@@ -2153,6 +2211,159 @@ namespace ACE.Server.WorldEvents
 
             return kept;
         }
+
+        /// <summary>
+        /// The first rule an entry breaks, or null when it is valid. Shared by the pool (bundle false: a weight
+        /// above 0 is required, a scale is required) and the bundle (bundle true: weight must be absent or 0,
+        /// scale defaults to "stack", and chance, bags and knotItem are refused because a bundle always pays in full). Normalises
+        /// entry.Scale to lower case as a side effect, as the pool always has.
+        /// </summary>
+        private static string EntryProblem(RewardPoolEntryDef entry, bool bundle)
+        {
+            string problem = null;
+
+            if (entry == null)
+                problem = "is null";
+            else if (entry.Wcid == 0 && (entry.Wcids == null || entry.Wcids.Count == 0))
+                problem = "has neither a wcid nor a wcids list";
+            else if (entry.Wcid != 0 && entry.Wcids != null && entry.Wcids.Count > 0)
+                problem = "sets both wcid and wcids";
+            else if (entry.Wcids != null && entry.Wcids.Contains(0))
+                problem = "has a zero inside wcids";
+            else if (entry.ItemMaxLevel.HasValue && (entry.ItemMaxLevel.Value < 1 || entry.ItemMaxLevel.Value > 5))
+                problem = $"has itemMaxLevel {entry.ItemMaxLevel.Value} outside 1 to 5";
+            else if (entry.Qty < 1)
+                problem = "has qty below 1";
+            else if (bundle && entry.Weight != 0)
+                problem = "has a weight (a bundle entry takes none)";
+            else if (!bundle && (double.IsNaN(entry.Weight) || double.IsInfinity(entry.Weight) || entry.Weight <= 0))
+                problem = "has a weight that is not above 0";
+            else if (entry.KnotItem != null && entry.KnotItem != RewardPoolEntryDef.KnotPattern && entry.KnotItem != RewardPoolEntryDef.KnotFiber)
+                problem = $"has an unknown knotItem '{entry.KnotItem}'";
+            else if (entry.KnotItem != null && ((entry.Wcids != null && entry.Wcids.Count > 0) || entry.ItemMaxLevel.HasValue))
+                problem = "combines knotItem with wcids or itemMaxLevel";
+            else if (entry.KnotItem == RewardPoolEntryDef.KnotPattern && entry.Wcid != ACE.Server.Knots.KnotItems.PatternWcid)
+                problem = "is knotItem pattern with a wcid that is not the Pattern wcid";
+            else if (entry.KnotItem == RewardPoolEntryDef.KnotFiber && entry.Wcid != ACE.Server.Knots.KnotItems.FiberWcid)
+                problem = "is knotItem fiber with a wcid that is not the Fiber wcid";
+            else
+            {
+                var scale = entry.Scale?.Trim().ToLowerInvariant();
+
+                if (bundle && string.IsNullOrEmpty(scale))
+                    scale = RewardPoolEntryDef.ScaleStack;   // a bundle entry defaults to "stack"
+
+                if (scale != RewardPoolEntryDef.ScaleStack && scale != RewardPoolEntryDef.ScaleChance && scale != RewardPoolEntryDef.ScaleBags)
+                    problem = $"has an unknown scale '{entry.Scale}'";
+                else if (bundle && scale != RewardPoolEntryDef.ScaleStack)
+                    problem = $"is scale {scale} in a bundle (a bundle always pays in full, so only stack)";
+                else if (bundle && entry.KnotItem != null)
+                    problem = "is a knotItem in a bundle (a bundle must never underpay, and a knot row can be skipped at open)";
+                else
+                {
+                    entry.Scale = scale;
+
+                    if (scale == RewardPoolEntryDef.ScaleBags && entry.KnotItem != null)
+                        problem = "combines knotItem with scale bags";
+                    else if (scale == RewardPoolEntryDef.ScaleBags && entry.Wcids != null && entry.Wcids.Count > 0)
+                        problem = "is scale bags with a wcids list";
+                    else if (scale == RewardPoolEntryDef.ScaleBags && (entry.BagWcid == null || entry.BagWcid.Value == 0))
+                        problem = "is scale bags with no bagWcid";
+                    else if (scale == RewardPoolEntryDef.ScaleBags && entry.BagsPerUnit < 1)
+                        problem = "is scale bags with bagsPerUnit below 1";
+                }
+            }
+
+            return problem;
+        }
+
+        /// <summary>
+        /// Bundle validation: the fixed items a stamp crate always pays. Unlike the pool, ONE bad entry fails the
+        /// whole list (returns false), because a crate missing part of its fixed bundle must refuse to open
+        /// rather than underpay; the caller drops the whole profile.
+        /// </summary>
+        private static bool ValidateBundle(RewardDef reward, List<string> diagnostics)
+        {
+            if (reward.Bundle == null)
+            {
+                reward.Bundle = new List<RewardPoolEntryDef>();
+                return true;
+            }
+
+            for (var i = 0; i < reward.Bundle.Count; i++)
+            {
+                var entry = reward.Bundle[i];
+                var problem = entry == null ? "is null" : EntryProblem(entry, bundle: true);
+
+                if (problem != null)
+                {
+                    diagnostics.Add($"rewards.json: reward '{reward.Id}' bundle entry {i} {problem}, profile dropped");
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Bonus-pick-group validation: the named groups a crate draws guaranteed items from on top of its pool rolls and bundle.
+        /// Each entry follows the POOL's rules (a weight above 0, a scale), but, like the bundle, ONE bad group or entry fails the list
+        /// (returns false) and the caller drops the whole profile: a crate that promises a present must refuse to exist rather than
+        /// open without one. A group needs a name (unique per profile, case-insensitive), a count of 1 to 10, and at least one entry.
+        /// A missing or null list is empty.
+        /// </summary>
+        private static bool ValidateBonusPickGroups(RewardDef reward, List<string> diagnostics)
+        {
+            if (reward.BonusPickGroups == null)
+                reward.BonusPickGroups = new List<BonusPickGroupDef>();
+
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (var g = 0; g < reward.BonusPickGroups.Count; g++)
+            {
+                var group = reward.BonusPickGroups[g];
+                var label = group == null ? $"bonusPickGroups entry {g}" : $"bonusPickGroups group '{group.Name}'";
+                string problem = null;
+
+                if (group == null)
+                    problem = "is null";
+                else if (string.IsNullOrWhiteSpace(group.Name))
+                    problem = "has no name";
+                else if (!names.Add(group.Name.Trim()))
+                    problem = "repeats a group name";
+                else if (group.Count < 1 || group.Count > 10)
+                    problem = $"has an invalid count {group.Count} (must be 1 to 10)";
+                else if (group.Entries == null || group.Entries.Count == 0)
+                    problem = "has no entries";
+
+                if (problem != null)
+                {
+                    diagnostics.Add($"rewards.json: reward '{reward.Id}' {label} {problem}, profile dropped");
+                    return false;
+                }
+
+                group.Name = group.Name.Trim();
+
+                for (var i = 0; i < group.Entries.Count; i++)
+                {
+                    var entry = group.Entries[i];
+                    var entryProblem = entry == null ? "is null" : EntryProblem(entry, bundle: false);
+
+                    // Like a bundle row, a bonus row must never be skippable: a knot row is skipped at open when no pinnacle is available.
+                    if (entryProblem == null && entry.KnotItem != null)
+                        entryProblem = "is a knotItem in a bonus group (a guaranteed item must never be skippable at open)";
+
+                    if (entryProblem != null)
+                    {
+                        diagnostics.Add($"rewards.json: reward '{reward.Id}' bonusPickGroups group '{group.Name}' entry {i} {entryProblem}, profile dropped");
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
         /// <summary>
         /// WP-15 npc validation, deliberately the same shape as <see cref="ValidateDecor"/>: a bad npc entry
         /// is dressing that failed, so it is dropped on its own with a diagnostic and the theme is always

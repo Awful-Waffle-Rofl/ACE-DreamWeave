@@ -649,6 +649,54 @@ namespace ACE.Server.ThreadDungeons
         public static bool Grant(ThreadDungeonRun run, Player player, string encounterKind)
             => Grant(run, player, encounterKind, 0);
 
+        /// <summary>The most prize rolls a row's prizeRolls key may ask for per winner.</summary>
+        public const int MaxPrizeRolls = 4;
+
+        /// <summary>
+        /// Reads a row's config key "prizeRolls": a whole number from <paramref name="min"/> to <see cref="MaxPrizeRolls"/>.
+        /// Absent yields <paramref name="fallback"/>. Anything else out of range, fractional or not a number is refused
+        /// with <paramref name="error"/>. Pure.
+        /// </summary>
+        internal static bool TryReadPrizeRolls(JsonElement config, int fallback, int min, out int rolls, out string error)
+        {
+            rolls = fallback;
+            error = null;
+
+            if (config.ValueKind != JsonValueKind.Object || !config.TryGetProperty("prizeRolls", out var e))
+                return true;
+
+            if (e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var value) && value >= min && value <= MaxPrizeRolls)
+            {
+                rolls = value;
+                return true;
+            }
+
+            error = $"config.prizeRolls must be a whole number from {min.ToString(System.Globalization.CultureInfo.InvariantCulture)} to {MaxPrizeRolls.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+            return false;
+        }
+
+        /// <summary>
+        /// Pays <paramref name="rolls"/> grants to each winner through <paramref name="grantOnce"/> and returns how many
+        /// were accepted. When the instance is the run's Lure slot, the accepted count is credited to the Lure record
+        /// (ThreadDungeonRun.AddLurePrizes).
+        /// </summary>
+        internal static int GrantRolls<T>(ThreadEncounterInstance instance, IEnumerable<T> winners, int rolls, Func<T, bool> grantOnce)
+        {
+            var granted = 0;
+
+            foreach (var w in winners ?? Enumerable.Empty<T>())
+            {
+                for (var i = 0; i < rolls; i++)
+                {
+                    if (grantOnce(w))
+                        granted++;
+                }
+            }
+
+            instance?.Run?.AddLurePrizes(instance, granted);
+            return granted;
+        }
+
         /// <summary>
         /// <see cref="Grant(ThreadDungeonRun, Player, string)"/> with <paramref name="bonusWaves"/> extra waves of
         /// gamble growth (<see cref="GambleQuantity"/>) applied to the quantities the pick gives. 0 is the plain prize.

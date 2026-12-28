@@ -43,7 +43,7 @@ namespace ACE.Server.Tests
 
             var hook = body.IndexOf("if (lastDamager?.TryGetPetOwnerOrAttacker() is Player resolvePlayer) resolvePlayer.ApplyJewelryResolveCreatureDeath(this);", System.StringComparison.Ordinal);
             var classAbilities = body.IndexOf("killingPlayer.ApplyCreatureDeathClassAbilities(this);", System.StringComparison.Ordinal);
-            var rewardless = body.IndexOf("IsRewardlessDeath(IsPuzzleAmbush)", System.StringComparison.Ordinal);
+            var rewardless = body.IndexOf("IsRewardlessDeath(IsPuzzleAmbush, IsBattleDeathUnearned)", System.StringComparison.Ordinal);
 
             Assert.IsTrue(hook >= 0, "OnDeath must roll Resolve through the pet-owner-aware killer");
             Assert.IsTrue(rewardless >= 0 && hook > rewardless, "a rewardless death grants nothing, Resolve included");

@@ -536,6 +536,18 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
+        public void MapStart_ContestRunning_IsBusy()
+        {
+            // A Test Your Might contest at the last anchor is a wait, not a refusal: the occurrence is kept, not burned.
+            var (result, runId, error) = WorldEventScheduler.MapStart(false, 0, "Test Your Might (Jump) is running; try again when it ends",
+                WorldEventStartRefusal.ContestRunning, 0);
+
+            Assert.AreEqual(WorldEventSchedulerStart.Busy, result);
+            Assert.AreEqual(0u, runId, "no event run is blocking, only a contest");
+            StringAssert.Contains(error, "Test Your Might");
+        }
+
+        [TestMethod]
         [DataRow(WorldEventStartRefusal.Disabled)]
         [DataRow(WorldEventStartRefusal.NoAxes)]
         [DataRow(WorldEventStartRefusal.None)]

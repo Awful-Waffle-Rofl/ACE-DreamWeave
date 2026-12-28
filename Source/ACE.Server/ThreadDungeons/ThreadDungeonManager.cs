@@ -13,6 +13,7 @@ using ACE.Server.Entity.Actions;
 using ACE.Server.Managers;
 using ACE.Server.Managers.Analytics;
 using ACE.Server.Network.GameMessages.Messages;
+using ACE.Server.WorldEvents;
 using ACE.Server.WorldObjects;
 
 using log4net;
@@ -946,6 +947,11 @@ namespace ACE.Server.ThreadDungeons
             var golemHealthMult = ThreadDungeonRun.ClampGolemHealthMult(PropertyManager.GetDouble("dynamic_dungeons_golem_health_mult", ThreadDungeonRun.DefaultGolemHealthMult).Item);
             var golemAuraSeconds = ThreadDungeonRun.ClampGolemAuraSeconds(PropertyManager.GetDouble("dynamic_dungeons_golem_aura_seconds", ThreadDungeonRun.DefaultGolemAuraSeconds).Item);
 
+            // Encounter Lures (ENCOUNTER-LURES-DESIGN 5.3): kill switches beat a Lure. Decided from the values just read, so
+            // no new key; a refused Lure is stamped as owed back and returned by the start's success tail only.
+            var lureAdmission = ThreadEncounterLure.Admit(spec.Lure, encountersEnabled, encountersMaxPerRun, encounterPrizeEnabled, shrineBoonCap,
+                ThreadEncounterPass.StoreSource(), dungeon.Id);
+
             // Open World Threads (R2): the outdoor kill switch and cap, re-checked here because TryStart is the authority
             // (the rotation read them at gem-use time). Read before startLock like every other dial, and only for an
             // outdoor row, so a dungeon start reads nothing new. Explicit fallbacks equal to the shipped defaults.
@@ -1063,6 +1069,10 @@ namespace ACE.Server.ThreadDungeons
                     GolemPickScale = golemPickScale,
                     GolemHealthMult = golemHealthMult,
                     GolemAuraSeconds = golemAuraSeconds,
+                    Lure = lureAdmission.Honored ? spec.Lure : null,
+                    LureReturned = lureAdmission.Honored ? null : spec.Lure,
+                    LureReturnLine = lureAdmission.ReturnLine,
+                    LureReturnReason = lureAdmission.Reason,
                     LazyBufferRing = lazyBufferRing,
                 };
 
@@ -2015,6 +2025,18 @@ namespace ACE.Server.ThreadDungeons
         /// Such a copy can never complete, so this changes only WHEN the same LoadFailed end happens, never whether.
         /// </summary>
         internal static bool ShouldEnd(ThreadDungeonRunState state, bool landblockPresent, bool createCompleted, bool createFaulted, bool playerEverObserved, bool playerPresent, bool lootHeld, bool pvpHeld, TimeSpan sinceStart, TimeSpan sinceCleared, DateTime now, DateTime expiresUtc, out string reason)
+            => ShouldEnd(state, landblockPresent, createCompleted, createFaulted, playerEverObserved, playerPresent, lootHeld, pvpHeld, sheltered: false, sinceStart, sinceCleared, now, expiresUtc, out reason);
+
+        /// <summary>
+        /// The full decision with the World Event shelter (WorldEvents/WorldEventShelter.cs). <paramref name="sheltered"/> is true while
+        /// a shelter that covers the run is open or returning: the run's owner, or a roster member, is away at the event, so branch 1
+        /// (TTL) and branch 4 (cleared and empty) are skipped. Branch 2 (the copy is gone) and branch 3 (load failure) still end it:
+        /// a sheltered copy is kept loaded by ThreadDungeonRun.ResolveUnloadInterval, so a copy that is gone really is gone.
+        /// <paramref name="expiresUtc"/> is the run's EFFECTIVE expiry (ThreadDungeonRun.EffectiveExpiresUtc), original plus the credit
+        /// earned in closed shelters; once the shelter closes (and the tick has credited the run) that is what ends it. Unsheltered, this
+        /// is exactly the overload above.
+        /// </summary>
+        internal static bool ShouldEnd(ThreadDungeonRunState state, bool landblockPresent, bool createCompleted, bool createFaulted, bool playerEverObserved, bool playerPresent, bool lootHeld, bool pvpHeld, bool sheltered, TimeSpan sinceStart, TimeSpan sinceCleared, DateTime now, DateTime expiresUtc, out string reason)
         {
             reason = null;
 
@@ -2024,7 +2046,7 @@ namespace ACE.Server.ThreadDungeons
             // The reason strings are constants rather than literals because DungeonRunTelemetry.EndStateFor
             // maps them onto the analytics end_state vocabulary. Retyping one here and leaving the mapping
             // alone would silently reclassify the run as 'abandoned', which is the mapping's default.
-            if (now >= expiresUtc)
+            if (!sheltered && now >= expiresUtc)
             {
                 reason = DungeonRunTelemetry.EndReasons.Expired;
                 return true;
@@ -2042,7 +2064,7 @@ namespace ACE.Server.ThreadDungeons
                 return true;
             }
 
-            if (state == ThreadDungeonRunState.Cleared && playerEverObserved && !playerPresent && sinceCleared >= ClearedGrace && !lootHeld && !pvpHeld)
+            if (state == ThreadDungeonRunState.Cleared && playerEverObserved && !playerPresent && sinceCleared >= ClearedGrace && !lootHeld && !pvpHeld && !sheltered)
             {
                 reason = DungeonRunTelemetry.EndReasons.ClearedAndEmpty;
                 return true;
@@ -2133,6 +2155,11 @@ namespace ACE.Server.ThreadDungeons
                     continue;
                 }
 
+                // World Event shelter: credit a closed shelter once, then record whether one covers the run right now. Every tick,
+                // before the reap decision, so a run whose shelter closed this second is judged against its credited expiry, and
+                // the landblock heartbeat's idle window (ThreadDungeonRun.UnloadIntervalOverride) sees an opening within a tick.
+                var sheltered = ApplyShelter(run, now);
+
                 var landblock = LandblockManager.GetEphemeralLandblock(run.Instance);
 
                 // The population gate (Open World Threads R22): an outdoor copy is populated only once its primary AND
@@ -2188,7 +2215,7 @@ namespace ACE.Server.ThreadDungeons
                         || LoadedRunLandblocks(run, landblock).Count == ThreadRunGeometry.RunLandblocks(run.Dungeon).Count;
 
                     if (ShouldEnd(state, !RunGroupGone(landblock != null, run.Dungeon?.IsOutdoor == true, state, allMembersLoaded), createCompleted,
-                        state == ThreadDungeonRunState.Starting && !createCompleted && RunCopyCreateFaulted(run, landblock), run.PlayerEverObserved, playerPresent, lootHeld, pvpHeldWindow.HasValue, now - run.StartedUtc, sinceCleared, now, run.ExpiresUtc, out var why))
+                        state == ThreadDungeonRunState.Starting && !createCompleted && RunCopyCreateFaulted(run, landblock), run.PlayerEverObserved, playerPresent, lootHeld, pvpHeldWindow.HasValue, sheltered: sheltered, now - run.StartedUtc, sinceCleared, now, run.EffectiveExpiresUtc, out var why))
                     {
                         EndRun(run, why);
                         continue;
@@ -2200,7 +2227,8 @@ namespace ACE.Server.ThreadDungeons
                 // measuring against right now - the grace while Starting or Active, the loot hold for a held run,
                 // solo or group - and null (no countdown) otherwise.
                 var pvpWindow = run.PvpHeldWindow;
-                var emptyWindow = ThreadDungeonRun.ResolveUnloadInterval(state, run.EmptyGrace, run.IsLootHeld, run.LootHold, pvpWindow.HasValue, pvpWindow ?? TimeSpan.Zero);
+                var shelterWindow = run.ShelterHeldWindow;
+                var emptyWindow = ThreadDungeonRun.ResolveUnloadInterval(state, run.EmptyGrace, run.IsLootHeld, run.LootHold, pvpWindow.HasValue, pvpWindow ?? TimeSpan.Zero, shelterWindow.HasValue, shelterWindow ?? TimeSpan.Zero);
                 if (emptyWindow != null && landblock != null)
                     WarnIfEmptyGraceRunningOut(run, GroupLastActiveUtc(LoadedRunLandblocks(run, landblock).Select(copy => copy.LastActiveUtc)), emptyWindow.Value, now);
 
@@ -2421,6 +2449,35 @@ namespace ACE.Server.ThreadDungeons
         }
 
         /// <summary>
+        /// World Event shelter, once per tick per run (world thread): applies the credit of a shelter that has closed (once, idempotent
+        /// per shelter) and stores on the run whether a shelter covers it now - the copy's held window and the shelter's close, read by
+        /// the landblock heartbeat and the warning ladder. Returns true while the run is sheltered. Free when no shelter has ever opened.
+        /// </summary>
+        internal static bool ApplyShelter(ThreadDungeonRun run, DateTime now)
+        {
+            if (WorldEventShelter.Current == null)
+                return false;
+
+            try
+            {
+                var roster = run.Roster.Select(m => m.Guid);
+
+                var credit = WorldEventShelter.ThreadCredit(run.OwnerGuid, roster, run.StartedUtc, now, out var shelterId);
+                if (shelterId != 0 && run.TryApplyShelterCredit(shelterId, credit))
+                    log.Info($"[DYNDUNGEON] {run} credited {credit.TotalMinutes:0.#} min for the World Event shelter");
+
+                var hold = WorldEventShelter.ThreadHold(run.OwnerGuid, roster, run.EmptyGrace, now);
+                run.SetShelterHeld(hold?.Hold, hold?.CloseUtc);
+                return hold.HasValue;
+            }
+            catch (Exception ex)
+            {
+                log.Error($"[DYNDUNGEON] {run} shelter check threw", ex);
+                return run.IsShelterHeld;
+            }
+        }
+
+        /// <summary>
         /// Warns the run's relevant players who are online and OUTSIDE its copy as the copy's empty window runs out
         /// (owner ruling 2026-09-17: 5m, 2m, 1m, 30s). Called from Tick on the world thread whenever
         /// ThreadDungeonRun.ResolveUnloadInterval gives the copy a window: <paramref name="window"/> is the empty
@@ -2452,7 +2509,7 @@ namespace ACE.Server.ThreadDungeons
             if (recipients.Count == 0)
                 return;
 
-            var remaining = ThreadDungeonRun.GraceRemaining(lastActiveUtc, window, run.ExpiresUtc, now);
+            var remaining = ThreadDungeonRun.GraceRemaining(lastActiveUtc, window, run.EffectiveExpiresUtc, now, run.ShelterCloseUtc);
 
             if (!run.TryAdvanceGraceWarning(remaining))
                 return;
@@ -2482,7 +2539,7 @@ namespace ACE.Server.ThreadDungeons
                 recipient.EnqueueAction(new ActionEventDelegate(() =>
                 {
                     var gem = recipient.GetInventoryItem(gemGuid);
-                    var canReEnter = ThreadDungeonRun.GemCanReEnter(gem != null, gem?.Structure ?? 0, clearedReturn);
+                    var canReEnter = ThreadDungeonRun.GemCanReEnter(run, guid, gem != null, gem?.Structure ?? 0, clearedReturn);
 
                     recipient.Session?.Network.EnqueueSend(new GameMessageSystemChat(ThreadDungeonRun.BuildGraceWarning(dungeonName, remaining, canReEnter, isKeyHolder), ACE.Entity.Enum.ChatMessageType.Broadcast));
                     log.Info($"[DYNDUNGEON] empty-grace warning ({ThreadDungeonRun.FormatRemaining(remaining)} left, gem_sentence={canReEnter}){to} for {runText}");
@@ -2518,9 +2575,14 @@ namespace ACE.Server.ThreadDungeons
             if (LandblockManager.GetEphemeralLandblock(run.Instance) == null)
                 return null;
 
+            // World Event shelter: the run is being held for them while the event runs, and for the return window after it
+            var shelterLine = WorldEventShelter.ThreadLoginLine(run, DateTime.UtcNow);
+            if (shelterLine != null)
+                return shelterLine;
+
             var gem = player.GetInventoryItem(run.GemGuid);
             var clearedSoloReturn = DungeonGemRules.IsClearedSoloReturn(run.IsGroup, state);
-            return ThreadDungeonRun.BuildStillOpenLoginMessage(run.Dungeon?.Name, ThreadDungeonRun.GemCanReEnter(gem != null, gem?.Structure ?? 0, clearedSoloReturn));
+            return ThreadDungeonRun.BuildStillOpenLoginMessage(run.Dungeon?.Name, ThreadDungeonRun.GemCanReEnter(run, player.Guid.Full, gem != null, gem?.Structure ?? 0, clearedSoloReturn));
         }
 
         /// <summary>
@@ -2597,6 +2659,46 @@ namespace ACE.Server.ThreadDungeons
         internal static Position EvictionExit(Player player, ThreadDungeonRun run)
             => player.GetPosition(PositionType.EphemeralRealmExitTo) ?? run.ExitTo ?? player.Sanctuary ?? player.Instantiation;
 
+        /// <summary>Test seam: the live runs the shutdown Lure settle walks. Production is the run registry.</summary>
+        internal static Func<IEnumerable<ThreadDungeonRun>> ShutdownRunSource = () => runs.Values;
+
+        /// <summary>
+        /// Server shutdown, BEFORE players are logged off (ServerManager.ShutdownServer's logoff action, on the world
+        /// thread): every live run whose Lure is still unresolved (pending, converted or fellback, not placed) is lost
+        /// through ThreadEncounterPass.LureLost, so its price is refunded now; the refund is queued on the online owner
+        /// and the logout drain (PlayerManager.SwitchPlayerFromOnlineToOffline) pays it if the queue is discarded. Runs are
+        /// NOT ended here: a run dies with the process, as before. Returns how many Lures it refunded. Never throws.
+        /// </summary>
+        public static int SettleLuresForShutdown()
+        {
+            var settled = 0;
+
+            try
+            {
+                foreach (var run in ShutdownRunSource() ?? Enumerable.Empty<ThreadDungeonRun>())
+                {
+                    try
+                    {
+                        if (ThreadEncounterPass.LureLost(run, ThreadEncounterPass.LureShutdownWhy))
+                            settled++;
+                    }
+                    catch (Exception ex)
+                    {
+                        log.Error($"[DYNDUNGEON] failed to settle the Lure of {run} at shutdown", ex);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                log.Error("[DYNDUNGEON] failed to walk the live runs for the shutdown Lure settle", ex);
+            }
+
+            if (settled > 0)
+                log.Info($"[DYNDUNGEON] shutdown: {settled} unresolved Lure(s) refunded before player logoff");
+
+            return settled;
+        }
+
         /// <summary>The single exit path: marks the run ended, evicts anyone still inside, queues the landblock for destruction, destroys the gem.</summary>
         public static void EndRun(ThreadDungeonRun run, string why)
         {
@@ -2609,6 +2711,18 @@ namespace ACE.Server.ThreadDungeons
             // window in which a landblock thread lands the clearing kill, and the run would be filed as
             // abandoned when the player had just finished it.
             if (run == null || !run.MarkEnded(why, out var priorState)) return;
+
+            // Encounter Lures: a Lure still unplaced is lost, and its price refunded to the owner's bank, BEFORE the
+            // telemetry row is written, so the row never records it pending and carries refunded_notes. Idempotent with the
+            // same call inside ThreadEncounterPass.OnRunEnded below. Guarded: nothing here may stop the eviction.
+            try
+            {
+                ThreadEncounterPass.LureLost(run, ThreadEncounterPass.LureEndedWhy);
+            }
+            catch (Exception ex)
+            {
+                log.Error($"[DYNDUNGEON] failed to settle the Lure of {run}", ex);
+            }
 
             RecordRunTelemetry(run, priorState, why);
 
@@ -2761,6 +2875,9 @@ namespace ACE.Server.ThreadDungeons
                 watch(copy);
         }
 
+        /// <summary>Test seam: where EndRun's finished telemetry row goes. Production is AnalyticsManager.RecordDungeonRun.</summary>
+        internal static Action<ACE.Server.Managers.Analytics.AnalyticsDatabase.DungeonRunRow> RunTelemetrySink = ACE.Server.Managers.Analytics.AnalyticsManager.RecordDungeonRun;
+
         /// <summary>
         /// Files the run's analytics row. Called from EndRun and nowhere else, immediately after the
         /// exactly-once MarkEnded gate, so there is exactly one row per run.
@@ -2790,7 +2907,7 @@ namespace ACE.Server.ThreadDungeons
                 foreach (var member in run.Roster)
                     run.SetMemberLevelEnd(member.Guid, member.IsOwner ? charLevel : PlayerManager.FindByGuid(member.Guid)?.Level ?? 0);
 
-                AnalyticsManager.RecordDungeonRun(DungeonRunTelemetry.BuildRow(run, priorState, why, DateTime.UtcNow, charLevel));
+                RunTelemetrySink(DungeonRunTelemetry.BuildRow(run, priorState, why, DateTime.UtcNow, charLevel));
             }
             catch (Exception ex)
             {

@@ -55,13 +55,16 @@ namespace ACE.Server.Tests
                 dispatcher.Dispose();
         }
 
-        private WebCommandDispatcher Dispatcher(int timeoutMs = 5000)
+        private WebCommandDispatcher Dispatcher(int timeoutMs = 5000, WebCmdHandlerProbe timeoutOnceEntered = null)
         {
             var dispatcher = new WebCommandDispatcher(catalog, info =>
             {
                 Interlocked.Increment(ref resolveCalls);
                 return resolutions.TryGetValue(info, out var resolved) ? resolved : WebCmd.Resolved(InGameOnly);
             }, world, () => Environment.TickCount64, timeoutMs);
+
+            if (timeoutOnceEntered != null)
+                dispatcher.CompletionWait = WebCmd.TimeoutOnceEntered(timeoutOnceEntered);
 
             dispatchers.Add(dispatcher);
             return dispatcher;
@@ -302,16 +305,15 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        [TestCategory("Slow")]
         public void CharacterStartedSlow_200Timeout_RanTrue()
         {
             var probe = Register("slowchar", Character);
             probe.Gate = Gate();
             Register("ping", Web);
 
-            // Long enough that a loaded runner still starts the action before the wait expires; the gated
-            // handler, not the timeout, is what makes this a timeout result.
-            var dispatcher = Dispatcher(timeoutMs: 2000);
+            // The first wait ends as a timeout once the gated handler has been entered, so no real timeout
+            // expires and a loaded runner cannot make the wait end before the action has started.
+            var dispatcher = Dispatcher(timeoutOnceEntered: probe);
 
             var outcome = dispatcher.Run(WebCmd.Admin(), "slowchar");
 
@@ -382,13 +384,12 @@ namespace ACE.Server.Tests
         // ---- single flight and the worker ----
 
         [TestMethod]
-        [TestCategory("Slow")]
         public void CommandBusy_NamesHoldingCommand()
         {
             var slow = Register("slowweb", Web);
             slow.Gate = Gate();
             var ping = Register("ping", Web);
-            var dispatcher = Dispatcher(timeoutMs: 2000);
+            var dispatcher = Dispatcher(timeoutOnceEntered: slow);
 
             var first = dispatcher.Run(WebCmd.Admin(), "slowweb");
             Assert.IsTrue(slow.Entered.Wait(10_000), "the slow handler must have been entered");
@@ -406,13 +407,12 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        [TestCategory("Slow")]
         public void SameAccountConcurrent_409()
         {
             var slow = Register("slowweb", Web);
             slow.Gate = Gate();
             Register("charcmd", Character);
-            var dispatcher = Dispatcher(timeoutMs: 2000);
+            var dispatcher = Dispatcher(timeoutOnceEntered: slow);
 
             Assert.AreEqual("timeout", dispatcher.Run(WebCmd.Admin(), "slowweb").Result);
             Assert.IsTrue(slow.Entered.Wait(10_000), "the slow handler must have been entered");
@@ -425,7 +425,6 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        [TestCategory("Slow")]
         public void LateOutputOfTimedOutRun_NotInAnotherRunsResult()
         {
             var slow = Register("slowweb", Web);
@@ -433,7 +432,7 @@ namespace ACE.Server.Tests
             slow.Body = (s, p) => CommandHandlerHelper.WriteOutputInfo(null, "late line from slowweb");
             var fast = Register("fastweb", Web);
             fast.Body = (s, p) => CommandHandlerHelper.WriteOutputInfo(null, "fast line");
-            var dispatcher = Dispatcher(timeoutMs: 2000);
+            var dispatcher = Dispatcher(timeoutOnceEntered: slow);
 
             var first = dispatcher.Run(WebCmd.Admin(), "slowweb");
             Assert.IsTrue(slow.Entered.Wait(10_000), "the slow handler must have been entered");
@@ -827,13 +826,13 @@ namespace ACE.Server.Tests
         [DataRow("not_in_world")]
         [DataRow("handler_replaced")]
         [DataRow("character_flags")]
-        [TestCategory("Slow")]
         public void Refusals_PostNoAuditLine(string scenario)
         {
             var timeoutMs = 5000;
             var text = "refused";
             var principal = WebCmd.Admin();
             WebCmdHandlerProbe refused = null;
+            WebCmdHandlerProbe holderProbe = null;
 
             switch (scenario)
             {
@@ -851,7 +850,7 @@ namespace ACE.Server.Tests
                     var holder = Register("holder", Web);
                     holder.Gate = Gate();
                     refused = Register("refused", Web);
-                    timeoutMs = 2000;
+                    holderProbe = holder;
                     break;
                 case "no_character":
                     refused = Register("refused", Character);
@@ -880,7 +879,7 @@ namespace ACE.Server.Tests
                     break;
             }
 
-            var dispatcher = Dispatcher(timeoutMs);
+            var dispatcher = Dispatcher(timeoutMs, holderProbe);
 
             if (scenario == "busy")
                 Assert.AreEqual("timeout", dispatcher.Run(WebCmd.Admin(accountId: 7, accountName: "holder-account"), "holder").Result);

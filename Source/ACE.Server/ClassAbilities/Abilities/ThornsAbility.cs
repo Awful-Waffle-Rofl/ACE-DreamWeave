@@ -50,7 +50,7 @@ namespace ACE.Server.ClassAbilities.Abilities
             // class_ability_thorns_max_range, read in Player.ApplyThornsReflect (Player_ClassAbilityCombat).
             DescriptionTemplate = "While you have a shield equipped, creatures within {v:class_ability_thorns_max_range|num} metres " +
                           "that hit you with melee, missiles or spells take damage back, based on your shield's armor level. While " +
-                          "a Runic Ward or Sanguine Ward stands, its shield level adds to that armor level. " +
+                          "a Runic Ward stands, its shield level adds to that armor level. Hits you block or parry reflect too. " +
                           "Shield modifiers and the Critical Strike and Crippling Blow imbues on your shield apply to the reflect, which uses your Damage Rating and can land critical hits.",
             RankTailTemplate = "+{per:class_ability_thorns_percent_per_rank|pct}% of shield armor",
             TunableSourceFiles = new[] { "WorldObjects/Player_ClassAbilityCombat.cs" },

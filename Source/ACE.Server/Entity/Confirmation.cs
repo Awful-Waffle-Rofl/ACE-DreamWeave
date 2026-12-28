@@ -283,6 +283,39 @@ namespace ACE.Server.Entity
         }
     }
 
+    /// <summary>Confirmation for applying a Drift Lock; re-verifies from scratch on the yes.</summary>
+    public class Confirmation_DriftLock : Confirmation
+    {
+        public ObjectGuid SourceGuid;
+        public ObjectGuid TargetGuid;
+
+        public Confirmation_DriftLock(ObjectGuid playerGuid, ObjectGuid sourceGuid, ObjectGuid targetGuid)
+            : base(playerGuid, ConfirmationType.CraftInteraction)
+        {
+            SourceGuid = sourceGuid;
+            TargetGuid = targetGuid;
+        }
+
+        public override void ProcessConfirmation(bool response, bool timeout = false)
+        {
+            var player = Player;
+            if (player == null) return;
+
+            if (!response)
+            {
+                player.SendWeenieError(WeenieError.YouChickenOut);
+                return;
+            }
+
+            var source = player.FindObject(SourceGuid.Full, Player.SearchLocations.LocationsICanMove);
+            var target = player.FindObject(TargetGuid.Full, Player.SearchLocations.LocationsICanMove);
+
+            if (source == null || target == null) return;
+
+            DriftLockApplicator.UseObjectOnTarget(player, source, target, true);
+        }
+    }
+
     public class Confirmation_Fellowship : Confirmation
     {
         public ObjectGuid InviterGuid;

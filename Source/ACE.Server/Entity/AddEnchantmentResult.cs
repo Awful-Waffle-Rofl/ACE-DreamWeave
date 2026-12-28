@@ -104,8 +104,8 @@ namespace ACE.Server.Entity
                         // EnchantmentManager sites carry one. That asymmetry is PRE-EXISTING and is a real
                         // bug (for a DoT this comparison uses a boosted duration BuildEntry never writes).
                         // It is explicitly out of scope; do not harmonize it here.
-                        if (!equip && caster is Player player && CustomAugmentations.HasSpellDurationAug(player.AugmentationIncreasedSpellDuration, player.AugmentationSpellDurationCustom) && !isWeaponSpell)
-                            spellDuration *= CustomAugmentations.SpellDurationMultiplier(player.AugmentationIncreasedSpellDuration, player.AugmentationSpellDurationCustom, CustomAugBroker.SpellDurationBonus);
+                        if (!equip && caster is Player player && CustomAugmentations.HasSpellDurationAug(player.AugmentationIncreasedSpellDuration, player.AugmentationSpellDurationCustom, player.QuestStampBuffDurationBonus) && !isWeaponSpell)
+                            spellDuration *= CustomAugmentations.SpellDurationMultiplier(player.AugmentationIncreasedSpellDuration, player.AugmentationSpellDurationCustom, CustomAugBroker.SpellDurationBonus, player.QuestStampBuffDurationBonus);
 
                         var entryDuration = entry.Duration == -1 ? double.PositiveInfinity : entry.Duration;
 

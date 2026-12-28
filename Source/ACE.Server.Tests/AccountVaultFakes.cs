@@ -901,30 +901,38 @@ namespace ACE.Server.Tests
         /// <summary>Reads of the grantee-keyed grant list, counted apart from <see cref="GrantReads"/>.</summary>
         public int GranteeGrantReads;
 
-        public List<AccountVaultGrant> GetAccountVaultGrantsForGrantee(uint granteeCharacterGuid)
+        public List<AccountVaultGrant> GetAccountVaultGrantsForGrantees(IReadOnlyCollection<uint> granteeCharacterGuids)
         {
             GranteeGrantReads++;
 
             if (FailGrantRead)
                 return null;
 
-            return Grants.Where(g => g.GranteeCharacterGuid == granteeCharacterGuid).OrderBy(g => g.OwnerAccountId).ToList();
+            return Grants.Where(g => granteeCharacterGuids.Contains(g.GranteeCharacterGuid)).OrderBy(g => g.OwnerAccountId).ThenBy(g => g.Id).ToList();
         }
 
-        public bool UpsertAccountVaultGrant(AccountVaultGrant row)
+        /// <summary>A grant write or delete whose rows include this guid fails, and like the real one statement, changes nothing.</summary>
+        public uint FailGrantWriteGuid;
+
+        public bool UpsertAccountVaultGrants(IReadOnlyList<AccountVaultGrant> rows)
         {
             UpsertGrantCalls++;
 
-            var existing = Grants.FirstOrDefault(g =>
-                g.OwnerAccountId == row.OwnerAccountId && g.GranteeCharacterGuid == row.GranteeCharacterGuid);
+            if (rows.Any(r => r.GranteeCharacterGuid == FailGrantWriteGuid))
+                return false;
 
-            if (existing == null)
+            foreach (var row in rows)
             {
-                row.Id = nextRowId++;
-                Grants.Add(row);
-            }
-            else
-            {
+                var existing = Grants.FirstOrDefault(g =>
+                    g.OwnerAccountId == row.OwnerAccountId && g.GranteeCharacterGuid == row.GranteeCharacterGuid);
+
+                if (existing == null)
+                {
+                    row.Id = nextRowId++;
+                    Grants.Add(row);
+                    continue;
+                }
+
                 existing.CanWithdraw = row.CanWithdraw;
                 existing.GranteeCharacterName = row.GranteeCharacterName;
                 existing.GrantedAt = row.GrantedAt;
@@ -940,9 +948,12 @@ namespace ACE.Server.Tests
             return true;
         }
 
-        public int DeleteAccountVaultGrant(uint ownerAccountId, uint granteeCharacterGuid)
+        public int DeleteAccountVaultGrants(uint ownerAccountId, IReadOnlyCollection<uint> granteeCharacterGuids)
         {
-            return Grants.RemoveAll(g => g.OwnerAccountId == ownerAccountId && g.GranteeCharacterGuid == granteeCharacterGuid);
+            if (granteeCharacterGuids.Contains(FailGrantWriteGuid))
+                return 0;
+
+            return Grants.RemoveAll(g => g.OwnerAccountId == ownerAccountId && granteeCharacterGuids.Contains(g.GranteeCharacterGuid));
         }
 
         public bool AddAccountVaultLog(AccountVaultLog row)
@@ -1637,6 +1648,26 @@ namespace ACE.Server.Tests
         /// </summary>
         public Func<WorldObject, WorldObject> MaterializeTransform;
 
+        /// <summary>
+        /// Weenie templates <see cref="GetTemplate"/> answers with. A wcid with no entry answers null, "cannot say",
+        /// which is what a world source with no template lookup answers.
+        /// </summary>
+        public readonly Dictionary<uint, Weenie> Templates = new Dictionary<uint, Weenie>();
+
+        /// <summary>Every wcid <see cref="GetTemplate"/> was asked for, in order.</summary>
+        public readonly List<uint> TemplateLookups = new List<uint>();
+
+        public Weenie GetTemplate(uint weenieClassId)
+        {
+            using (EnterCall())
+            {
+                lock (TemplateLookups)
+                    TemplateLookups.Add(weenieClassId);
+
+                return Templates.TryGetValue(weenieClassId, out var template) ? template : null;
+            }
+        }
+
         public WorldObject MaterializeClass(uint wcid, VaultItemClassOverrides overrides, int? pooledValue)
         {
             using (EnterCall())
@@ -1830,6 +1861,17 @@ namespace ACE.Server.Tests
             accountId = found.accountId;
             return true;
         }
+
+        /// <summary>Account-id lookups made by guid. A character absent from <see cref="Characters"/> is a deleted one: 0.</summary>
+        public int AccountLookups;
+
+        public uint ResolveCharacterAccountId(uint characterGuid)
+        {
+            AccountLookups++;
+            return Characters.Values.FirstOrDefault(c => c.guid == characterGuid).accountId;
+        }
+
+        public bool CharacterExists(uint characterGuid) => Characters.Values.Any(c => c.guid == characterGuid);
 
         // ---- object construction helpers, also used directly by the tests to seed vaults ----
 

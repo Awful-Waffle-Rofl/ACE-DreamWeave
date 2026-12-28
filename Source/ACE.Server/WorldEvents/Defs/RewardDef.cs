@@ -105,6 +105,26 @@ namespace ACE.Server.WorldEvents.Defs
         public List<RewardPoolEntryDef> Pool { get; set; } = new List<RewardPoolEntryDef>();
 
         /// <summary>
+        /// Optional fixed items a crate pays IN ADDITION to its weighted draws, at full quantity
+        /// (WorldEventRewardRoller.Bundle). Entries use the pool's shape except weight (must be absent or 0) and
+        /// scale (defaults to "stack"). Empty, the default, means no bundle and an unchanged profile. Unlike the
+        /// pool, ONE invalid entry drops the whole profile: a crate missing part of its bundle must refuse to open.
+        /// </summary>
+        [JsonPropertyName("bundle")]
+        public List<RewardPoolEntryDef> Bundle { get; set; } = new List<RewardPoolEntryDef>();
+
+        /// <summary>
+        /// Optional named groups of guaranteed bonus items a crate pays IN ADDITION to the pool rolls and the bundle: each group, in array
+        /// order, draws exactly <see cref="BonusPickGroupDef.Count"/> entries from its own weighted list, at the entry's full quantity
+        /// whatever the player's reward multiplier (WorldEventRewardRoller.Roll with a whole-number multiplier). Groups are independent
+        /// of one another. Entries use the pool's shape and rules (a weight above 0, a scale), and unlike the pool ONE invalid group or
+        /// entry drops the whole profile, as for the bundle: a crate that promises a present must not open without one. Empty, the
+        /// default, means no bonus and an unchanged profile (no random draw is made).
+        /// </summary>
+        [JsonPropertyName("bonusPickGroups")]
+        public List<BonusPickGroupDef> BonusPickGroups { get; set; } = new List<BonusPickGroupDef>();
+
+        /// <summary>
         /// Optional 1..10 roll count for a crate: effective rolls = draws - 1 + m (WorldEventRewardCrate.EffectiveRolls),
         /// so a higher tier never pays fewer rolls. Null, the default, rolls m as-is (World Events).
         /// </summary>
@@ -126,5 +146,22 @@ namespace ACE.Server.WorldEvents.Defs
         /// </summary>
         [JsonPropertyName("bonusFinalStageOnly")]
         public bool BonusFinalStageOnly { get; set; }
+    }
+
+    /// <summary>
+    /// One group of <see cref="RewardDef.BonusPickGroups"/>: a name (required, unique per profile, used in diagnostics), how many
+    /// draws it makes per opening, and the weighted list it draws from.
+    /// </summary>
+    public class BonusPickGroupDef
+    {
+        [JsonPropertyName("name")]
+        public string Name { get; set; }
+
+        /// <summary>Draws per opening, 1..10 (default 1).</summary>
+        [JsonPropertyName("count")]
+        public int Count { get; set; } = 1;
+
+        [JsonPropertyName("entries")]
+        public List<RewardPoolEntryDef> Entries { get; set; } = new List<RewardPoolEntryDef>();
     }
 }

@@ -48,7 +48,10 @@ namespace ACE.Server.Tests
         private static DestroySourcePhaseSettings Settings(bool enabled = true, int phases = 10, double soft = 90, double hard = 180, int bank = 1) =>
             new DestroySourcePhaseSettings
             {
-                Enabled = enabled, PhaseCount = phases, QuotaFraction = 0.75, SoftTimeoutSeconds = soft, HardTimeoutSeconds = hard, BankMax = bank
+                Enabled = enabled, PhaseCount = phases, QuotaFraction = 0.75, SoftTimeoutSeconds = soft, HardTimeoutSeconds = hard, BankMax = bank,
+                // These tests pin the earn/bank/timeout rules on their own, so the pacing gap is off (the 30 s default is pinned in
+                // DestroySourcePhaseGapTests); the gap's own behaviour lives there.
+                MinPhaseSeconds = 0
             };
 
         /// <summary>waveCount 4 gives quota ceil(4 x 0.75) = 3.</summary>
@@ -576,6 +579,7 @@ namespace ACE.Server.Tests
             Assert.AreEqual(90.0, d.SoftTimeoutSeconds);
             Assert.AreEqual(180.0, d.HardTimeoutSeconds);
             Assert.AreEqual(1, d.BankMax);
+            Assert.AreEqual(30.0, d.MinPhaseSeconds);
         }
 
         [TestMethod]
@@ -609,11 +613,11 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void Registry_HasTheSixRows_ScopedToDestroySource_WithTheShippedDefaults()
+        public void Registry_HasTheSevenRows_ScopedToDestroySource_WithTheShippedDefaults()
         {
             var rows = WorldEventSettingsRegistry.Default.Rows.Where(r => r.Scope.Equals(WorldEventSettingsRegistry.DestroySourceScope)).ToList();
 
-            Assert.AreEqual(6, rows.Count);
+            Assert.AreEqual(7, rows.Count);
 
             var byKey = rows.ToDictionary(r => r.PropertyName, r => r.CodeDefault);
 
@@ -623,6 +627,7 @@ namespace ACE.Server.Tests
             Assert.AreEqual("90", byKey["world_events_destroy_source_soft_timeout_seconds"]);
             Assert.AreEqual("180", byKey["world_events_destroy_source_hard_timeout_seconds"]);
             Assert.AreEqual("1", byKey["world_events_destroy_source_bank_max"]);
+            Assert.AreEqual("30", byKey["world_events_destroy_source_min_phase_seconds"]);
         }
     }
 }

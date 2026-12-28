@@ -110,7 +110,8 @@ namespace ACE.Database.Models.Shard
     /// <summary>
     /// A sharing grant. Mirrors HousePermission's guid-to-bool shape. CanWithdraw false is
     /// deposit-only. GranteeCharacterName is a snapshot so a revoke listing still names a deleted
-    /// character.
+    /// character. The row names one character and covers every character on that character's account
+    /// (ACE.Server's VaultGrantRules).
     /// </summary>
     public partial class AccountVaultGrant
     {

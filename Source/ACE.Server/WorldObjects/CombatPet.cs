@@ -70,10 +70,16 @@ namespace ACE.Server.WorldObjects
         /// summons never initiate aggro" applies to all casters), unless the owner has /summonaggro on (casters start
         /// fights only by casting; they do not wake monsters).
         /// </summary>
-        private void MarkCasterPet()
+        private void MarkCasterPet() => MarkCasterPet(true);
+
+        /// <summary>
+        /// Puts this pet on the caster brain with an explicit never-initiates flag. Every summoned caster is never-initiates by
+        /// design (<see cref="MarkCasterPet()"/>); the fighting mule is the one caster that starts its own fights, so it passes false.
+        /// </summary>
+        internal void MarkCasterPet(bool neverInitiates)
         {
             IsCasterPet = true;
-            neverInitiatesFlag = true;
+            neverInitiatesFlag = neverInitiates;
         }
 
         public override bool? Init(Player player, PetDevice petDevice, PetSummonSource source, bool spawnStagger = false)
@@ -263,12 +269,38 @@ namespace ACE.Server.WorldObjects
         /// </summary>
         public override uint TakeDamage(WorldObject source, DamageType damageType, float amount, bool crit = false, IncomingDamageOrigin origin = IncomingDamageOrigin.Secondary)
         {
+            // Drift Tier level gate, chokepoint C (pet side): a gated creature (or its projectile) never damages a pet whose owner
+            // is below its level - melee, arrows, damage riders, reflect and riposte arrive here (enchantment DoT ticks are
+            // gated per caster in EnchantmentManager). A combat pet is
+            // the only non-player the gate can refuse (TargetLevelGate.AnswerableLevel), so this override, not the base
+            // Creature.TakeDamage every monster hit runs, carries it. First, so a refused hit reads nothing of the owner.
+            if (TargetLevelGate.RefusesHit(source, this))
+                return 0;
+
+            // Fighting Mules (owner ruling 2026-12-17): no player ever damages a combat mule, by ANY route that names a player as the source:
+            // melee and its cleave swings, arrows and multi-shot, damage riders, thorns and reflect returns, class-ability strikes, a player's
+            // projectile. This is the single strongest chokepoint on the Creature.TakeDamage path; the vital writes that bypass it have their
+            // own refusals (SpellProjectile.DamageTarget, EnchantmentManager.ApplyDamageTick, the direct-cast gate). Monster and mule damage
+            // to a mule is untouched. Nothing is recorded, so a refused hit leaves no damage history and no kill credit.
+            if (FightingMule.RefusesPlayerHarm(source, this))
+                return 0;
+
             // Hunter's Echo: no Soul Tether (it is not the owner's summon); the owner-equivalent armor, resistance and
             // damage resist rating snapshot instead (CombatPet_HuntersEcho.SnapshotHuntersEchoDefenses)
             if (IsHuntersEcho)
             {
                 if (amount > 0.0f)
                     amount *= HuntersEchoPhysicalMitigation(damageType);
+
+                return base.TakeDamage(source, damageType, amount, crit, origin);
+            }
+
+            // Fighting Mules: not the owner's summon, so no Soul Tether (design rule 12: pet-buff class abilities do not apply to the mule)
+            if (this is FightingMule)
+            {
+                // a mule that takes a hit is fighting: its owner cannot swap it for a fresh one (MuleCombatLockout)
+                if (amount > 0.0f && source != null)
+                    P_PetOwner?.StampMuleCombat(ACE.Common.Time.GetUnixTime());
 
                 return base.TakeDamage(source, damageType, amount, crit, origin);
             }
@@ -293,6 +325,16 @@ namespace ACE.Server.WorldObjects
             {
                 if (P_PetOwner != null && ReferenceEquals(P_PetOwner.HuntersEcho, this))
                     P_PetOwner.HuntersEcho = null;
+
+                RemovalReason ??= "death";
+
+                return base.OnDeath(lastDamager, damageType, criticalHit);
+            }
+
+            // Fighting Mules: not a summon slot pet, so it never arms Soul Tether; its own end (the resummon block, the owner link)
+            if (this is FightingMule mule)
+            {
+                mule.OnMuleDied();
 
                 RemovalReason ??= "death";
 
@@ -329,7 +371,7 @@ namespace ACE.Server.WorldObjects
             var neverInitiates = NeverInitiates;
 
             var current = AttackTarget as Creature;
-            var currentValid = current != null && !current.IsDead && IsVisibleTarget(current)
+            var currentValid = current != null && !current.IsDead && HoldsVisibleTarget(current)
                 && PetEngagement.HoldsCurrentTarget(neverInitiates, current, P_PetOwner);
 
             var owner = FollowLeader;
@@ -364,11 +406,32 @@ namespace ACE.Server.WorldObjects
             // turning toward the new target. Not for a caster pet: holding a target does not mean it acts on
             // it (every spell may be Redundant there, and then it follows), so TickCaster ends the follow itself
             // exactly when it starts a cast or a chase - stopping here would cancel that follow every tick.
-            if (AttackTarget != null && !IsCasterPet)
+            if (AttackTarget != null && !RunsCasterBrain)
                 StopFollowingOwner();
 
             CheckTargetReachable();
         }
+
+        /// <summary>
+        /// Whether HandleFindTarget still counts <paramref name="current"/> as a target this pet holds: in its visible-target set, which for
+        /// a combat pet is monsters only. A fighting mule overrides it to hold a hostile mule too (mules are never in that set).
+        /// </summary>
+        protected virtual bool HoldsVisibleTarget(Creature current) => IsVisibleTarget(current);
+
+        /// <summary>
+        /// True when <paramref name="creature"/> is an enemy this pet fights by a rule that does not run through its visible-target set (a
+        /// fighting mule's duel opponent). False for every other pet, so nothing changes for them.
+        /// </summary>
+        internal virtual bool IsDuelOpponent(Creature creature) => false;
+
+        /// <summary>
+        /// Adds this pet's duel opponents to the creatures the caster brain weighs as enemies (a fighting mule adds the hostile mules in
+        /// duel range, which are not in its visible targets). The same list back for every other pet.
+        /// </summary>
+        protected virtual List<Creature> WithDuelOpponents(List<Creature> visible) => visible;
+
+        /// <summary>True while <paramref name="creature"/> was dropped as unreachable and its ignore window has not ended.</summary>
+        internal bool IsIgnoredAsUnreachable(Creature creature) => unreachableTargets.IsIgnored(creature.Guid.Full, Timers.RunningTime);
 
         /// <summary>
         /// The unreachable-target rule (PetTargetReachTracker). Samples every tick the pet has a target.
@@ -435,18 +498,24 @@ namespace ACE.Server.WorldObjects
                 return false;
 
             // the same cylinder distance GetDistanceToTarget measures for the MaxChaseRange cancel in Movement()
-            return GetCylinderDistance(candidate) < MaxChaseRange;
+            return GetCylinderDistance(candidate) < MaxChaseRange && AssistTargetInSight(candidate);
         }
 
+        /// <summary>
+        /// A subclass's extra test on the one owner-assist candidate, asked last (after every cheap test). True for every pet but a fighting
+        /// mule, which needs line of sight to it.
+        /// </summary>
+        protected virtual bool AssistTargetInSight(Creature candidate) => true;
+
         /// <summary>Moves this pet onto a new target from whatever it was doing (see AbandonCurrentApproach).</summary>
-        private void SwitchAttackTarget(Creature target)
+        protected void SwitchAttackTarget(Creature target)
         {
             AbandonCurrentApproach();
             AttackTarget = target;
         }
 
         /// <summary>Drops a dead target when no replacement is in range, so the next tick takes the idle branch.</summary>
-        private void DropAttackTarget()
+        protected void DropAttackTarget()
         {
             AbandonCurrentApproach();
             AttackTarget = null;
@@ -459,7 +528,7 @@ namespace ACE.Server.WorldObjects
         /// already scheduled by MeleeAttack still lands on the target it was swung at (its closure captured
         /// that target); PetAssistTargeting.Decide defers a switch until such an animation has finished.
         /// </summary>
-        private void AbandonCurrentApproach()
+        protected void AbandonCurrentApproach()
         {
             if (IsMoving || IsTurning)
                 CancelPhysicsMoveTo();
@@ -480,20 +549,31 @@ namespace ACE.Server.WorldObjects
                 return false;
             }
 
-            // get nearest monster
-            var nearest = BuildTargetDistance(nearbyMonsters, true);
+            var picked = PickNearestMonster(nearbyMonsters);
 
-            if (nearest[0].Distance > VisualAwarenessRangeSq)
+            if (picked == null)
             {
-                //Console.WriteLine($"{Name}.FindNextTarget(): next object out-of-range (dist: {Math.Round(Math.Sqrt(nearest[0].Distance))})");
+                //Console.WriteLine($"{Name}.FindNextTarget(): next object out-of-range");
                 return false;
             }
 
-            AttackTarget = nearest[0].Target;
+            AttackTarget = picked;
 
             //Console.WriteLine($"{Name}.FindNextTarget(): {AttackTarget.Name}");
 
             return true;
+        }
+
+        /// <summary>
+        /// The nearest of <paramref name="candidates"/> (already through AcceptsPetTarget) inside VisualAwarenessRangeSq, or null. A fighting
+        /// mule overrides it to add its line-of-sight test at pick time, nearest first and capped (FightingMule.PickNearestMonster).
+        /// </summary>
+        protected virtual Creature PickNearestMonster(List<Creature> candidates)
+        {
+            // get nearest monster
+            var nearest = BuildTargetDistance(candidates, true);
+
+            return nearest[0].Distance > VisualAwarenessRangeSq ? null : nearest[0].Target;
         }
 
         /// <summary>
@@ -540,7 +620,7 @@ namespace ACE.Server.WorldObjects
         /// asleep) during the wind-up, and an arrow landing then would wake it. Every other pet always may.
         /// </summary>
         internal bool MayLooseAt(WorldObject target) =>
-            !NeverInitiates || (target is Creature monster && PetEngagement.IsEngagedWithOwner(monster, P_PetOwner));
+            !NeverInitiates || (target is Creature monster && PetEngagement.IsFightingOwnersSide(monster, P_PetOwner));
 
         /// <summary>
         /// Custom Summons Tank (PropertyFloat 9021): seconds between taunt pulses, 0 for every other pet. Cached
@@ -560,7 +640,7 @@ namespace ACE.Server.WorldObjects
             if (!IsPetTargetCandidate(creature))
                 return false;
 
-            return !neverInitiates || PetEngagement.IsEngagedWithOwner(creature, P_PetOwner);
+            return !neverInitiates || PetEngagement.IsFightingOwnersSide(creature, P_PetOwner);
         }
 
         /// <summary>

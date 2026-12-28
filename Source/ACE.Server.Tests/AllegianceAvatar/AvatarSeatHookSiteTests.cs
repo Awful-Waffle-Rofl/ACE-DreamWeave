@@ -39,6 +39,22 @@ namespace ACE.Server.Tests.Avatars
         }
 
         [TestMethod]
+        public void SeatSite_GroundsCheck_RoutesThroughOnGrounds_NotOnPropertyAlone()
+        {
+            // House.OnProperty accepts only the anchor's one 24 m landcell, which refused the roof and most of a mansion.
+            var body = Body("Source/ACE.Server/AllegianceAvatar/AvatarNpcs.cs", "private static SeatSite? DefaultSeatSiteOf(Player keeper)");
+
+            At(body, "AvatarSeatRules.OnGrounds(keeper.Location, MansionAnchors(house), house.OnProperty(keeper))");
+            Assert.AreEqual(1, Count(body, "house.OnProperty(keeper)"), "OnProperty appears only inside the OnGrounds call");
+
+            // Landblock.cs links only the first-loaded mansion building to all the others; the rest link back to it
+            // alone, so the anchors must take a second hop through each linked house to reach the whole lot.
+            var anchors = Body("Source/ACE.Server/AllegianceAvatar/AvatarNpcs.cs", "private static IEnumerable<Position> MansionAnchors(House house)");
+            var firstHop = At(anchors, "foreach (var linked in house.LinkedHouses)");
+            At(anchors, "foreach (var sibling in linked.LinkedHouses)", firstHop);
+        }
+
+        [TestMethod]
         public void Eviction_UnseatsAfterTheOwnerIsCleared_NotBeforeTheRentDisabledReturn()
         {
             var body = Body(HouseManagerFile, "public static void HandleEviction(House house, uint playerGuid, bool multihouse = false, bool force = false)");

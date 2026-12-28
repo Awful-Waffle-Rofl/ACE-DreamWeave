@@ -85,9 +85,9 @@ namespace ACE.Server.Tests
             var toSelf = SummonSpellBindRules.FactsFrom(MagicSchool.LifeMagic, false, SpellType.Transfer, TransferFlags.CasterSource | TransferFlags.CasterDestination, true);
             Assert.AreEqual(BindVerdict.RefusedSelfDrain, SummonSpellBindRules.Classify(toSelf, spec));
 
-            // refused: a drain landing on the caster
+            // allowed: a drain ("Drain Health Other") takes from the target and gives to the caster, costing the caster nothing
             var drain = SummonSpellBindRules.FactsFrom(MagicSchool.LifeMagic, false, SpellType.Transfer, TransferFlags.TargetSource | TransferFlags.CasterDestination, false);
-            Assert.AreEqual(BindVerdict.RefusedSelfDrain, SummonSpellBindRules.Classify(drain, spec));
+            Assert.AreEqual(BindVerdict.Allowed, SummonSpellBindRules.Classify(drain, spec));
 
             // refused: a beneficial Transfer whose source AND destination are both the target (converts the owner's own vitals)
             var convertTarget = SummonSpellBindRules.FactsFrom(MagicSchool.LifeMagic, false, SpellType.Transfer, TransferFlags.TargetSource | TransferFlags.TargetDestination, true);

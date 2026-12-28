@@ -101,6 +101,7 @@ namespace ACE.Server.Managers.Market
 
                     var weaponRows = new List<ItemMod>();
                     var scale = WeaponModValue.MagnitudeScale();
+                    var lockedWeaponId = DriftLock.LockedWeaponSpecial(item)?.Id;
 
                     for (var i = 0; i < specials.Count; i++)
                     {
@@ -111,6 +112,11 @@ namespace ACE.Server.Managers.Market
                         weaponRows.Add(paragonGems.Any(g => g.Definition.Id == definition.Id)
                             ? WeaponRow(definition, WeaponModParagonDisplay.CombinedMagnitude(item, definition, scale), item)
                             : tourmalineRows[i]);
+
+                        // Locked lands on the displayed row (when no gem, the shared tourmalineRows object, which the tier sum ignores).
+                        // Paragon-only rows are never locked: a lock seals a rolled special.
+                        if (lockedWeaponId != null && definition.Id == lockedWeaponId.Value)
+                            weaponRows[weaponRows.Count - 1].Locked = true;
                     }
 
                     // Paragon-only mods follow, in slot order, skipping a row a muted scale resolves to nothing
@@ -147,8 +153,17 @@ namespace ACE.Server.Managers.Market
 
                 if ((capacity > 0 || HasAnyEquipmentMod(item)) && IsOn(EquipmentModsEnabledSource, true))
                 {
+                    var lockedArmorId = DriftLock.LockedArmorMod(item)?.Id;
+
                     foreach (var (definition, potency) in EquipmentModDisplay.GetModsByName(item))
-                        mods.Add(ArmorRow(definition, potency));
+                    {
+                        var row = ArmorRow(definition, potency);
+
+                        if (lockedArmorId != null && definition.Id == lockedArmorId.Value)
+                            row.Locked = true;
+
+                        mods.Add(row);
+                    }
 
                     if (capacity > 0)
                         snapshot.ModCapacity = capacity;
@@ -293,20 +308,21 @@ namespace ACE.Server.Managers.Market
                 return rows;
 
             var counts = JewelryAspectMath.ReadCounts(item);
+            var locked = DriftLock.LockedAspect(item);
 
-            AddJewelryRow(rows, AspectType.Defense, "Defense", "Defense (Fortitude)", counts.Defense);
-            AddJewelryRow(rows, AspectType.Attack, "Attack", "Attack (Penetration)", counts.Attack);
-            AddJewelryRow(rows, AspectType.Utility, "Utility", "Utility (Resolve)", counts.Utility);
+            AddJewelryRow(rows, AspectType.Defense, "Defense", "Defense (Fortitude)", counts.Defense, locked == AspectType.Defense);
+            AddJewelryRow(rows, AspectType.Attack, "Attack", "Attack (Penetration)", counts.Attack, locked == AspectType.Attack);
+            AddJewelryRow(rows, AspectType.Utility, "Utility", "Utility (Resolve)", counts.Utility, locked == AspectType.Utility);
 
             return rows;
         }
 
-        private static void AddJewelryRow(List<ItemMod> rows, AspectType type, string token, string name, int count)
+        private static void AddJewelryRow(List<ItemMod> rows, AspectType type, string token, string name, int count, bool locked)
         {
             if (count < 1)
                 return;
 
-            rows.Add(new ItemMod { Kind = KindJewelry, Token = token, Name = name, Count = count, Effect = JewelryAspectDisplay.LayerText(type, count) });
+            rows.Add(new ItemMod { Kind = KindJewelry, Token = token, Name = name, Count = count, Effect = JewelryAspectDisplay.LayerText(type, count), Locked = locked ? true : (bool?)null });
         }
 
         public static string Token(WeaponModId id) => Token(id.ToString());

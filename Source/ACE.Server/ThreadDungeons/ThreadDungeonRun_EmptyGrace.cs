@@ -130,6 +130,18 @@ namespace ACE.Server.ThreadDungeons
         /// grace, and so the single clamp, for both holds.
         /// </summary>
         internal static TimeSpan? ResolveUnloadInterval(ThreadDungeonRunState state, TimeSpan grace, bool lootHeld, TimeSpan lootHold, bool pvpHeld, TimeSpan pvpHold)
+            => ResolveUnloadInterval(state, grace, lootHeld, lootHold, pvpHeld, pvpHold, shelterHeld: false, shelterHold: TimeSpan.Zero);
+
+        /// <summary>
+        /// The idle window with the loot hold, the PvP hold and the World Event shelter folded in. The shelter is the third hold and
+        /// follows the PvP hold's pattern exactly: while <paramref name="shelterHeld"/> is set (a shelter covers the run,
+        /// WorldEventShelter) with a positive <paramref name="shelterHold"/>, the window is that hold whenever it is longer than (or
+        /// replaces the absence of) the window the other rules gave, for any state but Ended, so a copy nobody is standing in does not
+        /// idle out while its owner is away at the event. The hold is raised to <see cref="EmptyWindowFloor"/> like the others. When
+        /// the shelter closes the flag clears and the copy is back on the ordinary window: a copy that has stood idle past it by then
+        /// unloads at once, which is intended.
+        /// </summary>
+        internal static TimeSpan? ResolveUnloadInterval(ThreadDungeonRunState state, TimeSpan grace, bool lootHeld, TimeSpan lootHold, bool pvpHeld, TimeSpan pvpHold, bool shelterHeld, TimeSpan shelterHold)
         {
             if (state == ThreadDungeonRunState.Ended)
                 return null;
@@ -148,6 +160,12 @@ namespace ACE.Server.ThreadDungeons
             if (pvpHeld && pvpHold > TimeSpan.Zero && (window == null || pvpHold > window.Value))
             {
                 window = pvpHold;
+                isHold = true;
+            }
+
+            if (shelterHeld && shelterHold > TimeSpan.Zero && (window == null || shelterHold > window.Value))
+            {
+                window = shelterHold;
                 isHold = true;
             }
 
@@ -215,7 +233,8 @@ namespace ACE.Server.ThreadDungeons
             get
             {
                 var pvp = PvpHeldWindow;
-                return ResolveUnloadInterval(State, EmptyGrace, IsLootHeld, LootHold, pvp.HasValue, pvp ?? TimeSpan.Zero);
+                var shelter = ShelterHeldWindow;
+                return ResolveUnloadInterval(State, EmptyGrace, IsLootHeld, LootHold, pvp.HasValue, pvp ?? TimeSpan.Zero, shelter.HasValue, shelter ?? TimeSpan.Zero);
             }
         }
 
@@ -266,7 +285,19 @@ namespace ACE.Server.ThreadDungeons
         /// the landblock's own idle clock, the same instant its heartbeat measures from) and the run's TTL.
         /// </summary>
         internal static TimeSpan GraceRemaining(DateTime lastActiveUtc, TimeSpan grace, DateTime expiresUtc, DateTime now)
+            => GraceRemaining(lastActiveUtc, grace, expiresUtc, now, shelterCloseUtc: null);
+
+        /// <summary>
+        /// <see cref="GraceRemaining(DateTime, TimeSpan, DateTime, DateTime)"/> with the World Event shelter: while one covers the run
+        /// (<paramref name="shelterCloseUtc"/> set, open or returning) the copy cannot idle out and the run cannot expire before the
+        /// shelter closes, so the countdown is the time to that close. Neither the idle deadline nor the expiry is counted, because
+        /// the shelter overrides both until then.
+        /// </summary>
+        internal static TimeSpan GraceRemaining(DateTime lastActiveUtc, TimeSpan grace, DateTime expiresUtc, DateTime now, DateTime? shelterCloseUtc)
         {
+            if (shelterCloseUtc.HasValue)
+                return shelterCloseUtc.Value - now;
+
             var idleDeadline = lastActiveUtc + grace;
             var deadline = idleDeadline < expiresUtc ? idleDeadline : expiresUtc;
             return deadline - now;
@@ -383,5 +414,13 @@ namespace ACE.Server.ThreadDungeons
         /// back in, whatever its entry count.
         /// </summary>
         internal static bool GemCanReEnter(bool gemFound, int structure, bool clearedSoloReturn) => clearedSoloReturn || GemCanReEnter(gemFound, structure);
+
+        /// <summary>
+        /// <see cref="GemCanReEnter(bool, int, bool)"/> with the member's unspent free re-entry credit folded in: a member owed a free return
+        /// (a walk-out during a World Event shelter, or a lethal-Unraveling death) can step back in with a zero-entry gem
+        /// (DungeonGemRules.Decide takes the credit as a free entry), so the sentence stays. The warning ladder and the login line both ask this.
+        /// </summary>
+        internal static bool GemCanReEnter(ThreadDungeonRun run, uint memberGuid, bool gemFound, int structure, bool clearedReturn)
+            => GemCanReEnter(gemFound, structure, clearedReturn || (run != null && run.HasFreeReentryCredit(memberGuid)));
     }
 }

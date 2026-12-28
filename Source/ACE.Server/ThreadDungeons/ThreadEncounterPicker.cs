@@ -78,8 +78,10 @@ namespace ACE.Server.ThreadDungeons
         public const string MechanismSlotChance = "slot_chance";
 
         public ThreadEncounterPlan(IReadOnlyList<ThreadEncounterPick> picks, IReadOnlyList<string> dropped, int slotsRolled, int slotsActive, string skipped, string mechanism = null,
-            IReadOnlyDictionary<int, IReadOnlyList<ThreadEncounterPick>> fallbacks = null)
+            IReadOnlyDictionary<int, IReadOnlyList<ThreadEncounterPick>> fallbacks = null, ThreadEncounterLureOutcome lure = null, IReadOnlyList<int> upgradedSlots = null)
         {
+            Lure = lure;
+            UpgradedSlots = upgradedSlots ?? Array.Empty<int>();
             Picks = picks ?? Array.Empty<ThreadEncounterPick>();
             Dropped = dropped ?? Array.Empty<string>();
             SlotsRolled = slotsRolled;
@@ -92,6 +94,18 @@ namespace ACE.Server.ThreadDungeons
         public static ThreadEncounterPlan Nothing(string why) => new ThreadEncounterPlan(null, null, 0, 0, why);
 
         public IReadOnlyList<ThreadEncounterPick> Picks { get; }
+
+        /// <summary>
+        /// Encounter Lures: how the forced Lure slot resolved (<see cref="ThreadEncounterPickRequest.Lure"/>). Null when
+        /// the request carried no Lure, or when nothing was rolled at all (<see cref="Skipped"/>).
+        /// </summary>
+        public ThreadEncounterLureOutcome Lure { get; }
+
+        /// <summary>
+        /// Encounter Lures: the RANDOM slots whose plain row a Taut Lure swapped to its kind's Taut row (the whole-kind
+        /// upgrade), in slot order. Empty when unlured, plain, Wayward, or when the forced slot did not land at Taut strength.
+        /// </summary>
+        public IReadOnlyList<int> UpgradedSlots { get; }
 
         /// <summary>
         /// Per picked slot, the ordered alternates the pass tries when that slot's pick cannot be placed
@@ -124,9 +138,67 @@ namespace ACE.Server.ThreadDungeons
         public string Skipped { get; }
     }
 
+    /// <summary>
+    /// Encounter Lures: the Lure a run's gem carries. <see cref="Kind"/> is one of
+    /// <see cref="ThreadEncounterLure.LureableKinds"/>, or null for a Wayward Lure (which ignores <see cref="Taut"/>).
+    /// </summary>
+    public sealed class ThreadEncounterLureRequest
+    {
+        public string Kind { get; init; }
+
+        public bool Taut { get; init; }
+    }
+
+    /// <summary>How the forced Lure slot resolved.</summary>
+    public enum LureResult
+    {
+        /// <summary>The requested row (or, for Wayward, a weighted draw) was placed.</summary>
+        Picked,
+
+        /// <summary>The requested row does not allow this run kind (Jump indoors); another lure-able kind answers.</summary>
+        Converted,
+
+        /// <summary>The requested row is missing, off, refused by its implementation, or has no point; another row answers.</summary>
+        FellBack,
+
+        /// <summary>Nothing could fill the slot.</summary>
+        Lost,
+    }
+
+    /// <summary>The forced Lure slot's resolution: the row placed (null when Lost), the slot it carries, and why.</summary>
+    public sealed class ThreadEncounterLureOutcome
+    {
+        public ThreadEncounterLureOutcome(LureResult result, ThreadEncounterTypeDef row, int slot, string why)
+        {
+            Result = result;
+            Row = row;
+            Slot = slot;
+            Why = why;
+        }
+
+        public LureResult Result { get; }
+
+        /// <summary>The row the slot placed; null when <see cref="LureResult.Lost"/>.</summary>
+        public ThreadEncounterTypeDef Row { get; }
+
+        /// <summary><see cref="ThreadEncounterPicker.LureSlotIndex"/> of the run's clamped max_per_run.</summary>
+        public int Slot { get; }
+
+        /// <summary>A log line saying how the slot resolved and, for every result but Picked, what refused.</summary>
+        public string Why { get; }
+
+        public override string ToString() => $"{Result} {Row?.Id ?? "-"} slot {Slot}: {Why}";
+    }
+
     /// <summary>Everything one pick needs, so <see cref="ThreadEncounterPicker.Pick"/> stays pure.</summary>
     public sealed class ThreadEncounterPickRequest
     {
+        /// <summary>
+        /// Encounter Lures: the forced slot on top of the drawn count. Null = exactly the behaviour before Lures existed
+        /// (no extra stream is even created).
+        /// </summary>
+        public ThreadEncounterLureRequest Lure { get; set; }
+
         public IReadOnlyList<ThreadEncounterTypeDef> Types { get; set; } = Array.Empty<ThreadEncounterTypeDef>();
 
         /// <summary>Is an implementation registered for this kind? Null = every kind is.</summary>
@@ -191,6 +263,19 @@ namespace ACE.Server.ThreadDungeons
         /// <summary>The stream salt. Distinct from ThreadPuzzleSitePicker's 0x5A17E5ED.</summary>
         public const uint StreamSalt = 0xE7C0D7E5u;
 
+        /// <summary>
+        /// Encounter Lures: the forced slot's own stream salt, mixed with the run seed. Distinct from
+        /// <see cref="StreamSalt"/>, <see cref="FallbackSalt"/> and the puzzle picker's 0x5A17E5ED, so a Lure never moves a
+        /// draw of the main stream.
+        /// </summary>
+        public const uint LureSalt = 0x1A7E5A17u;
+
+        /// <summary>
+        /// The slot index the forced Lure pick carries: one past the last random slot of the clamped max_per_run, so it is
+        /// "on top" of the drawn count and never collides with a random slot's index (it is 8 at the ceiling).
+        /// </summary>
+        public static int LureSlotIndex(int maxPerRun) => maxPerRun;
+
         public static ThreadEncounterPlan Pick(ThreadEncounterPickRequest request)
         {
             if (request == null)
@@ -237,6 +322,48 @@ namespace ACE.Server.ThreadDungeons
             // Requirement verdicts are per (type row, point) and do not change between slots; spacing does.
             var probeCache = new Dictionary<(ThreadEncounterCandidate, float), bool>();
             var fitCache = new Dictionary<ThreadEncounterTypeDef, (List<ThreadEncounterCandidate> Fits, string Why)>();
+
+            // Encounter Lures: the forced slot, on top of the drawn count and filled FIRST, from its own salted stream. Its
+            // four draws are taken unconditionally before anything is decided, so the lure stream's consumption never
+            // depends on what fits, and the main stream above and below is untouched.
+            ThreadEncounterLureOutcome lureOutcome = null;
+            var forcedTypedSlot = -1;
+            var upgraded = new List<int>();
+            ThreadEncounterTypeDef upgradeTo = null;
+            var upgradeRoll = 0u;
+
+            if (request.Lure != null)
+            {
+                var lureRng = NewStream(unchecked(request.RunSeed ^ (int)LureSalt));
+                var lureRoll = lureRng.NextDouble();
+                var lurePointRoll = lureRng.NextUInt();
+                var lureSeed = (int)(lureRng.NextUInt() & 0x7FFFFFFFu);
+
+                if (lureSeed == 0)
+                    lureSeed = 1;
+
+                upgradeRoll = lureRng.NextUInt();
+
+                var lureSlot = LureSlotIndex(maxPerRun);
+                var (forced, outcome) = PickLure(request.Lure, request, candidates, puzzles, lureSlot, lureRoll, lurePointRoll, lureSeed, fitCache, probeCache);
+                lureOutcome = outcome;
+
+                if (forced is ThreadEncounterPick forcedPick)
+                {
+                    picks.Add(forcedPick);
+
+                    if (request.Lure.Kind != null)
+                        forcedTypedSlot = lureSlot;
+                }
+
+                // A Taut Lure upgrades its whole kind (the kind the forced slot actually landed on, after any conversion or
+                // fallback), but only when the forced slot itself landed at Taut strength: a fallback to a plain row upgrades nothing.
+                if (request.Lure.Kind != null && request.Lure.Taut && outcome.Row != null && outcome.Row.Taut
+                    && (outcome.Result == LureResult.Picked || outcome.Result == LureResult.Converted || outcome.Result == LureResult.FellBack))
+                {
+                    upgradeTo = outcome.Row;
+                }
+            }
 
             for (var slot = 0; slot < maxPerRun; slot++)
             {
@@ -300,6 +427,17 @@ namespace ACE.Server.ThreadDungeons
                 var point = chosen.Points[(int)(pointRoll % (uint)chosen.Points.Count)];
 
                 picks.Add(new ThreadEncounterPick(slot, chosen.Def, point, seed));
+
+                // The Taut whole-kind upgrade: after this slot's draws, with no draw of the main stream.
+                if (IsUpgradable(chosen.Def, upgradeTo))
+                {
+                    var why = TryUpgrade(picks, picks.Count - 1, upgradeTo, upgradeRoll, candidates, request, puzzles, fitCache, probeCache);
+
+                    if (why == null)
+                        upgraded.Add(slot);
+                    else
+                        dropped.Add($"slot {slot}: upgrade skipped: {why}");
+                }
             }
 
             // After the slot loop, from per-pick streams: the run stream's draws (and so every primary pick) are unchanged.
@@ -309,14 +447,258 @@ namespace ACE.Server.ThreadDungeons
 
             try
             {
-                fallbacks = PlanFallbacks(picks, types, candidates, request, puzzles, fitCache, probeCache);
+                fallbacks = PlanFallbacks(picks, types, candidates, request, puzzles, fitCache, probeCache, forcedTypedSlot, upgradeTo);
             }
             catch (Exception)
             {
                 fallbacks = null;
             }
 
-            return new ThreadEncounterPlan(picks, dropped, maxPerRun, active.Count(a => a), null, mechanism, fallbacks);
+            return new ThreadEncounterPlan(picks, dropped, maxPerRun, active.Count(a => a), null, mechanism, fallbacks, lureOutcome, upgraded);
+        }
+
+        /// <summary>
+        /// Swaps picks[index] (a random pick of the upgraded kind's plain row) to <paramref name="taut"/>: at the same
+        /// point when the Taut row's spaced fits hold it, else at one of those fits chosen by <paramref name="upgradeRoll"/>
+        /// mixed with the slot (no Random call), else not at all. Null on success, the reason otherwise.
+        ///
+        /// "Spaced fits" are the Taut row's requirement fits that ALSO clear every other pick and puzzle site at the Taut
+        /// row's own minSpacing, so the same point is kept only when it clears spacing at the Taut row's spacing (a Taut
+        /// row with a wider spacing than its plain row can move the pick even though the point meets its requirements).
+        /// </summary>
+        private static string TryUpgrade(List<ThreadEncounterPick> picks, int index, ThreadEncounterTypeDef taut, uint upgradeRoll,
+            IReadOnlyList<ThreadEncounterCandidate> candidates, ThreadEncounterPickRequest request, IReadOnlyList<Vector3> puzzles,
+            Dictionary<ThreadEncounterTypeDef, (List<ThreadEncounterCandidate> Fits, string Why)> fitCache, Dictionary<(ThreadEncounterCandidate, float), bool> probeCache)
+        {
+            var pick = picks[index];
+            var fit = FitOf(taut, candidates, request, fitCache, probeCache);
+
+            if (fit.Fits.Count == 0)
+                return $"{taut.Id}: {fit.Why}";
+
+            var others = picks.Where((_, i) => i != index).ToList();
+            var spaced = fit.Fits.Where(c => Spaced(c, taut.Placement?.MinSpacing ?? 0f, others, puzzles, request.IsOutdoor)).ToList();
+
+            if (spaced.Count == 0)
+                return $"{taut.Id}: no valid point is clear of the other encounters and puzzle sites";
+
+            var point = spaced.Contains(pick.Point) ? pick.Point : spaced[(int)(UpgradePointRoll(upgradeRoll, pick.Slot) % (uint)spaced.Count)];
+            picks[index] = new ThreadEncounterPick(pick.Slot, taut, point, pick.Seed);
+            return null;
+        }
+
+        /// <summary>
+        /// Is <paramref name="def"/> a row the Taut whole-kind upgrade swaps to <paramref name="upgradeTo"/>: any PLAIN row
+        /// of the upgraded kind (matched by kind and strength, not by row identity). False when there is no upgrade.
+        /// </summary>
+        internal static bool IsUpgradable(ThreadEncounterTypeDef def, ThreadEncounterTypeDef upgradeTo)
+            => upgradeTo != null && def != null && !def.Taut && string.Equals(def.Kind, upgradeTo.Kind, StringComparison.Ordinal);
+
+        /// <summary>
+        /// The upgrade's point roll for one slot: the lure stream's fourth draw mixed with the slot index, so every upgraded
+        /// slot gets its own deterministic roll from ONE draw (no further Random call). Pure.
+        /// </summary>
+        internal static uint UpgradePointRoll(uint upgradeRoll, int slot)
+        {
+            unchecked
+            {
+                var x = upgradeRoll ^ ((uint)(slot + 1) * 2654435761u);
+                x ^= x >> 16;
+                x *= 0x7FEB352Du;
+                x ^= x >> 15;
+                return x;
+            }
+        }
+
+        private static (List<ThreadEncounterCandidate> Fits, string Why) FitOf(ThreadEncounterTypeDef def, IReadOnlyList<ThreadEncounterCandidate> candidates,
+            ThreadEncounterPickRequest request, Dictionary<ThreadEncounterTypeDef, (List<ThreadEncounterCandidate> Fits, string Why)> fitCache,
+            Dictionary<(ThreadEncounterCandidate, float), bool> probeCache)
+        {
+            if (!fitCache.TryGetValue(def, out var fit))
+            {
+                fit = PointsMeetingRequirements(def, candidates, request, probeCache);
+                fitCache[def] = fit;
+            }
+
+            return fit;
+        }
+
+        /// <summary>
+        /// Why a lure-able row cannot be FORCED into this run regardless of points, or null. Unlike
+        /// <see cref="TypeUnavailable"/> the weight is NOT checked (a Taut row is weight 0 by rule). Null rows refuse.
+        /// </summary>
+        internal static string LureRowRefusal(ThreadEncounterTypeDef def, ThreadEncounterPickRequest request)
+        {
+            if (def == null)
+                return "no row";
+
+            if (!def.Enabled)
+                return "disabled";
+
+            if (request.KindRegistered != null && !request.KindRegistered(def.Kind))
+                return $"kind '{def.Kind}' is not registered";
+
+            if (!(def.Placement ?? new ThreadEncounterPlacementDef()).AllowsRunKind(request.IsOutdoor))
+                return $"not allowed in {(request.IsOutdoor ? "outdoor" : "dungeon")} runs";
+
+            return request.RunFilter?.Invoke(def);
+        }
+
+        /// <summary>
+        /// Fills the forced Lure slot (rules: Wayward is a weighted draw over the normal rows; typed takes its kind's row
+        /// at the asked strength, weight unchecked; a row that disallows the run kind Converts, any other refusal Falls
+        /// back, both into a uniform draw over the same-strength rows of the OTHER lure-able kinds, then for a Taut Lure the
+        /// plain rows of every lure-able kind; Lost when nothing fits). The forced slot is filled first, so it is spaced
+        /// only from the puzzle sites. Takes no Random call: the caller drew <paramref name="roll"/>,
+        /// <paramref name="pointRoll"/> and <paramref name="seed"/> from the lure stream. Pure but for the request's probe seam.
+        /// </summary>
+        internal static (ThreadEncounterPick? Pick, ThreadEncounterLureOutcome Outcome) PickLure(ThreadEncounterLureRequest lure,
+            ThreadEncounterPickRequest request, IReadOnlyList<ThreadEncounterCandidate> candidates, IReadOnlyList<Vector3> puzzles,
+            int slot, double roll, uint pointRoll, int seed,
+            Dictionary<ThreadEncounterTypeDef, (List<ThreadEncounterCandidate> Fits, string Why)> fitCache,
+            Dictionary<(ThreadEncounterCandidate, float), bool> probeCache)
+        {
+            var types = request.Types ?? Array.Empty<ThreadEncounterTypeDef>();
+            var none = Array.Empty<ThreadEncounterPick>();
+
+            // A row's points that meet its requirements and clear the puzzle sites; why when there are none.
+            List<ThreadEncounterCandidate> SpacedFits(ThreadEncounterTypeDef def, out string why)
+            {
+                var fit = FitOf(def, candidates, request, fitCache, probeCache);
+
+                if (fit.Fits.Count == 0)
+                {
+                    why = fit.Why;
+                    return fit.Fits;
+                }
+
+                var spaced = fit.Fits.Where(c => Spaced(c, def.Placement?.MinSpacing ?? 0f, none, puzzles, request.IsOutdoor)).ToList();
+                why = spaced.Count == 0 ? "no valid point is clear of the other encounters and puzzle sites" : null;
+                return spaced;
+            }
+
+            ThreadEncounterPick At(ThreadEncounterTypeDef def, List<ThreadEncounterCandidate> points)
+                => new ThreadEncounterPick(slot, def, points[(int)(pointRoll % (uint)points.Count)], seed);
+
+            // Wayward: exactly a random slot's draw.
+            if (lure.Kind == null)
+            {
+                var fitting = new List<(ThreadEncounterTypeDef Def, List<ThreadEncounterCandidate> Points)>();
+                var whys = new List<string>();
+
+                foreach (var def in types)
+                {
+                    if (def == null)
+                        continue;
+
+                    var typeWhy = TypeUnavailable(def, request);
+
+                    if (typeWhy == null)
+                    {
+                        var points = SpacedFits(def, out typeWhy);
+
+                        if (typeWhy == null)
+                        {
+                            fitting.Add((def, points));
+                            continue;
+                        }
+                    }
+
+                    whys.Add($"{def.Id}: {typeWhy}");
+                }
+
+                if (fitting.Count == 0)
+                    return (null, new ThreadEncounterLureOutcome(LureResult.Lost, null, slot,
+                        "Wayward Lure: no type fits" + (whys.Count == 0 ? " (no types)" : " (" + string.Join("; ", whys) + ")")));
+
+                var chosen = ChooseByWeight(fitting, roll);
+                return (At(chosen.Def, chosen.Points), new ThreadEncounterLureOutcome(LureResult.Picked, chosen.Def, slot, $"Wayward Lure drew {chosen.Def.Id}"));
+            }
+
+            var strength = lure.Taut ? "Taut" : "plain";
+
+            if (!ThreadEncounterLure.IsLureable(lure.Kind))
+                return (null, new ThreadEncounterLureOutcome(LureResult.Lost, null, slot, $"{strength} '{lure.Kind}' Lure lost: '{lure.Kind}' is not a lure-able kind"));
+
+            var row = ThreadEncounterLure.RowFor(types, lure.Kind, lure.Taut);
+            string refusal;
+            var converted = false;
+
+            if (row == null)
+                refusal = $"no {strength} '{lure.Kind}' row";
+            else if (!row.Enabled)
+                refusal = $"{row.Id}: disabled";
+            else if (!(row.Placement ?? new ThreadEncounterPlacementDef()).AllowsRunKind(request.IsOutdoor))
+            {
+                converted = true;
+                refusal = $"{row.Id}: not allowed in {(request.IsOutdoor ? "outdoor" : "dungeon")} runs";
+            }
+            else
+            {
+                refusal = LureRowRefusal(row, request);
+
+                if (refusal == null)
+                {
+                    var points = SpacedFits(row, out var fitWhy);
+
+                    if (fitWhy == null)
+                        return (At(row, points), new ThreadEncounterLureOutcome(LureResult.Picked, row, slot, $"{strength} '{lure.Kind}' Lure placed {row.Id}"));
+
+                    refusal = fitWhy;
+                }
+
+                refusal = $"{row.Id}: {refusal}";
+            }
+
+            var poolWhys = new List<string>();
+
+            List<(ThreadEncounterTypeDef Def, List<ThreadEncounterCandidate> Points)> Pool(bool taut, bool includeRequested)
+            {
+                var pool = new List<(ThreadEncounterTypeDef Def, List<ThreadEncounterCandidate> Points)>();
+
+                foreach (var kind in ThreadEncounterLure.LureableKinds)
+                {
+                    if (!includeRequested && string.Equals(kind, lure.Kind, StringComparison.Ordinal))
+                        continue;
+
+                    var def = ThreadEncounterLure.RowFor(types, kind, taut);
+
+                    if (def == null)
+                        continue;
+
+                    var why = LureRowRefusal(def, request);
+                    var points = why == null ? SpacedFits(def, out why) : null;
+
+                    if (why == null)
+                        pool.Add((def, points));
+                    else
+                        poolWhys.Add($"{def.Id}: {why}");
+                }
+
+                return pool;
+            }
+
+            var result = converted ? LureResult.Converted : LureResult.FellBack;
+            var answers = Pool(lure.Taut, includeRequested: false);
+            var lostStrength = false;
+
+            if (answers.Count == 0 && lure.Taut)
+            {
+                answers = Pool(false, includeRequested: true);
+                lostStrength = answers.Count > 0;
+            }
+
+            if (answers.Count == 0)
+                return (null, new ThreadEncounterLureOutcome(LureResult.Lost, null, slot,
+                    $"{strength} '{lure.Kind}' Lure lost: {refusal}; no other row fits" + (poolWhys.Count == 0 ? "" : " (" + string.Join("; ", poolWhys) + ")")));
+
+            var index = Math.Min(answers.Count - 1, (int)(roll * answers.Count));
+            var answer = answers[index];
+            var verb = converted ? "converted" : "fell back";
+            var why2 = $"{strength} '{lure.Kind}' Lure {verb} to {answer.Def.Id}: {refusal}"
+                       + (lostStrength ? "; no Taut row of another kind fits, so a plain row answers (Taut strength lost)" : "");
+
+            return (At(answer.Def, answer.Points), new ThreadEncounterLureOutcome(result, answer.Def, slot, why2));
         }
 
         /// <summary>How many other points of the pick's own row a slot may fall back to.</summary>
@@ -339,10 +721,19 @@ namespace ACE.Server.ThreadDungeons
         /// from every alternate of every EARLIER slot, and keep its kind under its row's cap counting one per other slot that
         /// could place that kind (an earlier slot's pick or any of its alternates; a later slot's pick). A later slot's
         /// alternates are checked against this slot's in the same way. Pure but for the request's probe seam.
+        ///
+        /// <paramref name="forcedTypedSlot"/> is the forced typed Lure slot (-1 for none): its other-kind alternates are the
+        /// same-strength rows of the other lure-able kinds, drawn uniformly. <paramref name="upgradeTo"/> is the Taut row of
+        /// the kind a Taut Lure's whole-kind upgrade made Taut (null when unlured, plain, Wayward, or the forced slot did not
+        /// land at Taut strength). The swap rule: an other-kind alternate of any NON-forced slot that draws a plain row of
+        /// that kind (<see cref="IsUpgradable"/>) is swapped to <paramref name="upgradeTo"/> after the weighted draw, so the
+        /// draws are unchanged; it keeps its point when the Taut row's valid points hold it, else takes one of those points
+        /// by the same point roll, else the alternate is dropped. Same-row alternates keep their pick's row.
         /// </summary>
         internal static Dictionary<int, IReadOnlyList<ThreadEncounterPick>> PlanFallbacks(IReadOnlyList<ThreadEncounterPick> picks, IReadOnlyList<ThreadEncounterTypeDef> types,
             IReadOnlyList<ThreadEncounterCandidate> candidates, ThreadEncounterPickRequest request, IReadOnlyList<Vector3> puzzles,
-            Dictionary<ThreadEncounterTypeDef, (List<ThreadEncounterCandidate> Fits, string Why)> fitCache, Dictionary<(ThreadEncounterCandidate, float), bool> probeCache)
+            Dictionary<ThreadEncounterTypeDef, (List<ThreadEncounterCandidate> Fits, string Why)> fitCache, Dictionary<(ThreadEncounterCandidate, float), bool> probeCache,
+            int forcedTypedSlot = -1, ThreadEncounterTypeDef upgradeTo = null)
         {
             var result = new Dictionary<int, IReadOnlyList<ThreadEncounterPick>>();
 
@@ -424,15 +815,21 @@ namespace ACE.Server.ThreadDungeons
                     }
                 }
 
-                // Other kinds, by weight, one point each.
+                // Other kinds, by weight, one point each. A forced typed Lure pick instead keeps its strength: the same-strength
+                // row of every other lure-able kind that could be forced (weight unchecked), drawn uniformly.
+                var forced = forcedTypedSlot >= 0 && pick.Slot == forcedTypedSlot && pick.Def != null;
                 var others = new List<(ThreadEncounterTypeDef Def, List<ThreadEncounterCandidate> Points)>();
 
-                foreach (var def in types ?? Array.Empty<ThreadEncounterTypeDef>())
+                var otherRows = forced
+                    ? ThreadEncounterLure.LureableKinds.Select(k => ThreadEncounterLure.RowFor(types, k, pick.Def.Taut))
+                    : (types ?? Array.Empty<ThreadEncounterTypeDef>());
+
+                foreach (var def in otherRows)
                 {
                     if (def == null || pick.Def == null || string.Equals(def.Kind, pick.Def.Kind, StringComparison.Ordinal))
                         continue;
 
-                    if (TypeUnavailable(def, request) != null || !KindRoom(def))
+                    if ((forced ? LureRowRefusal(def, request) : TypeUnavailable(def, request)) != null || !KindRoom(def))
                         continue;
 
                     var points = Valid(def);
@@ -443,9 +840,25 @@ namespace ACE.Server.ThreadDungeons
 
                 for (var k = 0; k < MaxOtherKindFallbacks && others.Count > 0; k++)
                 {
-                    var chosen = ChooseByWeight(others, rng.NextDouble());
-                    var point = chosen.Points[(int)(rng.NextUInt() % (uint)chosen.Points.Count)];
-                    alternates.Add(new ThreadEncounterPick(pick.Slot, chosen.Def, point, NextSeed()));
+                    var draw = rng.NextDouble();
+                    var chosen = forced ? others[Math.Min(others.Count - 1, (int)(draw * others.Count))] : ChooseByWeight(others, draw);
+                    var pointRoll = rng.NextUInt();
+                    var point = chosen.Points[(int)(pointRoll % (uint)chosen.Points.Count)];
+                    var altSeed = NextSeed();
+                    var altDef = chosen.Def;
+
+                    // A Taut-lured run never falls back to its upgraded kind's plain row: after the weighted draw (plain weight,
+                    // draws unchanged), swap it to the Taut row, at the same point when the Taut row's valid points hold it,
+                    // else at one of them by the same point roll, else drop this alternate. Unlured, upgradeTo is null.
+                    if (!forced && IsUpgradable(altDef, upgradeTo))
+                    {
+                        var tautPoints = Valid(upgradeTo);
+                        altDef = upgradeTo;
+                        point = tautPoints.Contains(point) ? point : tautPoints.Count > 0 ? tautPoints[(int)(pointRoll % (uint)tautPoints.Count)] : null;
+                    }
+
+                    if (point != null)
+                        alternates.Add(new ThreadEncounterPick(pick.Slot, altDef, point, altSeed));
 
                     // One row per kind: a second row of the same kind would most likely refuse for the same reason.
                     others.RemoveAll(o => string.Equals(o.Def.Kind, chosen.Def.Kind, StringComparison.Ordinal));

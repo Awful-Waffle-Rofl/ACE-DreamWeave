@@ -645,7 +645,7 @@ namespace ACE.Server.Tests.ThreadDungeons
 
             var recipients = body.IndexOf("ThreadDungeonRun.GraceWarningRecipients(run.IsGroup, run.OwnerGuid, run.GemGuid, run.Roster, run.MemberKeyGem,", StringComparison.Ordinal);
             var empty = body.IndexOf("if (recipients.Count == 0)\n                return;", StringComparison.Ordinal);
-            var remaining = body.IndexOf("ThreadDungeonRun.GraceRemaining(lastActiveUtc, window, run.ExpiresUtc, now)", StringComparison.Ordinal);
+            var remaining = body.IndexOf("ThreadDungeonRun.GraceRemaining(lastActiveUtc, window, run.EffectiveExpiresUtc, now, run.ShelterCloseUtc)", StringComparison.Ordinal);
             var latch = body.IndexOf("run.TryAdvanceGraceWarning(remaining)", StringComparison.Ordinal);
             var loop = body.IndexOf("foreach (var (guid, gemGuid) in recipients)", StringComparison.Ordinal);
             var enqueue = body.IndexOf("recipient.EnqueueAction(", StringComparison.Ordinal);
@@ -726,7 +726,7 @@ namespace ACE.Server.Tests.ThreadDungeons
             var shouldEndArgs = tick.IndexOf("RunCopyCreateFaulted(run, landblock), run.PlayerEverObserved, playerPresent, lootHeld, pvpHeldWindow.HasValue,", StringComparison.Ordinal);
             Assert.IsTrue(shouldEnd > 0 && shouldEndArgs > shouldEnd && shouldEndArgs - shouldEnd < 300, "the reap's ShouldEnd call carries the fault, presence, loot hold and PvP hold arguments");
             // Thread return (Docs/Pvp/BATTLEGROUNDS.md "Pulled from a Thread"): the countdown reads the same single interval, PvP hold included.
-            var window = tick.IndexOf("var emptyWindow = ThreadDungeonRun.ResolveUnloadInterval(state, run.EmptyGrace, run.IsLootHeld, run.LootHold, pvpWindow.HasValue, pvpWindow ?? TimeSpan.Zero);", StringComparison.Ordinal);
+            var window = tick.IndexOf("var emptyWindow = ThreadDungeonRun.ResolveUnloadInterval(state, run.EmptyGrace, run.IsLootHeld, run.LootHold, pvpWindow.HasValue, pvpWindow ?? TimeSpan.Zero, shelterWindow.HasValue, shelterWindow ?? TimeSpan.Zero);", StringComparison.Ordinal);
             // Open World Threads F4: the idle clock is the latest across the run copy's loaded landblocks (the primary alone for a dungeon).
             var warn = tick.IndexOf("WarnIfEmptyGraceRunningOut(run, GroupLastActiveUtc(LoadedRunLandblocks(run, landblock).Select(copy => copy.LastActiveUtc)), emptyWindow.Value, now);", StringComparison.Ordinal);
             var solo = tick.IndexOf("if (!run.IsGroup && state == ThreadDungeonRunState.Cleared && run.IsPlacementWanted", StringComparison.Ordinal);

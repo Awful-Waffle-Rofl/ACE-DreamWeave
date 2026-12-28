@@ -940,7 +940,8 @@ namespace ACE.Server.HazardMechanics
         /// burst). <paramref name="pct"/> null = args "pct" (default 0.60); 0 = visual only. Use the hazard's
         /// COMPUTED position for <paramref name="centre"/> (handle.PositionAt(ctx.Now)). Returns how many were hit.
         /// A spanning region tests the players of every usable covered landblock, in the anchor frame; a region with
-        /// HitsRequireInside also needs the player inside its 2D shape.
+        /// HitsRequireInside also needs the player inside its 2D shape. A player in portal space (Teleporting) is skipped
+        /// before the ledger, so no hit window is spent on them.
         /// <paramref name="hitGroup"/> (from <see cref="NewHitGroup"/>) makes several sources share ONE ledger entry per
         /// player: a player is hit at most once per window by all of them together (a wisp volley: the pillars that fire
         /// in the same tick). Null keeps the ledger per source.
@@ -961,6 +962,7 @@ namespace ACE.Server.HazardMechanics
             var players = PlayerSource;
             var slots = span.Slots;
             var playerRadius = PlayerRadius;
+            var minLevel = MinPlayerLevel;
             var hits = 0;
 
             // Every usable covered landblock (a single-landblock region: just the run's own), each player once: a
@@ -980,7 +982,13 @@ namespace ACE.Server.HazardMechanics
 
                     var player = seen.Player;
 
-                    if (seen.IsDead || seen.IsDestroyed)
+                    // portal space (owner 2026-12-27): no hazard hits a player who is still teleporting. Before the ledger,
+                    // so the window is still open when they land (no grace period after that).
+                    if (seen.IsDead || seen.IsDestroyed || seen.IsTeleporting)
+                        continue;
+
+                    // the host's level gate (a Drift Tier): a refused player is skipped BEFORE the ledger, so no hit is spent on them
+                    if (TargetLevelGate.RefusesLevel(minLevel, seen.Level))
                         continue;
 
                     var loc = seen.Location;
@@ -1022,23 +1030,31 @@ namespace ACE.Server.HazardMechanics
 
         // ---- who is here (the players seam) ------------------------------------------------------------------------
 
-        /// <summary>One player as the context sees them: the object (null only in tests), guid, Location and the two liveness flags.</summary>
+        /// <summary>One player as the context sees them: the object (null only in tests), guid, Location and the liveness and portal-space flags.</summary>
         internal readonly struct PlayerSighting
         {
-            public PlayerSighting(Player player, uint guid, Position location, bool isDead, bool isDestroyed)
+            /// <param name="level">The player's level for the host's level gate (live: Player.Level ?? 1). Null = unknown, never refused.</param>
+            /// <param name="isTeleporting">WorldObject.Teleporting: the player is in portal space, so no hazard hits or targets them.</param>
+            public PlayerSighting(Player player, uint guid, Position location, bool isDead, bool isDestroyed, int? level = null, bool isTeleporting = false)
             {
                 Player = player;
                 Guid = guid;
                 Location = location;
                 IsDead = isDead;
                 IsDestroyed = isDestroyed;
+                Level = level;
+                IsTeleporting = isTeleporting;
             }
+
+            /// <summary>The level the host's gate (IHazardHost.MinPlayerLevel) judges this player by; null never refused.</summary>
+            public int? Level { get; }
 
             public Player Player { get; }
             public uint Guid { get; }
             public Position Location { get; }
             public bool IsDead { get; }
             public bool IsDestroyed { get; }
+            public bool IsTeleporting { get; }
         }
 
         /// <summary>
@@ -1069,8 +1085,25 @@ namespace ACE.Server.HazardMechanics
                     return false;
                 }
 
-                sighting = new PlayerSighting(player, player.Guid.Full, player.Location, player.IsDead, player.IsDestroyed);
+                sighting = new PlayerSighting(player, player.Guid.Full, player.Location, player.IsDead, player.IsDestroyed, player.Level ?? 1, player.Teleporting);
                 return true;
+            }
+        }
+
+        /// <summary>The host's level gate (IHazardHost.MinPlayerLevel); 0 when there is no run or host. A throwing host reads as 0.</summary>
+        internal int MinPlayerLevel
+        {
+            get
+            {
+                try
+                {
+                    return Run?.Host?.MinPlayerLevel ?? 0;
+                }
+                catch (Exception ex)
+                {
+                    log.Error($"{Run?.LogPrefix} host MinPlayerLevel threw; gating nothing", ex);
+                    return 0;
+                }
             }
         }
 
@@ -1106,15 +1139,18 @@ namespace ACE.Server.HazardMechanics
         /// Damages ONE player now (shared invariant 3, the per-player half of <see cref="HitPlayers"/>): ceil(pct x
         /// MaxHealth) through Player.TakeDamage, no resistance, with the source's name in the line and the host told. No
         /// reach test, no band test and no once-per-window ledger: the CALLER decides who is hit and when (the zones
-        /// mechanic keeps its own dwell clock). Returns the damage actually taken (0 when pct is 0, the player is dead or
-        /// protected, or the run has ended).
+        /// mechanic keeps its own dwell clock). Returns the damage actually taken (0 when pct is 0, the player is dead,
+        /// protected or in portal space, or the run has ended).
         /// </summary>
         public int HitPlayer(HazardHandle source, Player player, double pct, DamageType damageType = DamageType.Fire, string text = null)
         {
             if (source == null || source.Object == null || source.Object.IsDestroyed || Landblock == null || Run.IsEnded)
                 return 0;
 
-            if (player == null || player.IsDead || player.IsDestroyed)
+            if (player == null || player.IsDead || player.IsDestroyed || player.Teleporting)
+                return 0;
+
+            if (TargetLevelGate.Refuses(MinPlayerLevel, player))
                 return 0;
 
             // A spanning region only touches a player on a usable landblock (this tick thread); an arena region only
@@ -1140,7 +1176,10 @@ namespace ACE.Server.HazardMechanics
             if (source == null || source.Object == null || source.Object.IsDestroyed || Landblock == null || Run.IsEnded)
                 return 0;
 
-            if (player == null || player.IsDead || player.IsDestroyed)
+            if (player == null || player.IsDead || player.IsDestroyed || player.Teleporting)
+                return 0;
+
+            if (TargetLevelGate.Refuses(MinPlayerLevel, player))
                 return 0;
 
             if (Spanning || Region.HitsRequireInside)
@@ -1207,11 +1246,12 @@ namespace ACE.Server.HazardMechanics
         }
 
         /// <summary>
-        /// Every live player currently in the region (2D shape AND z band), with their position in the region's frame:
+        /// Every live player currently in the region (2D shape AND z band) and out of portal space (unless
+        /// <paramref name="includeTeleporting"/>: who is PRESENT, not who may be aimed at), with their position in the region's frame:
         /// landblock-local for a single-landblock region, the anchor frame for a spanning one (players on every usable
         /// covered landblock).
         /// </summary>
-        public List<(Player Player, Vector3 Position)> PlayersInRegion()
+        public List<(Player Player, Vector3 Position)> PlayersInRegion(bool includeTeleporting = false)
         {
             var result = new List<(Player, Vector3)>();
             var span = Span;
@@ -1222,6 +1262,7 @@ namespace ACE.Server.HazardMechanics
 
             var players = PlayerSource;
             var slots = span.Slots;
+            var minLevel = MinPlayerLevel;
 
             for (var si = 0; si < slots.Count; si++)
             {
@@ -1238,7 +1279,12 @@ namespace ACE.Server.HazardMechanics
 
                     var loc = seen.Location;
 
-                    if (loc == null || seen.IsDead || loc.Instance != Region.Instance || loc.LandblockId.Landblock != slot.Id)
+                    // a player in portal space is not a target either: a fan, a rain or a wisp must not aim at the portal drop
+                    if (loc == null || seen.IsDead || (seen.IsTeleporting && !includeTeleporting) || loc.Instance != Region.Instance || loc.LandblockId.Landblock != slot.Id)
+                        continue;
+
+                    // the host's level gate: a refused player is never a target (a wisp never follows them, a fan never aims at them)
+                    if (TargetLevelGate.RefusesLevel(minLevel, seen.Level))
                         continue;
 
                     var p = slot.IsAnchor ? loc.Pos : HazardSpan.ToAnchorFrame(span.AnchorId, slot.Id, loc.Pos);

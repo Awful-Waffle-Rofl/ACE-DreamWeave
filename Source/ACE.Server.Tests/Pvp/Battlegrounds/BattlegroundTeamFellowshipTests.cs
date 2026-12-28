@@ -905,14 +905,14 @@ namespace ACE.Server.Tests.Pvp.Battlegrounds
             Assert.IsTrue(at >= 0 && sw > at, "the /fship gate runs before the dispatch switch");
             Assert.IsTrue(body.Replace(gate, "X(").IndexOf(gate, StringComparison.Ordinal) < 0, "the scan discriminates");
 
-            foreach (var sub in new[] { "create", "add", "join", "addlandblock", "joinlandblock", "password", "noleech", "leech", "quit", "disband" })
+            foreach (var sub in new[] { "create", "add", "join", "addlandblock", "joinlandblock", "password", "noleech", "leech", "open", "close", "quit", "disband" })
                 Assert.IsTrue(ACE.Server.Command.Handlers.FellowshipCommands.IsMutatingSubcommand(sub), sub);
 
             Assert.IsFalse(ACE.Server.Command.Handlers.FellowshipCommands.IsMutatingSubcommand("list"), "list only reads");
 
             // every case of the dispatch switch is either classified mutating or is list
             var cases = Regex.Matches(body, "case \"\"").Count;
-            Assert.AreEqual(11, cases, "the /fship switch gained or lost a subcommand; classify it in IsMutatingSubcommand and update this count");
+            Assert.AreEqual(13, cases, "the /fship switch gained or lost a subcommand; classify it in IsMutatingSubcommand and update this count");
         }
 
         [TestMethod]

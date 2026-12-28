@@ -92,7 +92,7 @@ namespace ACE.Server.Entity
         }
 
         /// <summary>True for a combat pet that belongs to a player (an Echo does not count).</summary>
-        private static bool IsOwnedPet(WorldObject wo) => wo is CombatPet pet && !pet.IsHuntersEcho && pet.P_PetOwner != null;
+        private static bool IsOwnedPet(WorldObject wo) => wo is CombatPet pet && !pet.IsHuntersEcho && !(pet is FightingMule) && pet.P_PetOwner != null;
 
         /// <summary>
         /// The focus a pet's owner is wielding, or null. The pet must be a non-Echo CombatPet with an owner who is not
@@ -105,7 +105,7 @@ namespace ACE.Server.Entity
             // The combat simulator's offline pet has no owner; the seam names the focus it fights with. Only the dealt side
             // reads it, so PetTakenMod (which needs an owner's enchantments) never sees an ownerless focus.
             var simulated = SimulatedPetFocusSource;
-            if (simulated != null && attacker is CombatPet pet && !pet.IsHuntersEcho && pet.P_PetOwner == null && !IsPlayerSide(target))
+            if (simulated != null && attacker is CombatPet pet && !pet.IsHuntersEcho && !(pet is FightingMule) && pet.P_PetOwner == null && !IsPlayerSide(target))
                 return simulated(pet);
 
             return ResolveForPet(attacker, target);
@@ -115,7 +115,7 @@ namespace ACE.Server.Entity
 
         private static WorldObject ResolveForPet(WorldObject pet, WorldObject other)
         {
-            if (!(pet is CombatPet combatPet) || combatPet.IsHuntersEcho)
+            if (!(pet is CombatPet combatPet) || combatPet.IsHuntersEcho || combatPet is FightingMule)
                 return null;
 
             var owner = combatPet.P_PetOwner;
@@ -333,6 +333,48 @@ namespace ACE.Server.Entity
             imbue != ImbuedEffectType.Undef && ResolvePetFocus(attacker, target)?.HasImbuedEffect(imbue) == true;
 
         /// <summary>
+        /// The creature slayer a combat pet takes from the focus its owner wields, for this pet's hit on this target: the
+        /// focus's SlayerDamageBonus when its SlayerCreatureType matches the target's CreatureType, else exactly 1.0. A
+        /// retail item property like the imbues above (no weapon-mod suppression, no weapon_mods_enabled gate), shared:
+        /// the wielder keeps the wand's slayer for its own casts. Goes through <see cref="ResolvePetFocus"/>, so 1.0 for a
+        /// Player, an Echo, an owner in a PvP match, a Player or player's-pet target, and a null attacker or target.
+        /// </summary>
+        public static float PetFocusSlayerMod(WorldObject attacker, Creature target)
+        {
+            // a Player is not a pet: skip the focus lookup before anything else (every player hit reads this)
+            if (!(attacker is CombatPet) || target == null)
+                return 1.0f;
+
+            var focus = ResolvePetFocus(attacker, target);
+            if (focus == null)
+                return 1.0f;
+
+            var slayerMod = WorldObject.GetWeaponCreatureSlayerModifier(focus, null, target);
+
+            return slayerMod > 1.0f ? slayerMod : 1.0f;
+        }
+
+        /// <summary>
+        /// Biting Strike (PropertyFloat.CriticalFrequency) on the focus a combat pet's owner wields, for this pet's hit on
+        /// this target: the focus's chance, or 0 when the focus has none or no focus resolves (<see cref="ResolvePetFocus"/>:
+        /// not an Echo, owner not in a PvP match, a non-player target; a target-less read is allowed). A retail item
+        /// property, shared with the pet; the caller takes the larger of this and the pet's own base chance.
+        /// </summary>
+        public static float PetFocusCritFrequency(WorldObject attacker, Creature target)
+        {
+            if (!(attacker is CombatPet))
+                return 0.0f;
+
+            var focus = ResolvePetFocus(attacker, target);
+            if (focus == null)
+                return 0.0f;
+
+            var frequency = (float)(focus.GetProperty(PropertyFloat.CriticalFrequency) ?? 0.0);
+
+            return float.IsNaN(frequency) || frequency < 0.0f ? 0.0f : frequency;
+        }
+
+        /// <summary>
         /// The integer rating <paramref name="native"/> (GearDamage, GearCrit, GearCritDamage) a focus owes to Tier A
         /// weapon mods (Bloodthirst, Weak Point, Devastation): the mod-written part of its native, as the suppression path
         /// measures it, plus its Paragon gems for that row. The loot-rolled part of the native is not counted. 0 for a
@@ -429,5 +471,12 @@ namespace ACE.Server.Entity
         /// </summary>
         public static float HitMod(WorldObject source, Creature target, WorldObject launcher = null) =>
             PetDealtMod(source, target) * PetTakenMod(target, source) * WielderDamageMod(source, target, launcher);
+
+        /// <summary>
+        /// <see cref="HitMod"/> without the wielder cut: only the pet halves. Drain Health reads this, because the wielder
+        /// cut never applies to drains, neither the damage the target loses nor the caster's recoup (owner ruling 2026-12-09).
+        /// </summary>
+        public static float PetHitMod(WorldObject source, Creature target) =>
+            PetDealtMod(source, target) * PetTakenMod(target, source);
     }
 }

@@ -12,9 +12,9 @@ using static ACE.Server.Tests.Avatars.Gauntlet.GauntletFighterFixtures;
 namespace ACE.Server.Tests.Avatars.Gauntlet
 {
     /// <summary>
-    /// The fighter presents as an NPC (owner ruling 2026-11-23): the create a client receives says it is not attackable and
-    /// carries a yellow radar blip, while monsters still take it as a target and hit it, and players and their pets still
-    /// cannot. The client-side half is read back from the serialized create header (SerializeGameDataOnly), not from the
+    /// The fighter presents as an NPC (owner ruling 2026-11-23): the create a client receives carries a yellow radar blip and
+    /// (owner ruling 2026-12-03) the Attackable bit, so heals can be cast on it, while monsters still take it as a target and
+    /// hit it, and players and their pets still cannot. The client-side half is read back from the serialized create header (SerializeGameDataOnly), not from the
     /// property. Dat-free; no PropertyManager key is read.
     /// </summary>
     [TestClass]
@@ -61,12 +61,13 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
         }
 
         [TestMethod]
-        public void TheClientIsToldItIsNotAttackable_TheServerKeepsAttackable()
+        public void TheClientIsToldItIsAttackable_TheServerKeepsAttackable()
         {
             var fighter = Fighter();
 
+            // owner ruling 2026-12-03: sent as attackable so the client lets heals be cast on it (AvatarFighterHealsTests)
             Assert.IsTrue(fighter.Attackable, "the server keeps Attackable: monster targeting and the damage paths read it");
-            Assert.IsFalse(ReadCreateHeader(fighter).descFlags.HasFlag(ObjectDescriptionFlag.Attackable), "the create sent to clients has no Attackable bit");
+            Assert.IsTrue(ReadCreateHeader(fighter).descFlags.HasFlag(ObjectDescriptionFlag.Attackable), "the create sent to clients has the Attackable bit");
 
             Assert.IsTrue(ReadCreateHeader(Monster()).descFlags.HasFlag(ObjectDescriptionFlag.Attackable), "control: an ordinary monster's create keeps it");
         }
@@ -87,7 +88,8 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
         [TestMethod]
         public void ClientAttackable_ChangesOnlyTheFighter()
         {
-            Assert.IsFalse(GauntletAvatarFighter.ClientAttackable(Fighter(), true));
+            Assert.IsTrue(GauntletAvatarFighter.ClientAttackable(Fighter(), true));
+            Assert.IsTrue(GauntletAvatarFighter.ClientAttackable(Fighter(), false));
             Assert.IsTrue(GauntletAvatarFighter.ClientAttackable(Monster(), true));
             Assert.IsFalse(GauntletAvatarFighter.ClientAttackable(Monster(), false));
             Assert.IsTrue(GauntletAvatarFighter.ClientAttackable(PlayerPet(), true), "a player's own pet is unchanged");

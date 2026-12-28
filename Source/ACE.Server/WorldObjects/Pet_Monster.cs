@@ -40,6 +40,10 @@ namespace ACE.Server.WorldObjects
             if (!monster.Attackable || monster.MonsterState != State.Idle || (monster.Tolerance & PlayerCombatPet_MoveExclude) != 0)
                 return false;
 
+            // Drift Tier level gate: a pet whose owner is below a gated creature's level never wakes it by walking past.
+            if (monster.RefusesTarget(this))
+                return false;
+
             // if the combat pet's owner belongs to a faction,
             // and the monster also belongs to the same faction, don't aggro the monster?
             if (SameFaction(monster))
@@ -50,6 +54,14 @@ namespace ACE.Server.WorldObjects
 
                 monster.AddRetaliateTarget(this);
             }
+
+            // WaffleACE fork, World Events Battle: a boss in its opening duel stays on its rival, whoever walks past.
+            if (ACE.Server.WorldEvents.WorldEventHooks.KeepsBattleDuelLock(monster, this))
+                return true;
+
+            // WaffleACE fork, World Events Battle: an army creature in its opening seconds stays on the other army.
+            if (ACE.Server.WorldEvents.WorldEventHooks.KeepsBattleArmyFirstLock(monster, this))
+                return true;
 
             monster.AttackTarget = this;
             monster.WakeUp();
@@ -73,6 +85,14 @@ namespace ACE.Server.WorldObjects
             // Balance Trials start grace: the creature the pet attacked (only it) wakes now through the retaliation below.
             if (monster.P_TrialHoldUntil != 0.0)
                 monster.BreakTrialHold();
+
+            // WaffleACE fork, World Events Battle: a boss in its opening duel stays on its rival, whoever hits it.
+            if (ACE.Server.WorldEvents.WorldEventHooks.KeepsBattleDuelLock(monster, this))
+                return;
+
+            // WaffleACE fork, World Events Battle: an army creature in its opening seconds stays on the other army.
+            if (ACE.Server.WorldEvents.WorldEventHooks.KeepsBattleArmyFirstLock(monster, this))
+                return;
 
             if (monster.MonsterState == State.Idle && (monster.Tolerance & PlayerCombatPet_RetaliateExclude) == 0)
             {

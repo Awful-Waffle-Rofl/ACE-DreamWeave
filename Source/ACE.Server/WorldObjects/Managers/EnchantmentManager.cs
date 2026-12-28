@@ -213,8 +213,8 @@ namespace ACE.Server.WorldObjects.Managers
                 // factor. HasSpellDurationAug replaces ONLY the old "retail > 0" clause, which skipped the
                 // whole term and would have zeroed a custom-only holder; !isWeaponSpell and
                 // spell.DotDuration == 0 are preserved verbatim.
-                if (caster is Player player && CustomAugmentations.HasSpellDurationAug(player.AugmentationIncreasedSpellDuration, player.AugmentationSpellDurationCustom) && !isWeaponSpell && spell.DotDuration == 0)
-                    duration *= CustomAugmentations.SpellDurationMultiplier(player.AugmentationIncreasedSpellDuration, player.AugmentationSpellDurationCustom, CustomAugBroker.SpellDurationBonus);
+                if (caster is Player player && CustomAugmentations.HasSpellDurationAug(player.AugmentationIncreasedSpellDuration, player.AugmentationSpellDurationCustom, player.QuestStampBuffDurationBonus) && !isWeaponSpell && spell.DotDuration == 0)
+                    duration *= CustomAugmentations.SpellDurationMultiplier(player.AugmentationIncreasedSpellDuration, player.AugmentationSpellDurationCustom, CustomAugBroker.SpellDurationBonus, player.QuestStampBuffDurationBonus);
 
                 // Longevity (WeaponModId.Longevity): extends duration on a self-cast beneficial enchantment.
                 // caster == WorldObject is "the caster cast this on themselves" - the same test the class
@@ -240,9 +240,13 @@ namespace ACE.Server.WorldObjects.Managers
                 }
 
                 // Upgraded Knot cloak: a cloak proc refresh keys on the wearer, whichever cloak built the entry, so a
-                // Cloaked in Skill proc refresh takes the magnitude of the cloak casting now (Cloak.RefreshedProcStatModValue).
-                // Every other refresh, including every other cloak proc, keeps its original StatModValue, as before.
+                // Cloaked in Skill or multiplicative proc refresh takes the value of the cloak casting now
+                // (Cloak.RefreshedProcStatModValue). Every other refresh keeps its original StatModValue, as before.
                 refreshSpell.StatModValue = Cloak.RefreshedProcStatModValue(weapon, spell.Id, refreshSpell.StatModValue, spell.StatModVal, PvpClassifier.IsPvp(caster, WorldObject), spell.StatModType);
+
+                // Proc Amplifier: a cloak's own multiplicative proc lasts longer. Computed from the spell's duration
+                // above, never from the live entry, so it cannot compound. BuildEntry applies the same term.
+                duration *= Cloak.ProcDurationFactor(weapon, spell.Id, PvpClassifier.IsPvp(caster, WorldObject), spell.StatModType);
 
                 var timeRemaining = refreshSpell.Duration + refreshSpell.StartTime;
 
@@ -285,14 +289,18 @@ namespace ACE.Server.WorldObjects.Managers
                 // exactly; see that site's comment. Both are required, or the effect is dead on either the
                 // first cast (BuildEntry) or every re-cast (Add) - the same two-site rule this file's class
                 // remark records for WeaponModId.Longevity.
-                if (caster is Player player && CustomAugmentations.HasSpellDurationAug(player.AugmentationIncreasedSpellDuration, player.AugmentationSpellDurationCustom) && !isWeaponSpell && spell.DotDuration == 0)
-                    entry.Duration *= CustomAugmentations.SpellDurationMultiplier(player.AugmentationIncreasedSpellDuration, player.AugmentationSpellDurationCustom, CustomAugBroker.SpellDurationBonus);
+                if (caster is Player player && CustomAugmentations.HasSpellDurationAug(player.AugmentationIncreasedSpellDuration, player.AugmentationSpellDurationCustom, player.QuestStampBuffDurationBonus) && !isWeaponSpell && spell.DotDuration == 0)
+                    entry.Duration *= CustomAugmentations.SpellDurationMultiplier(player.AugmentationIncreasedSpellDuration, player.AugmentationSpellDurationCustom, CustomAugBroker.SpellDurationBonus, player.QuestStampBuffDurationBonus);
 
                 // Longevity (WeaponModId.Longevity): extends duration on a self-cast beneficial enchantment.
                 // See the refresh-path comment above (Add) for the self-cast test (the caster, or armor the caster
                 // is wearing - IsLongevitySelfTarget) and why !isWeaponSpell is required.
                 if (caster is Player longevityCaster && IsLongevitySelfTarget(longevityCaster.Guid, WorldObject.Guid, longevityCaster.EquippedObjects) && !isWeaponSpell && spell.IsBeneficial)
                     entry.Duration *= 1.0f + (float)longevityCaster.GetCasterOnlyModValue(WeaponModId.Longevity);
+
+                // Proc Amplifier: a cloak's own multiplicative proc lasts longer (Cloak.ProcDurationFactor, 1.0 for
+                // everything else). The refresh branch in Add() applies the same term.
+                entry.Duration *= Cloak.ProcDurationFactor(weapon, spell.Id, PvpClassifier.IsPvp(caster, WorldObject), spell.StatModType);
             }
             else
             {
@@ -607,6 +615,38 @@ namespace ACE.Server.WorldObjects.Managers
 
             WorldObject.Biota.PropertiesEnchantmentRegistry.RemoveAllEnchantments(spellsToExclude, WorldObject.BiotaDatabaseLock);
             WorldObject.ChangesDetected = true;
+        }
+
+        /// <summary>
+        /// Puts back enchantments an object carried earlier (a combat mule's buffs saved across a resummon), each row already holding the
+        /// duration it has LEFT (<c>Duration</c> as cast, <c>StartTime</c> counting back from 0 to what has been spent). Each goes to the
+        /// lowest free layer for its spell id, so a row never collides with one the object already holds (the shard table's unique
+        /// (object, spell, layer) key). No stacking duel and no spell is cast: the rows are written as they were saved. Afterwards the
+        /// object is marked changed, the cached stat mods and the debuff feed are invalidated (<see cref="InvalidateCaches"/>, so the
+        /// restored buffs affect stats at once), and a Player owner is sent each enchantment for its bar, as every other direct add here
+        /// does (a creature has no session, so a mule sends nothing). Returns how many rows were added.
+        /// </summary>
+        public int AddRestoredEnchantments(IReadOnlyCollection<PropertiesEnchantmentRegistry> rows)
+        {
+            if (rows == null || rows.Count == 0)
+                return 0;
+
+            WorldObject.Biota.PropertiesEnchantmentRegistry ??= new List<PropertiesEnchantmentRegistry>();
+
+            foreach (var row in rows)
+            {
+                WorldObject.Biota.PropertiesEnchantmentRegistry.AddEnchantmentAtFreeLayer(row, WorldObject.BiotaDatabaseLock);
+
+                // after the layer is assigned: Enchantment copies LayerId onto the wire
+                if (Player != null)
+                    Player.Session.Network.EnqueueSend(new GameEventMagicUpdateEnchantment(Player.Session, new Enchantment(Player, row)));
+            }
+
+            WorldObject.ChangesDetected = true;
+
+            InvalidateCaches();
+
+            return rows.Count;
         }
 
         /// <summary>
@@ -1825,6 +1865,16 @@ namespace ACE.Server.WorldObjects.Managers
                     continue;
                 }
 
+                // Drift Tier level gate: the same per-caster judgement for a gated creature's DoT on a player below its level
+                // (or a low owner's pet). The combined tick reaches TakeDamage with no source, so this is its only gate.
+                if (TargetLevelGate.RefusesHit(damager, creature))
+                    continue;
+
+                // Fighting Mules (owner ruling 2026-12-17): a player's DoT contributes nothing to a combat mule (the combined tick reaches
+                // TakeDamage with no source, so the caster is judged here, per contribution).
+                if (FightingMule.RefusesPlayerHarm(damager, creature))
+                    continue;
+
                 var resistanceMod = creature.GetResistanceMod(damageType, damager, null);
 
                 var sourcePlayer = damager as Player;
@@ -2034,6 +2084,10 @@ namespace ACE.Server.WorldObjects.Managers
             if (creature.P_DungeonRun is { IsContributionOpen: true })
                 ACE.Server.ThreadDungeons.ThreadContributionHook.BeginDotTick(creature, entries.Select(e => e.Key).ToList(), rawAmounts);
 
+            // Allegiance Gauntlet damage totals: the same staging, so a ward or mana barrier is not counted as damage dealt.
+            if (creature.P_Gauntlet != null)
+                ACE.Server.Avatars.Gauntlet.GauntletHooks.BeginDotTick(creature, entries.Select(e => e.Key).ToList(), rawAmounts);
+
             try
             {
                 for (var i = 0; i < entries.Count; i++)
@@ -2044,6 +2098,7 @@ namespace ACE.Server.WorldObjects.Managers
             finally
             {
                 ACE.Server.ThreadDungeons.ThreadContributionHook.EndDotTick(creature);
+                ACE.Server.Avatars.Gauntlet.GauntletHooks.EndDotTick(creature);
             }
 
             if (!creature.IsAlive) return;

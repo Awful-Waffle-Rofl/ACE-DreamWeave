@@ -47,7 +47,10 @@ namespace ACE.Server.ThreadDungeons
         internal static double Clamp01(double v) => double.IsNaN(v) ? 0.0 : Math.Min(1.0, Math.Max(0.0, v));
 
         /// <summary>One uniformly random pool wcid.</summary>
-        public static uint PickRandom() => Wcids[ThreadSafeRandom.Next(0, Wcids.Count - 1)];
+        public static uint PickRandom() => PickRandom(ThreadSafeRandom.Next);
+
+        /// <summary>One uniformly random pool wcid from an injected inclusive draw.</summary>
+        public static uint PickRandom(Func<int, int, int> nextInclusive) => Wcids[nextInclusive(0, Wcids.Count - 1)];
 
         /// <summary>
         /// One independent roll at <paramref name="chance"/>: on a hit, one random pool bag, else null. Chance 1 always

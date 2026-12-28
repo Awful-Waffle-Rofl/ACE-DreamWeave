@@ -283,8 +283,8 @@ namespace ACE.Server.WeaponMods
         /// recorded and does not depend on the pet still existing when the victim dies. An ownerless pet (no
         /// owner, or the owner's weak reference collected) pays nobody. A victim that is a Player or a Pet pays
         /// nothing, the same exclusions the killing-player path owns: a summon killing a player is PvP and gives
-        /// the owner nothing. Nothing else (class abilities, kill-fill vessels, mule tokens, damage mods) is ever
-        /// routed by this.
+        /// the owner nothing. Creature.OnDeath also routes the mule-form token kill through this same resolution
+        /// (owner ruling 2026-11-28); nothing else (class abilities, kill-fill vessels, damage mods) is.
         /// </summary>
         public static bool PetKillPaysOwner(bool killerIsPlayer, bool killerWasCombatPet, bool ownerResolved, bool victimIsPlayer, bool victimIsPet)
         {

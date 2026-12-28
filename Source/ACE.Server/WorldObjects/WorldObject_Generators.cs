@@ -374,17 +374,27 @@ namespace ACE.Server.WorldObjects
             HandleStatusStaged(prevDisabled, isDay, isDayGenerator);
         }
 
+        /// <summary>The clock of <see cref="CheckRealTimeStatus"/>, unix seconds. A test seam.</summary>
+        internal static Func<double> RealTimeClock = Time.GetUnixTime;
+
+        /// <summary>Allocated only on a RealTime generator.</summary>
+        private YearlyWindow.Cache realTimeWindow;
+
         /// <summary>
-        /// Enables/disables a generator based on realtime between start/end time
+        /// Enables/disables a generator based on realtime between start/end time. A window shorter than a year comes back every year
+        /// (<see cref="YearlyWindow"/>).
         /// </summary>
         public void CheckRealTimeStatus()
         {
             var prevDisabled = GeneratorDisabled;
 
-            var now = (int)Time.GetUnixTime();
+            var now = (long)RealTimeClock();
 
-            var start = (now < GeneratorStartTime) && (GeneratorStartTime > 0);
-            var end = (now > GeneratorEndTime) && (GeneratorEndTime > 0);
+            realTimeWindow ??= new YearlyWindow.Cache();
+            var (startTime, endTime) = realTimeWindow.InForce(GeneratorStartTime, GeneratorEndTime, now);
+
+            var start = (now < startTime) && (startTime > 0);
+            var end = (now > endTime) && (endTime > 0);
 
             //GeneratorDisabled = ((now < GeneratorStartTime) && (GeneratorStartTime > 0)) || ((now > GeneratorEndTime) && (GeneratorEndTime > 0));
             //HandleStatus(prevDisabled);
@@ -655,6 +665,11 @@ namespace ACE.Server.WorldObjects
         public void Generator_Generate()
         {
             //Console.WriteLine($"{Name}.Generator_Generate({RegenerationInterval})");
+
+            // WaffleACE fork, Drift Tiers: a running defense suppresses its landblock's ambient encounter generators (one
+            // volatile read when no defense runs). The pass resumes on the next heartbeat after the defense ends.
+            if (ACE.Server.DriftTiers.DriftTierArena.SuppressesEncounterSpawn(this))
+                return;
 
             if (!GeneratorDisabled)
             {

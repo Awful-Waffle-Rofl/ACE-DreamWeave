@@ -10,6 +10,7 @@ using ACE.Entity;
 using ACE.Entity.Enum;
 using ACE.Entity.Enum.Properties;
 using ACE.Entity.Models;
+using ACE.Server.Entity;
 using ACE.Server.EquipmentMods;
 using ACE.Server.Managers;
 using ACE.Server.Managers.Market;
@@ -654,6 +655,131 @@ namespace ACE.Server.Tests
                 MarketItemMods.WeaponModsEnabledSource = savedWeapon;
                 MarketItemMods.EquipmentModsEnabledSource = savedEquipment;
             }
+        }
+
+        // ---- Drift Lock: the locked flag on the wire ----
+
+        private static void LockItem(WorldObject item, DriftLockFamily family, int id)
+        {
+            item.SetProperty(PropertyInt.DriftLockFamily, (int)family);
+            item.SetProperty(PropertyInt.DriftLockModId, id);
+        }
+
+        [TestMethod]
+        public void WeaponRows_TheLockedSpecialCarriesLockedTrue_OthersNull()
+        {
+            var sword = Sword();
+            ApplyPerfect(sword, WeaponModId.Devastation, WeaponModId.Ambush);
+            LockItem(sword, DriftLockFamily.WeaponSpecial, (int)WeaponModId.Devastation);
+
+            var snapshot = new ListingSnapshot();
+            MarketItemMods.Apply(sword, snapshot);
+
+            var locked = snapshot.Mods.Where(m => m.Locked == true).ToList();
+            Assert.AreEqual(1, locked.Count);
+            Assert.AreEqual(WeaponModRegistry.Get(WeaponModId.Devastation).DisplayName, locked[0].Name);
+            Assert.IsTrue(snapshot.Mods.Where(m => m.Name != locked[0].Name).All(m => m.Locked == null));
+        }
+
+        [TestMethod]
+        public void WeaponRows_LockedSpecialWithParagonGem_TheCombinedRowCarriesLockedTrue()
+        {
+            var sword = Sword();
+            ApplyPerfect(sword, WeaponModId.Devastation);
+            sword.SetProperty(ParagonModRegistry.Slots[0], (int)WeaponModId.Devastation);
+            LockItem(sword, DriftLockFamily.WeaponSpecial, (int)WeaponModId.Devastation);
+
+            var definition = WeaponModRegistry.Get(WeaponModId.Devastation);
+            var combined = MarketItemMods.WeaponRow(definition, WeaponModParagonDisplay.CombinedMagnitude(sword, definition, WeaponModValue.MagnitudeScale()), sword);
+
+            var snapshot = new ListingSnapshot();
+            MarketItemMods.Apply(sword, snapshot);
+
+            var locked = snapshot.Mods.Single(m => m.Locked == true);
+            Assert.AreEqual(definition.DisplayName, locked.Name);
+            Assert.AreEqual(combined.Effect, locked.Effect, "the locked row is the combined (Tourmaline + Paragon) row");
+            Assert.AreEqual(combined.IntensityPct, locked.IntensityPct);
+        }
+
+        [TestMethod]
+        public void WeaponRows_ParagonOnlyRowIsNeverLocked()
+        {
+            var sword = Sword();
+            ApplyPerfect(sword, WeaponModId.Ambush);
+            sword.SetProperty(ParagonModRegistry.Slots[0], (int)WeaponModId.Devastation);
+            LockItem(sword, DriftLockFamily.WeaponSpecial, (int)WeaponModId.Ambush);
+
+            var snapshot = new ListingSnapshot();
+            MarketItemMods.Apply(sword, snapshot);
+
+            var paragonOnly = WeaponModRegistry.Get(WeaponModId.Devastation).DisplayName;
+            Assert.IsTrue(snapshot.Mods.Any(m => m.Name == paragonOnly), "control: the Paragon-only row is projected");
+            Assert.IsNull(snapshot.Mods.Single(m => m.Name == paragonOnly).Locked);
+            Assert.AreEqual(WeaponModRegistry.Get(WeaponModId.Ambush).DisplayName, snapshot.Mods.Single(m => m.Locked == true).Name);
+        }
+
+        [TestMethod]
+        public void ArmorRows_TheLockedModCarriesLockedTrue()
+        {
+            var plate = Breastplate();
+            plate.SetProperty(EquipmentModRegistry.Get(EquipmentModId.Deadeye).Property, 0.9);
+            plate.SetProperty(EquipmentModRegistry.Get(EquipmentModId.EagleEye).Property, 0.5);
+            LockItem(plate, DriftLockFamily.ArmorMod, (int)EquipmentModId.Deadeye);
+
+            var snapshot = new ListingSnapshot();
+            MarketItemMods.Apply(plate, snapshot);
+
+            var locked = snapshot.Mods.Where(m => m.Locked == true).ToList();
+            Assert.AreEqual(1, locked.Count);
+            Assert.AreEqual("Deadeye", locked[0].Token);
+            Assert.IsTrue(snapshot.Mods.Where(m => m.Token != "Deadeye").All(m => m.Locked == null));
+        }
+
+        [TestMethod]
+        public void JewelryRows_TheLockedTypeCarriesLockedTrue()
+        {
+            var ring = JewelryAspectTestKit.Piece(3, 2, 1, EquipMask.NeckWear);
+            LockItem(ring, DriftLockFamily.JewelryAspect, (int)AspectType.Attack);
+
+            var rows = MarketItemMods.JewelryRows(ring);
+
+            Assert.AreEqual(3, rows.Count);
+            Assert.AreEqual(true, rows.Single(r => r.Token == "Attack").Locked);
+            Assert.IsTrue(rows.Where(r => r.Token != "Attack").All(r => r.Locked == null));
+        }
+
+        [TestMethod]
+        public void JsonOptions_WritesLockedOnlyWhenTrue()
+        {
+            var json = JsonSerializer.Serialize(new ListingSnapshot
+            {
+                Mods = new List<ItemMod>
+                {
+                    new ItemMod { Kind = "armor", Token = "Deadeye", Name = "Deadeye", Effect = "missile damage", Locked = true },
+                    new ItemMod { Kind = "armor", Token = "Heft", Name = "Heft", Effect = "weight", Locked = null },
+                },
+            }, MarketSnapshot.JsonOptions);
+
+            Assert.AreEqual(1, System.Text.RegularExpressions.Regex.Matches(json, "\"locked\":true").Count, json);
+            Assert.DoesNotContain("\"locked\":null", json);
+        }
+
+        [TestMethod]
+        public void Deserialize_RoundTripsLocked()
+        {
+            var json = JsonSerializer.Serialize(new ListingSnapshot
+            {
+                Mods = new List<ItemMod>
+                {
+                    new ItemMod { Kind = "armor", Token = "Deadeye", Name = "Deadeye", Effect = "missile damage", Locked = true },
+                    new ItemMod { Kind = "armor", Token = "Heft", Name = "Heft", Effect = "weight" },
+                },
+            }, MarketSnapshot.JsonOptions);
+
+            var back = JsonSerializer.Deserialize<ListingSnapshot>(json, MarketSnapshot.JsonOptions);
+
+            Assert.AreEqual(true, back.Mods[0].Locked);
+            Assert.IsNull(back.Mods[1].Locked);
         }
 
         [TestMethod]

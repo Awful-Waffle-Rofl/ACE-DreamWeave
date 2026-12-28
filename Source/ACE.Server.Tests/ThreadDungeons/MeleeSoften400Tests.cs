@@ -15,7 +15,8 @@ namespace ACE.Server.Tests.ThreadDungeons
 {
     /// <summary>
     /// The 400 knee (owner ruling 2026-11-17): above monster level 400 the WeaponAttack and MeleeDefense axes take their
-    /// own flat rates (default 0.33 and 0.19 of the fitted slope), about +15 points each from 400 to 500. Pure curve math: no
+    /// own flat rates (default 0.33 and 0.19 of the fitted slope), about +15 points each from 400 to 500. World Events takes the same
+    /// knee since the 2026-12-20 ruling. Pure curve math: no
     /// PropertyManager read, so nothing here depends on another test class having seeded a key.
     /// </summary>
     [TestClass]
@@ -227,27 +228,18 @@ namespace ACE.Server.Tests.ThreadDungeons
             Assert.AreEqual(M, Curve(double.NaN, double.NaN).MeleeDefenseRateAbove400);
         }
 
-        // ---- World Events keeps its old curve ------------------------------------------------------------
+        // ---- World Events takes the same knee (owner ruling 2026-12-20) ------------------------------------
 
-        // Golden values computed by a temporary probe running origin/master e65241d0e (before this change): the level-326
-        // anchor above, Anchored(anchor, 326, 0.5, 0.0, 0.75).StandardAt(level) and Ratio(axis, 326, level), the dials World
-        // Events passes. They are literals so this pin cannot compare the new code with itself.
-        private static readonly Dictionary<int, (uint Dmg, uint Armor, uint Atk, uint MelD, uint MisD, uint MagD, uint War, uint AtkInit, uint MelInit, uint Str, uint Quick)> MasterStandards =
+        // Until 2026-12-20 World Events kept its old curve (weapon attack 1.0, melee defense 0.5 above 400; owner ruling
+        // 2026-11-17 softened Threads only). These are that curve's values, computed by a temporary probe running origin/master
+        // e65241d0e: the level-326 anchor above, Anchored(anchor, 326, 0.5, 0.0, 0.75).StandardAt(level) and Ratio(axis, 326, level).
+        // They are kept as literals so the test below can prove the WE curve is no longer them (a negative control), and so a
+        // return to the old rates would be caught.
+        private static readonly Dictionary<int, (uint Dmg, uint Armor, uint Atk, uint MelD, uint MisD, uint MagD, uint War, uint AtkInit, uint MelInit, uint Str, uint Quick)> PreRulingWorldEventsStandards =
             new Dictionary<int, (uint, uint, uint, uint, uint, uint, uint, uint, uint, uint, uint)>
             {
                 [410] = (1597, 632, 847, 853, 777, 520, 760, 527, 561, 492, 406),
                 [500] = (3162, 749, 888, 890, 812, 520, 857, 508, 556, 598, 461),
-            };
-
-        private static readonly Dictionary<(int Level, DungeonStatAxis Axis), double> MasterRatios =
-            new Dictionary<(int, DungeonStatAxis), double>
-            {
-                [(410, DungeonStatAxis.WeaponAttack)] = 1.0455258870190922,
-                [(410, DungeonStatAxis.MeleeDefense)] = 1.0402696932830369,
-                [(410, DungeonStatAxis.MissileDefense)] = 1.0424565550401046,
-                [(500, DungeonStatAxis.WeaponAttack)] = 1.0966060488756493,
-                [(500, DungeonStatAxis.MeleeDefense)] = 1.0852170358174908,
-                [(500, DungeonStatAxis.MissileDefense)] = 1.0899480123370708,
             };
 
         private static DungeonStatCurve.Anchored WorldEventCurve()
@@ -255,41 +247,49 @@ namespace ACE.Server.Tests.ThreadDungeons
                 WorldEventBandMemo.CurveDamageRate, WorldEventBandMemo.CurveWeaponAttackRateAbove400, WorldEventBandMemo.CurveMeleeDefenseRateAbove400, FormulaOf);
 
         [TestMethod]
-        public void World_events_curve_at_410_and_500_equals_origin_master()
+        public void World_events_curve_at_410_and_500_equals_the_threads_knee_curve()
         {
             var curve = WorldEventCurve();
+            var threads = Curve(W, M);
 
-            foreach (var kvp in MasterStandards)
+            foreach (var level in new[] { 410, 500 })
             {
-                var s = curve.StandardAt(kvp.Key);
-                var e = kvp.Value;
-                var ctx = $"level {kvp.Key}";
-                Assert.AreEqual(e.Dmg, s.MaxBodyDamage, ctx + " dmg");
-                Assert.AreEqual(e.Armor, s.MaxBaseArmor, ctx + " armor");
-                Assert.AreEqual(e.Atk, s.EffectiveSkillMedianFor(Skill.HeavyWeapons), ctx + " attack");
-                Assert.AreEqual(e.MelD, s.EffectiveSkillMedianFor(Skill.MeleeDefense), ctx + " melee D");
-                Assert.AreEqual(e.MisD, s.EffectiveSkillMedianFor(Skill.MissileDefense), ctx + " missile D");
-                Assert.AreEqual(e.MagD, s.EffectiveSkillMedianFor(Skill.MagicDefense), ctx + " magic D");
-                Assert.AreEqual(e.War, s.EffectiveSkillMedianFor(Skill.WarMagic), ctx + " war");
-                Assert.AreEqual(e.AtkInit, s.MedianFor(Skill.HeavyWeapons), ctx + " attack InitLevel");
-                Assert.AreEqual(e.MelInit, s.MedianFor(Skill.MeleeDefense), ctx + " melee D InitLevel");
-                Assert.AreEqual(e.Str, s.AttributeMedianFor(PropertyAttribute.Strength), ctx + " Str");
-                Assert.AreEqual(e.Quick, s.AttributeMedianFor(PropertyAttribute.Quickness), ctx + " Quick");
+                var s = curve.StandardAt(level);
+                var e = threads.StandardAt(level);
+                var ctx = $"level {level}";
+                Assert.AreEqual(e.MaxBodyDamage, s.MaxBodyDamage, ctx + " dmg");
+                Assert.AreEqual(e.MaxBaseArmor, s.MaxBaseArmor, ctx + " armor");
+                Assert.AreEqual(e.EffectiveSkillMedianFor(Skill.HeavyWeapons), s.EffectiveSkillMedianFor(Skill.HeavyWeapons), ctx + " attack");
+                Assert.AreEqual(e.EffectiveSkillMedianFor(Skill.MeleeDefense), s.EffectiveSkillMedianFor(Skill.MeleeDefense), ctx + " melee D");
+                Assert.AreEqual(e.EffectiveSkillMedianFor(Skill.MissileDefense), s.EffectiveSkillMedianFor(Skill.MissileDefense), ctx + " missile D");
+                Assert.AreEqual(e.EffectiveSkillMedianFor(Skill.MagicDefense), s.EffectiveSkillMedianFor(Skill.MagicDefense), ctx + " magic D");
+                Assert.AreEqual(e.EffectiveSkillMedianFor(Skill.WarMagic), s.EffectiveSkillMedianFor(Skill.WarMagic), ctx + " war");
+                Assert.AreEqual(e.MedianFor(Skill.HeavyWeapons), s.MedianFor(Skill.HeavyWeapons), ctx + " attack InitLevel");
+                Assert.AreEqual(e.MedianFor(Skill.MeleeDefense), s.MedianFor(Skill.MeleeDefense), ctx + " melee D InitLevel");
+                Assert.AreEqual(e.AttributeMedianFor(PropertyAttribute.Strength), s.AttributeMedianFor(PropertyAttribute.Strength), ctx + " Str");
+                Assert.AreEqual(e.AttributeMedianFor(PropertyAttribute.Quickness), s.AttributeMedianFor(PropertyAttribute.Quickness), ctx + " Quick");
+
+                foreach (var axis in new[] { DungeonStatAxis.WeaponAttack, DungeonStatAxis.MeleeDefense, DungeonStatAxis.MissileDefense, DungeonStatAxis.Damage })
+                    Assert.AreEqual(threads.Ratio(axis, 326, level), curve.Ratio(axis, 326, level), 1e-12, $"{axis} 326->{level}");
             }
 
-            foreach (var kvp in MasterRatios)
-                Assert.AreEqual(kvp.Value, curve.Ratio(kvp.Key.Axis, 326, kvp.Key.Level), 1e-12, $"{kvp.Key.Axis} 326->{kvp.Key.Level}");
+            // Negative controls against the pre-ruling World Events curve: the attack and melee defense standards moved down (softer
+            // slopes), the damage did not (the knee is not on the Damage axis).
+            var at410 = curve.StandardAt(410);
+            var at500 = curve.StandardAt(500);
 
-            // Positive control: the Threads defaults DO differ at 500, so the pin above is not vacuous.
-            Assert.AreNotEqual(MasterStandards[500].Atk, Curve(W, M).StandardAt(500).EffectiveSkillMedianFor(Skill.HeavyWeapons));
-            Assert.AreNotEqual(MasterStandards[500].MelD, Curve(W, M).StandardAt(500).EffectiveSkillMedianFor(Skill.MeleeDefense));
+            Assert.AreNotEqual(PreRulingWorldEventsStandards[410].Atk, at410.EffectiveSkillMedianFor(Skill.HeavyWeapons));
+            Assert.IsTrue(at500.EffectiveSkillMedianFor(Skill.HeavyWeapons) < PreRulingWorldEventsStandards[500].Atk);
+            Assert.IsTrue(at500.EffectiveSkillMedianFor(Skill.MeleeDefense) < PreRulingWorldEventsStandards[500].MelD);
+            Assert.AreEqual(PreRulingWorldEventsStandards[500].Dmg, at500.MaxBodyDamage, "damage rides its own pivot-based rate, unchanged");
+            Assert.AreEqual(PreRulingWorldEventsStandards[410].Dmg, at410.MaxBodyDamage);
         }
 
         [TestMethod]
-        public void World_events_hands_the_pre_knee_rates_to_both_curve_consumers()
+        public void World_events_hands_the_threads_knee_rates_to_both_curve_consumers()
         {
-            Assert.AreEqual(1.0, WorldEventBandMemo.CurveWeaponAttackRateAbove400);
-            Assert.AreEqual(0.5, WorldEventBandMemo.CurveMeleeDefenseRateAbove400);
+            Assert.AreEqual(W, WorldEventBandMemo.CurveWeaponAttackRateAbove400);
+            Assert.AreEqual(M, WorldEventBandMemo.CurveMeleeDefenseRateAbove400);
 
             // The damage ceiling's Threads baseline limits (the other World Events reader of these dials).
             Assert.AreEqual(WorldEventBandMemo.CurveWeaponAttackRateAbove400, WorldEventDamageCeiling.ThreadsLimits.WeaponAttackCurveRateAbove400);

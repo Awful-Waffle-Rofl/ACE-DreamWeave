@@ -62,7 +62,8 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
         }
 
         private const string MagicTargetPath = "Source/ACE.Server/WorldObjects/Player_Magic.cs";
-        private const string HeldHead = "if (ACE.Server.Avatars.Gauntlet.GauntletHooks.RefusesHeldSupport(this, target, spell.IsBeneficial))\n                return true;";
+        // the support test reads the heal transfers as support on the fighter (owner ruling 2026-12-03, GauntletHooks.IsSupportSpellOn)
+        private const string HeldHead = "if (ACE.Server.Avatars.Gauntlet.GauntletHooks.RefusesHeldSupport(this, target, ACE.Server.Avatars.Gauntlet.GauntletHooks.IsSupportSpellOn(target, spell)))\n                return true;";
         private const string FighterHead = "if (ACE.Server.Avatars.Gauntlet.GauntletAvatarFighter.IsInvalidFighterSpellTarget(targetCreature, spell, out var fighterInvalid))";
 
         internal static string HeldFault(string source)

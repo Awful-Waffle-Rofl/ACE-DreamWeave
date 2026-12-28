@@ -6,8 +6,8 @@ using ACE.Server.Entity.AccountVault;
 namespace ACE.Server.Managers.Market
 {
     /// <summary>
-    /// The reads the suit builder needs to show a character the mules SHARED with it: which grants name the
-    /// character, what the ONE access authority (AccountVaultStore.TryGetAccess) says about each owner's
+    /// The reads the suit builder needs to show a character the mules SHARED with it: which grants cover the
+    /// character's account, what the ONE access authority (AccountVaultStore.TryGetAccess) says about each owner's
     /// store, and how each mule is named. Kept apart from <see cref="IMarketItemStore"/> on purpose - none of
     /// this is custody, and the custody contract stays as narrow as it was.
     ///
@@ -17,8 +17,11 @@ namespace ACE.Server.Managers.Market
     /// </summary>
     internal interface ISharedVaultSource
     {
-        /// <summary>Every grant naming <paramref name="granteeCharacterGuid"/> as grantee. NULL means the read FAILED, never "nothing is shared".</summary>
-        List<AccountVaultGrant> GetGrantsForGrantee(uint granteeCharacterGuid);
+        /// <summary>Every grant naming any character on the account, <paramref name="granteeCharacterGuid"/> included. NULL means the read FAILED, never "nothing is shared".</summary>
+        List<AccountVaultGrant> GetGrantsForGrantee(uint accountId, uint granteeCharacterGuid);
+
+        /// <summary>AccountVaultManager.ResolveCharacterAccountId: from memory, 0 when not known.</summary>
+        uint ResolveCharacterAccountId(uint characterGuid);
 
         /// <summary>
         /// AccountVaultStore.TryGetAccess on <paramref name="ownerAccountId"/>'s ALREADY LIVE store for <paramref name="actor"/>.

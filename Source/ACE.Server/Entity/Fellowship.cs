@@ -61,7 +61,7 @@ namespace ACE.Server.Entity
         public bool ShareXP;            // whether or not XP sharing is currently enabled, as determined by DesiredShareXP && level restrictions
         public bool EvenShare;          // true if all fellows are >= level 50, or all fellows are within 5 levels of the leader
 
-        public bool Open;               // indicates if non-leaders can invite new fellowship members
+        public bool Open;               // indicates if non-leaders can invite new fellowship members, and if players can join on their own (self-service)
         public bool IsLocked;           // only set through emotes. if a fellowship is locked, new fellowship members cannot be added
 
         public Dictionary<uint, WeakReference<Player>> FellowshipMembers;
@@ -150,9 +150,14 @@ namespace ACE.Server.Entity
         }
 
         /// <summary>
+        /// WaffleACE: the chat line the leader gets when <see cref="Player.FellowshipCreate"/> creates an Open fellowship.
+        /// </summary>
+        internal const string CreatedOpenNotice = "Your fellowship is open, so anyone can join it. To close it, use the fellowship panel or type /fship close.";
+
+        /// <summary>
         /// Called when a player first creates a Fellowship
         /// </summary>
-        public Fellowship(Player leader, string fellowshipName, bool shareXP)
+        public Fellowship(Player leader, string fellowshipName, bool shareXP, bool open)
         {
             DesiredShareXP = shareXP;
             ShareXP = shareXP;
@@ -166,7 +171,7 @@ namespace ACE.Server.Entity
 
             FellowshipMembers = new Dictionary<uint, WeakReference<Player>>() { { leader.Guid.Full, new WeakReference<Player>(leader) } };
 
-            Open = false;
+            Open = open;
 
             QuestManager = new QuestManager(this);
             IsLocked = false;
@@ -1168,7 +1173,7 @@ namespace ACE.Server.Entity
         }
 
         /// <summary>
-        /// The pure distance/instance/indoor-outdoor rule behind <see cref="GetDistanceScalar(Player, Player, XpType)"/>,
+        /// The pure distance/instance/indoor-outdoor rule (full share anywhere inside one ephemeral instance, such as a Thread run) behind <see cref="GetDistanceScalar(Player, Player, XpType)"/>,
         /// extracted so it can be unit tested without a live <see cref="Player"/> (PropertyManager reads throw under
         /// the test host, and Player cannot be constructed there). Also used directly by <see cref="WithinRange"/>,
         /// so kill-task credit shares the exact same rule as kill XP/luminance.
@@ -1184,6 +1189,13 @@ namespace ACE.Server.Entity
             // Position.Distance2D and Position.Indoors/InstancedLandblock have no notion of Instance.
             if (earner.Instance != fellow.Instance)
                 return 0.0f;
+
+            // A private ephemeral copy (a Thread run - dungeon, Town or open world - or another private copy) shares in full
+            // across the whole copy, the way a dungeon landblock always has: being in the same copy IS being together. Without
+            // this, the indoor/outdoor and different-indoor-landblock rules below zeroed the share between a fellow inside a
+            // building and one on the street outside it, and the distance falloff thinned it across a multi-landblock footprint.
+            if (earner.IsEphemeralRealm)
+                return 1.0f;
 
             // If they are indoors while you are outdoors, or vice-versa.
             if (earner.Indoors != fellow.Indoors)
@@ -1209,7 +1221,7 @@ namespace ACE.Server.Entity
         /// <summary>
         /// Returns the fellows who would receive a positive share of this player's kill XP/luminance, per
         /// <see cref="GetDistanceScalar(Position, Position)"/> - same indoor/outdoor state, same instance, same
-        /// indoor landblock (if indoors), and within the distance falloff. Kill-task credit shares this exact
+        /// indoor landblock (if indoors), and within the distance falloff; or anywhere in the same ephemeral instance. Kill-task credit shares this exact
         /// rule rather than its own radar/visibility check, so a fellow who is close enough to earn XP from the
         /// kill is also close enough to earn kill-task credit for it.
         /// </summary>

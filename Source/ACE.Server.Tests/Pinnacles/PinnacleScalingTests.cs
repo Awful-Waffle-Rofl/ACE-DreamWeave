@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 using ACE.Server.Pinnacles;
 using ACE.Server.Tests.ThreadDungeons;
@@ -26,20 +27,24 @@ namespace ACE.Server.Tests.Pinnacles
 
             Assert.IsTrue(gate >= 0 && gate < standard && gate < median, "both memo calls follow the lock");
 
-            // the only memo calls in the whole file are the two in BandFor, and there is one gate
+            // the only memo calls in the whole file are the two in BandFor; one gate, taken there and by the Drift-only
+            // Threads-curve memo (ThreadsCurveStandardFor), which writes no creature
             Assert.AreEqual(1, Count(src, "WorldEventBandMemo.StandardFor("));
             Assert.AreEqual(1, Count(src, "WorldEventBandMemo.MedianHealthFor("));
-            Assert.AreEqual(1, Count(src, "lock (MemoGate)"));
+            Assert.AreEqual(2, Count(src, "lock (MemoGate)"));
+            Assert.IsFalse(PooledLootSourceText.MethodBody(src, "private static DungeonBandStandard ThreadsCurveStandardFor(int knotLevel)").Contains("creature"),
+                "the curve memo touches no creature");
 
-            var apply = PooledLootSourceText.MethodBody(src, "public static bool Apply(Creature creature, int knotLevel, PinnacleTier tier, double healthMultiplier = 1.0)");
+            var apply = PooledLootSourceText.MethodBody(src, "public static bool Apply(Creature creature, int knotLevel, PinnacleTier tier, double healthMultiplier = 1.0, PinnacleScalingOptions options = null)");
             Assert.IsFalse(apply.Contains("lock ("), "BandUplift.Apply runs outside the lock");
+            Assert.IsFalse(PooledLootSourceText.MethodBody(src, "internal static string ApplyScaled(").Contains("lock ("), "the writes run outside the lock");
             StringAssert.Contains(apply, "BandFor(knotLevel)");
         }
 
         [TestMethod]
         public void LootGateLevel_IsRecordedBeforeTheUpliftRaisesTheLevel()
         {
-            var apply = PooledLootSourceText.MethodBody(Src(), "public static bool Apply(Creature creature, int knotLevel, PinnacleTier tier, double healthMultiplier = 1.0)");
+            var apply = PooledLootSourceText.MethodBody(Src(), "internal static string ApplyScaled(");
 
             var gate = apply.IndexOf("creature.LootGateLevel = gate.Value", StringComparison.Ordinal);
             var uplift = apply.IndexOf("BandUplift.Apply(creature, knotLevel, standard)", StringComparison.Ordinal);
@@ -103,15 +108,15 @@ namespace ACE.Server.Tests.Pinnacles
         public void Apply_ReadsTheRatioBeforeTheUplift_AndScalesWeaponsWithIt_SkippingLaunchers()
         {
             var src = Src();
-            var apply = PooledLootSourceText.MethodBody(src, "public static bool Apply(Creature creature, int knotLevel, PinnacleTier tier, double healthMultiplier = 1.0)");
+            var apply = PooledLootSourceText.MethodBody(src, "internal static string ApplyScaled(");
 
             var ratio = apply.IndexOf("BodyDamageRatio(creature.Biota?.PropertiesBodyPart, standard.MaxBodyDamage)", StringComparison.Ordinal);
             var uplift = apply.IndexOf("BandUplift.Apply(creature, knotLevel, standard)", StringComparison.Ordinal);
-            var weapons = apply.IndexOf("ScaleWieldedWeapons(creature, damageRatio)", StringComparison.Ordinal);
+            var weapons = apply.IndexOf("ScaleWieldedWeapons(creature, damageRatio, standard == null || standard.IsEmpty ? 0u : standard.MaxBodyDamage)", StringComparison.Ordinal);
 
             Assert.IsTrue(ratio >= 0 && ratio < uplift && uplift < weapons, "ratio, uplift, then weapons");
 
-            var scale = PooledLootSourceText.MethodBody(src, "private static int ScaleWieldedWeapons(");
+            var scale = PooledLootSourceText.MethodBody(src, "internal static int ScaleWieldedWeapons(");
             StringAssert.Contains(scale, "if (item is MissileLauncher)");
             StringAssert.Contains(scale, "item.SetProperty(PropertyInt.Damage, next)");
         }
@@ -205,9 +210,9 @@ namespace ACE.Server.Tests.Pinnacles
         {
             // source-level: Apply's one ApplyTier call carries the multiplier, and the settings overload forwards it
             var src = Src();
-            var apply = PooledLootSourceText.MethodBody(src, "public static bool Apply(Creature creature, int knotLevel, PinnacleTier tier, double healthMultiplier = 1.0)");
-            StringAssert.Contains(apply, "ApplyTier(creature, knotLevel, tier, standard, healthMultiplier)");
-            StringAssert.Contains(src, "=> ApplyTier(creature, knotLevel, tier, standard, PinnacleTunables.HealthCurveDials(), healthMultiplier);");
+            var apply = PooledLootSourceText.MethodBody(src, "public static bool Apply(Creature creature, int knotLevel, PinnacleTier tier, double healthMultiplier = 1.0, PinnacleScalingOptions options = null)");
+            Assert.IsTrue(Regex.IsMatch(apply, @"ApplyScaled\(creature,\s*knotLevel,\s*tier,\s*standard,\s*median,\s*PinnacleTunables\.HealthCurveDials\(\),\s*healthMultiplier,\s*options,\s*CeilingsFor\(options,\s*LiveThreadsCeilings\)\);"));
+            StringAssert.Contains(PooledLootSourceText.MethodBody(src, "internal static string ApplyScaled("), "ApplyTier(creature, knotLevel, tier, standard, dials, healthMultiplier, options)");
             StringAssert.Contains(PooledLootSourceText.MethodBody(src, "internal static string ApplyTier("), "TierHealth(tier, knotLevel, dials.Low, dials.High, dials.Top, healthMultiplier)");
         }
 
@@ -234,7 +239,7 @@ namespace ACE.Server.Tests.Pinnacles
             StringAssert.Contains(dials, "GetLong(HealthCurveTopLevelKey, ThreadDungeons.DungeonPopulationLimits.DefaultHealthCurveTopLevel)");
             StringAssert.Contains(dials, "catch (Exception)");
 
-            StringAssert.Contains(Src(), "=> ApplyTier(creature, knotLevel, tier, standard, PinnacleTunables.HealthCurveDials(), healthMultiplier);");
+            Assert.IsTrue(Regex.IsMatch(Src(), @"ApplyScaled\(creature,\s*knotLevel,\s*tier,\s*standard,\s*median,\s*PinnacleTunables\.HealthCurveDials\(\),\s*healthMultiplier,\s*options,\s*CeilingsFor\(options,\s*LiveThreadsCeilings\)\);"));
         }
 
         [TestMethod]
@@ -253,7 +258,7 @@ namespace ACE.Server.Tests.Pinnacles
             // L <= 0: no scaling at all, the creature spawns as authored (and a null creature is refused first)
             Assert.IsFalse(PinnacleScaling.Apply(null, 300, PinnacleTier.Boss));
 
-            var apply = PooledLootSourceText.MethodBody(Src(), "public static bool Apply(Creature creature, int knotLevel, PinnacleTier tier, double healthMultiplier = 1.0)");
+            var apply = PooledLootSourceText.MethodBody(Src(), "public static bool Apply(Creature creature, int knotLevel, PinnacleTier tier, double healthMultiplier = 1.0, PinnacleScalingOptions options = null)");
             const string guardText = "if (creature == null || knotLevel <= 0)";
             var guard = apply.IndexOf(guardText, StringComparison.Ordinal);
             var refuse = apply.IndexOf("return false;", guard, StringComparison.Ordinal);
@@ -335,18 +340,18 @@ namespace ACE.Server.Tests.Pinnacles
         public void ApplyTier_RunsAfterTheUplift_NormalizesOnlyBossAndHead_AndSetsHealthLast()
         {
             var src = Src();
-            var apply = PooledLootSourceText.MethodBody(src, "public static bool Apply(Creature creature, int knotLevel, PinnacleTier tier, double healthMultiplier = 1.0)");
+            var apply = PooledLootSourceText.MethodBody(src, "internal static string ApplyScaled(");
 
             var uplift = apply.IndexOf("BandUplift.Apply(creature, knotLevel, standard)", StringComparison.Ordinal);
-            var weapons = apply.IndexOf("ScaleWieldedWeapons(creature, damageRatio)", StringComparison.Ordinal);
+            var weapons = apply.IndexOf("ScaleWieldedWeapons(creature, damageRatio, standard == null || standard.IsEmpty ? 0u : standard.MaxBodyDamage)", StringComparison.Ordinal);
             var floor = apply.IndexOf("WorldEventSpawner.ApplyHealth(creature, (int)Math.Min(floorTarget", StringComparison.Ordinal);
-            var tier = apply.IndexOf("ApplyTier(creature, knotLevel, tier, standard, healthMultiplier)", StringComparison.Ordinal);
+            var tier = apply.IndexOf("ApplyTier(creature, knotLevel, tier, standard, dials, healthMultiplier, options)", StringComparison.Ordinal);
 
             Assert.IsTrue(uplift >= 0 && weapons > uplift && floor > weapons && tier > floor, "uplift, weapons, floor, then the tier");
 
             var body = PooledLootSourceText.MethodBody(src, "internal static string ApplyTier(");
             var eliteGate = body.IndexOf("if (tier != PinnacleTier.Elite)", StringComparison.Ordinal);
-            var plan = body.IndexOf("var plan = BossPlan(standard);", StringComparison.Ordinal);
+            var plan = body.IndexOf("var plan = options == null ? BossPlan(standard) : BossPlan(standard, options.BossOffenseBandRatio, options.BossDefenseBandRatio);", StringComparison.Ordinal);
             var attributes = body.IndexOf("DungeonCreatureNormalizer.NormalizeBossAttributes(creature, plan)", StringComparison.Ordinal);
             var normalize = body.IndexOf("DungeonCreatureNormalizer.NormalizeBoss(creature, plan)", StringComparison.Ordinal);
             var zero = body.IndexOf("DungeonCreatureNormalizer.ZeroBossRatings(creature)", StringComparison.Ordinal);

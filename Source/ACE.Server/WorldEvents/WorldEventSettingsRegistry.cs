@@ -119,6 +119,16 @@ namespace ACE.Server.WorldEvents
         public Func<string, (string Normalized, string Error)> ParseValue { get; init; }
 
         public SettingApplies Applies { get; init; }
+
+        /// <summary>
+        /// The finer "when" of a goal-scoped row whose value is read at the next wave, spawn or stage end ("next wave", "next spawn",
+        /// "at stage end"); null for a row that is simply live or next-run. <see cref="Applies"/> stays the two-value framework field.
+        /// </summary>
+        public string WhenLabel { get; init; }
+
+        /// <summary>What a listing shows for when this row applies: the finer <see cref="WhenLabel"/> if it has one, else <see cref="AppliesText"/>.</summary>
+        public string AppliesLabel => WhenLabel ?? AppliesText(Applies);
+
         public string Description { get; init; }
 
         public bool IsNumber => Kind == SettingKind.Double || Kind == SettingKind.Long;
@@ -242,7 +252,7 @@ namespace ACE.Server.WorldEvents
 
         private static readonly Lazy<WorldEventSettingsRegistry> defaultRegistry = new Lazy<WorldEventSettingsRegistry>(() => new WorldEventSettingsRegistry(DefaultRows()));
 
-        /// <summary>The shipped rows: the global World Events properties a goal's behavior depends on, then the Hold goal's own rows (WorldEventSettingsRegistry.Hold.cs).</summary>
+        /// <summary>The shipped rows: the global World Events properties a goal's behavior depends on, then the Hold goal's own rows (WorldEventSettingsRegistry.Hold.cs), the Destroy the Source phase rows and the Battle goal's rows (WorldEventSettingsRegistry.Battle.cs).</summary>
         public static WorldEventSettingsRegistry Default => defaultRegistry.Value;
 
         private static WorldEventSettingRow Global(string group, string key, SettingKind kind, string codeDefault, double min, double max,
@@ -316,6 +326,9 @@ namespace ACE.Server.WorldEvents
                 yield return row;
 
             foreach (var row in DestroySourceRows())
+                yield return row;
+
+            foreach (var row in BattleRows())
                 yield return row;
         }
     }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 
+using ACE.Server.WorldEvents;
 using ACE.Server.WorldObjects;
 
 namespace ACE.Server.ThreadDungeons
@@ -60,8 +61,75 @@ namespace ACE.Server.ThreadDungeons
         internal static bool ShouldArm(bool runFound, bool isGroup, uint ownerGuid, uint playerGuid)
             => runFound && !isGroup && ownerGuid == playerGuid;
 
+        /// <summary>
+        /// The walk-out half of the World Event shelter's free return, separate from <see cref="armed"/> so the solo owner-gem rule above is
+        /// untouched. Armed by every guarded voluntary exit of a roster member, carrying whether a shelter covered the run when they chose
+        /// to leave; taken by the same cross-instance teleport, which then credits the run (<see cref="TakeShelterWalkOut"/>).
+        /// </summary>
+        private static readonly ConcurrentDictionary<uint, (uint Instance, DateTime ArmedUtc, long ShelterId)> armedShelter = new ConcurrentDictionary<uint, (uint, DateTime, long)>();
+
+        /// <summary>
+        /// Arms the shelter marker for <paramref name="playerGuid"/>. Called by ThreadExitGuard.TryHoldExit on its not-held path only, next to
+        /// <see cref="ArmIfSoloOwner"/>. Always overwrites, so a stale marker from an aborted recall never outlives the next exit.
+        /// </summary>
+        internal static void ArmShelterWalkOut(ThreadDungeonRun run, uint playerGuid, uint standingInstance, DateTime nowUtc)
+        {
+            if (run == null || !run.IsRosterMember(playerGuid))
+                return;
+
+            armedShelter[playerGuid] = (standingInstance, nowUtc, CoveringShelterId(run, playerGuid, nowUtc));
+        }
+
+        /// <summary>
+        /// The id of the shelter that covers THIS member's walk-out, or 0 for none. The run-level hold is not enough: it is true when the owner or
+        /// ANY roster member is in the shelter's audience, so a member outside a private event's audience would otherwise earn the credit for
+        /// leaving a run they have no reason to leave. The member must be in the open (or returning) shelter's audience themselves.
+        /// </summary>
+        internal static long CoveringShelterId(ThreadDungeonRun run, uint playerGuid, DateTime nowUtc)
+            => run != null && run.IsShelterHeld && WorldEventShelter.IsCharacterSheltered(playerGuid, nowUtc) ? WorldEventShelter.Current?.Id ?? 0 : 0;
+
         /// <summary>Drops any marker. Called from Player.Die: a death is never a willing exit.</summary>
-        internal static void Disarm(uint playerGuid) => armed.TryRemove(playerGuid, out _);
+        internal static void Disarm(uint playerGuid)
+        {
+            armed.TryRemove(playerGuid, out _);
+            armedShelter.TryRemove(playerGuid, out _);
+        }
+
+        /// <summary>Test seam: is a shelter marker present (consumes nothing).</summary>
+        internal static bool IsShelterArmed(uint playerGuid) => armedShelter.ContainsKey(playerGuid);
+
+        /// <summary>
+        /// Takes the shelter marker (always removing it) and, when <see cref="ShouldGrantShelterReentry"/> holds, credits the run the player is
+        /// leaving with one free re-entry. Returns true when it did.
+        /// </summary>
+        internal static bool TakeShelterWalkOut(uint playerGuid, uint fromInstance, uint toInstance, DateTime nowUtc, Func<uint, ThreadDungeonRun> runAt)
+        {
+            if (fromInstance == toInstance)
+                return false;
+
+            if (!armedShelter.TryRemove(playerGuid, out var mark))
+                return false;
+
+            var run = runAt?.Invoke(fromInstance);
+
+            return ShouldGrantShelterReentry(true, mark.Instance, mark.ArmedUtc, mark.ShelterId != 0, nowUtc, fromInstance, toInstance, run != null)
+                && run.GrantShelterReentry(playerGuid, mark.ShelterId);
+        }
+
+        /// <summary>
+        /// The shelter walk-out rule, pure: the marker was armed for the instance being left, no older than <see cref="MaxArmAge"/>, while a
+        /// shelter covered the run, and the teleport changes instance out of a run that still exists. A death never reaches this: Player.Die
+        /// disarms the marker first.
+        /// </summary>
+        internal static bool ShouldGrantShelterReentry(bool armedFound, uint armedInstance, DateTime armedUtc, bool sheltered, DateTime nowUtc,
+            uint fromInstance, uint toInstance, bool runFound)
+        {
+            if (!armedFound || !sheltered || !runFound || fromInstance == toInstance || armedInstance != fromInstance)
+                return false;
+
+            var age = nowUtc - armedUtc;
+            return age >= TimeSpan.Zero && age <= MaxArmAge;
+        }
 
         /// <summary>Test seam: is a marker present (consumes nothing).</summary>
         internal static bool IsArmed(uint playerGuid) => armed.ContainsKey(playerGuid);
@@ -117,6 +185,8 @@ namespace ACE.Server.ThreadDungeons
         {
             if (player == null || fromInstance == toInstance)
                 return;
+
+            TakeShelterWalkOut(player.Guid.Full, fromInstance, toInstance, DateTime.UtcNow, ThreadDungeonManager.GetRun);
 
             var run = TakeForTeleport(player.Guid.Full, fromInstance, toInstance, DateTime.UtcNow, ThreadDungeonManager.GetRun);
 

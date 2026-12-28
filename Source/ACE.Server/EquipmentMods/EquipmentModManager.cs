@@ -179,6 +179,9 @@ namespace ACE.Server.EquipmentMods
             /// which is a one-way commitment (repo-owner ruling, 2026-08-08). Both Convert and Reroll refuse it.
             /// </summary>
             SealedByTigerEye,
+
+            /// <summary>A Drift Lock holds the item's only mod slot, so a Reroll would change nothing.</summary>
+            OnlyLockedMod,
         }
 
         // ---------------- classification (pure, no WorldObject needed) ----------------
@@ -657,6 +660,16 @@ namespace ACE.Server.EquipmentMods
 
                 if (refusal == ModActionRefusal.None)
                     refusal = ResolveAction(SumGearRatings(target), GetModCount(target), GetModCapacity(target), out action, out count);
+
+                // Drift Lock: a Reroll whose only slot is the locked mod has nothing left to change. Refused HERE, in the
+                // pre-consume target check both the bag path and the Salvage Roller call, never in ApplyConvertOrReroll -
+                // the bag path mutates before it consumes, so a late refusal would spend nothing but still mutate.
+                if (refusal == ModActionRefusal.None && action == ModAction.Reroll && count <= 1 && DriftLock.LockedArmorMod(target) != null)
+                {
+                    action = ModAction.None;
+                    count = 0;
+                    refusal = ModActionRefusal.OnlyLockedMod;
+                }
             }
 
             switch (refusal)
@@ -669,6 +682,9 @@ namespace ACE.Server.EquipmentMods
 
                 case ModActionRefusal.SealedByTigerEye:
                     return $"The {target.Name} was finished with tiger eye. Its tinkering is sealed and no salvage will rework it.";
+
+                case ModActionRefusal.OnlyLockedMod:
+                    return $"The only modifier on your {target.Name} is locked. The Obsidian has nothing to change.";
 
                 default:
                     return $"The {target.Name} has no gear ratings to convert and no mods to reroll.";
@@ -852,6 +868,24 @@ namespace ACE.Server.EquipmentMods
 
                 case ModAction.Reroll:
 
+                    var locked = DriftLock.LockedArmorMod(target);
+
+                    if (locked != null)
+                    {
+                        // nothing else to draw: leave every mod alone (TargetStateRefusal refuses this before any caller gets here)
+                        if (count <= 1)
+                            return null;
+
+                        // Drift Lock: the locked mod keeps its stored value and its slot; only the others are redrawn,
+                        // and its type is excluded from the new draws.
+                        ClearModsExcept(target, locked.Id);
+
+                        var rerolled = new List<string> { $"The Drift Lock holds {locked.DisplayName} in place." };
+                        rerolled.AddRange(MintMods(target, count - 1, new[] { locked.Id }));
+
+                        return rerolled;
+                    }
+
                     ClearMods(target);
 
                     return MintMods(target, count);
@@ -885,6 +919,25 @@ namespace ACE.Server.EquipmentMods
 
             foreach (var definition in EquipmentModRegistry.AllMods)
             {
+                if (target.GetProperty(definition.Property) != null)
+                    target.RemoveProperty(definition.Property);
+            }
+        }
+
+        /// <summary>
+        /// <see cref="ClearMods"/> except the one mod type <paramref name="keep"/>, whose stored value is left untouched.
+        /// Capacity is left alone, as in <see cref="ClearMods"/>.
+        /// </summary>
+        public static void ClearModsExcept(WorldObject target, EquipmentModId keep)
+        {
+            if (target == null)
+                return;
+
+            foreach (var definition in EquipmentModRegistry.AllMods)
+            {
+                if (definition.Id == keep)
+                    continue;
+
                 if (target.GetProperty(definition.Property) != null)
                     target.RemoveProperty(definition.Property);
             }

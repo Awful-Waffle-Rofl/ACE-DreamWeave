@@ -279,5 +279,16 @@ namespace ACE.Server.WorldEvents.Defs
         /// <summary>Objects smaller than this radius are ignored (grass, flowers, small plants), in metres (0 to 2). Default 0.4.</summary>
         [JsonPropertyName("ignoreRadius")]
         public double IgnoreRadius { get; set; } = 0.4;
+
+        /// <summary>True when any value is outside the range its comment gives (shared by protect.clearArea and battle.clearArea).</summary>
+        public static bool IsInvalid(ClearAreaDef a)
+            => !double.IsFinite(a.TargetClearance) || a.TargetClearance < 1 || a.TargetClearance > 10
+               || !double.IsFinite(a.PortalClearance) || a.PortalClearance < 1 || a.PortalClearance > 10
+               || !double.IsFinite(a.PathClearance) || a.PathClearance < 0.5 || a.PathClearance > 5
+               || !double.IsFinite(a.MaxPortalShiftDegrees) || a.MaxPortalShiftDegrees < 0 || a.MaxPortalShiftDegrees > 60
+               || !double.IsFinite(a.MaxPortalShiftMetres) || a.MaxPortalShiftMetres < 0 || a.MaxPortalShiftMetres > 15
+               || a.MinPortals < 1 || a.MinPortals > 8
+               || !double.IsFinite(a.SearchRadius) || a.SearchRadius < 0 || a.SearchRadius > 100
+               || !double.IsFinite(a.IgnoreRadius) || a.IgnoreRadius < 0 || a.IgnoreRadius > 2;
     }
 }

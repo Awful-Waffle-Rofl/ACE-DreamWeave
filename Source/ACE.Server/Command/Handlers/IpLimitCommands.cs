@@ -421,7 +421,7 @@ namespace ACE.Server.Command.Handlers
                     {
                         sb.AppendLine($"  online: {online.Count}");
                         foreach (var player in online)
-                            sb.AppendLine($"    {player.Name} (account: {player.Session.Account}, level {player.Level ?? 0}, address {player.Session.EndPointC2S?.Address})");
+                            sb.AppendLine($"    {player.Name} (account: {player.Session.Account}, level {player.Level ?? 0}, address {player.Session.ClientAddressText})");
                     }
 
                     Say(session, sb.ToString());
@@ -694,7 +694,7 @@ namespace ACE.Server.Command.Handlers
                 if (playerSession == null)
                     continue;
 
-                var address = playerSession.EndPointC2S?.Address;
+                var address = playerSession.ClientAddress;
                 var key = IpLimitManager.HouseholdKey(playerSession, lists);
                 if (key == null)
                     continue;
@@ -751,7 +751,7 @@ namespace ACE.Server.Command.Handlers
                     if (row.Exempt)
                         markers.Add("EXEMPT");
 
-                    sb.AppendLine($"    {player.Name} (account: {player.Session?.Account ?? "?"}, address {player.Session?.EndPointC2S?.Address}, level {player.Level ?? 0}, landblock {landblockText}) [{string.Join(", ", markers)}]");
+                    sb.AppendLine($"    {player.Name} (account: {player.Session?.Account ?? "?"}, address {player.Session?.ClientAddressText}, level {player.Level ?? 0}, landblock {landblockText}) [{string.Join(", ", markers)}]");
                 }
             }
 

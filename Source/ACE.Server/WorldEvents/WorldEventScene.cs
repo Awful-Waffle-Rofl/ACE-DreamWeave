@@ -476,6 +476,10 @@ namespace ACE.Server.WorldEvents
                 wo.SetProperty(PropertyInt.WorldEventId, SceneRunId);
                 wo.TimeToRot = -1;
 
+                // A scene creature is run-owned like an adopted one (it has no P_WorldEvent either): it leaves nothing when it dies.
+                if (wo is Creature sceneCreature)
+                    sceneCreature.WorldEventOwned = true;
+
                 if (entry.Kind == ScenePlanKind.Decor)
                 {
                     wo.SetProperty(PropertyFloat.DefaultScale, entry.Scale);

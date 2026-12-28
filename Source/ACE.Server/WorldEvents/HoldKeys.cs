@@ -108,7 +108,6 @@ namespace ACE.Server.WorldEvents
         public const string PortalCount = "portal_count";
         public const string PortalRadius = "portal_radius";
         public const string HoldSeconds = "hold_seconds";
-        public const string MaxSeconds = "max_seconds";
         public const string AbandonSeconds = "abandon_seconds";
 
         // ---- the finale boss ----

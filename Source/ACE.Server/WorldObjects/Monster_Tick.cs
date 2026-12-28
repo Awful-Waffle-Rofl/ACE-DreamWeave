@@ -77,6 +77,17 @@ namespace ACE.Server.WorldObjects
                 return;
             }
 
+            // Fighting Mules: the combat mule has no Lifespan and is not in a pet slot, so its own end-of-life check (owner gone, dead
+            // or portaling, out of leash, in a peaceful or refused area) runs here, once a second, ahead of everything else. It then
+            // thinks as an ordinary combat pet. One type test for every other creature.
+            if (this is FightingMule fightingMule && fightingMule.TickLifetime(currentUnixTime))
+                return;
+
+            // StubbornMissile: a walk-in or pending reposition that no longer applies (new target, Sleep, Return, a spell) ends here, before
+            // any early return below; two bool reads for every other creature
+            if (stubbornApproaching || StubbornMissileRepositionPending)
+                ExpireStubbornMissileState();
+
             if (!IsAwake)
             {
                 if (MonsterState == State.Return)
@@ -130,7 +141,7 @@ namespace ACE.Server.WorldObjects
             // never takes GetNextAttackType's melee fallback, and it skips PetCombatTick (by design,
             // unless the owner has /summonaggro on, casters start fights only by casting; they do not wake monsters,
             // and they have no taunt pulse).
-            if (this is CombatPet casterPet && casterPet.IsCasterPet && MonsterState != State.Return)
+            if (this is CombatPet casterPet && casterPet.RunsCasterBrain && MonsterState != State.Return)
             {
                 if (firstUpdate)
                 {
@@ -173,7 +184,9 @@ namespace ACE.Server.WorldObjects
 
             var creatureTarget = AttackTarget as Creature;
 
-            if (creatureTarget != null && (creatureTarget.IsDead || (combatPet == null && !IsVisibleTarget(creatureTarget))))
+            // Drift Tier level gate backstop: a target the gate refuses (possible only after MinPlayerTargetLevel is raised on a
+            // live creature) is dropped before the next swing, the same as a dead or lost one. False for every ungated creature.
+            if (creatureTarget != null && (creatureTarget.IsDead || (combatPet == null && !IsVisibleTarget(creatureTarget)) || LevelGateDropsCurrentTarget()))
             {
                 FindNextTarget();
                 return;
@@ -181,7 +194,7 @@ namespace ACE.Server.WorldObjects
 
             if (firstUpdate)
             {
-                if (CurrentMotionState.Stance == MotionStance.NonCombat)
+                if (CurrentMotionState.Stance == MotionStance.NonCombat && !StaysInPeace)
                     DoAttackStance();
 
                 if (IsAnimating)
@@ -211,10 +224,11 @@ namespace ACE.Server.WorldObjects
             }
 
             // decide current type of attack
+            // (Monster_Combat.TrySelectNextAttack: false only for an AiCastOnly monster with no cast this tick)
             if (CurrentAttack == null)
             {
-                CurrentAttack = GetNextAttackType();
-                MaxRange = GetMaxRange();
+                if (!TrySelectNextAttack())
+                    return;
 
                 //if (CurrentAttack == AttackType.Magic)
                 //MaxRange = MaxMeleeRange;   // FIXME: server position sync
@@ -256,6 +270,11 @@ namespace ACE.Server.WorldObjects
             }
             else
             {
+                // StubbornMissile: a walk-in that is under way (target past MaxRange, or the reposition after repeated scenery hits)
+                // runs to its end first; one field read for every other creature
+                if (TickStubbornMissileApproach(targetDist))
+                    return;
+
                 if (IsTurning || IsMoving)
                 {
                     Movement();
@@ -266,25 +285,41 @@ namespace ACE.Server.WorldObjects
                 {
                     StartTurn();
                 }
-                else if (targetDist <= MaxRange)
-                {
-                    // perform attack
-                    if (AttackReady())
-                    {
-                        Attack();
-
-                        // the unreachable-target rule: a pet attacking its target has reached it
-                        combatPet?.NotifyAttackOnTarget();
-                    }
-                }
                 else
                 {
-                    // monster switches to melee combat immediately,
-                    // if target is beyond max range?
+                    // what a missile monster does at this distance is decided in Monster_StubbornMissile.DecideMissileRangeAction
+                    var style = AiAllowedCombatStyle;
 
-                    // should ranged mobs only get CurrentTargets within MaxRange?
-                    //Console.WriteLine($"{Name}.MissileAttack({AttackTarget.Name}): targetDist={targetDist}, MaxRange={MaxRange}, switching to melee");
-                    TrySwitchToMeleeAttack();
+                    // mobility is only read for a StubbornMissile creature
+                    switch (DecideMissileRangeAction(MissileRangeTrigger.Tick, style, style == CombatStyle.StubbornMissile && MayWalkTowardTarget, targetDist, MaxRange, 0))
+                    {
+                        case MissileRangeAction.KeepShooting:
+                            // perform attack
+                            if (AttackReady())
+                            {
+                                Attack();
+
+                                // the unreachable-target rule: a pet attacking its target has reached it
+                                combatPet?.NotifyAttackOnTarget();
+                            }
+                            break;
+
+                        case MissileRangeAction.Approach:
+                            StartStubbornMissileApproach(false);
+                            break;
+
+                        case MissileRangeAction.SwitchToMelee:
+                            // monster switches to melee combat immediately,
+                            // if target is beyond max range?
+
+                            // should ranged mobs only get CurrentTargets within MaxRange?
+                            //Console.WriteLine($"{Name}.MissileAttack({AttackTarget.Name}): targetDist={targetDist}, MaxRange={MaxRange}, switching to melee");
+                            TrySwitchToMeleeAttack();
+                            break;
+
+                        // HoldPosition: a StubbornMissile creature that never walks to its target (a pet, an immobile turret) stands,
+                        // as it always did
+                    }
                 }
             }
 

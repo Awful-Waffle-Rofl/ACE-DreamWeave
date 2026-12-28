@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 
 using ACE.Entity.Enum;
+using ACE.Server.Entity;
 using ACE.Server.Network;
 using ACE.Server.Network.GameMessages.Messages;
 using ACE.Server.WorldObjects;
@@ -61,6 +62,59 @@ namespace ACE.Server.Command.Handlers
             return message.Length == 5 || char.IsWhiteSpace(message[5]);
         }
 
+        /// <summary>
+        /// A leading "/mk" slash command, recognised the same way as <see cref="IsMuleSlashCommand"/> so a typed "/mk off" is a command
+        /// and never reaches local chat (acclient does not know it).
+        /// </summary>
+        internal static bool IsMkSlashCommand(string message)
+        {
+            if (string.IsNullOrEmpty(message) || !message.StartsWith("/mk", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            return message.Length == 3 || char.IsWhiteSpace(message[3]);
+        }
+
+        [CommandHandler("mk", AccessLevel.Player, CommandHandlerFlag.RequiresWorld, 0,
+            "Turn mule kill (your mule fighting other players' mules) on or off.",
+            "/mk [on|off]")]
+        public static void HandleMk(Session session, params string[] parameters)
+        {
+            var player = session.Player;
+
+            if (player == null)
+                return;
+
+            var text = MuleKillCommand.Run(parameters, player.Account?.AccountId ?? 0);
+
+            player.SendMuleChat(text);
+        }
+
+        [CommandHandler("mulelevel", AccessLevel.Developer, CommandHandlerFlag.RequiresWorld, 2,
+            "Sets your account's Fighting Mule level for one form (live-test aid).",
+            "<formWcid> <level>\nRaising awards the XP difference through the normal path; lowering rewrites the level and keeps stamps.")]
+        public static void HandleMuleLevel(Session session, params string[] parameters)
+        {
+            var player = session.Player;
+
+            if (player == null)
+                return;
+
+            if (player.PvpTemplateRefuses(ACE.Server.Pvp.Templates.PvpTemplateAction.Mule))
+                return;
+
+            var accountId = player.Account?.AccountId ?? 0;
+
+            if (accountId == 0)
+                return;
+
+            var text = MuleLevelCommand.Run(parameters, accountId, player.Guid.Full, player.Name,
+                (form, award) => player.EarnMuleXp(form, award, monsterKill: false),
+                (form, level) => player.RestampLiveMule(form, level),
+                Player.MuleRefreshVaultCaps);
+
+            player.SendMuleChat(text);
+        }
+
         internal static void Dispatch(MuleCommandResult result, IMuleCommandTarget target)
         {
             switch (result.Kind)
@@ -110,6 +164,18 @@ namespace ACE.Server.Command.Handlers
                     target.MuleAutoSalvage(result.Enabled);
                     break;
 
+                case MuleCommandKind.WithdrawSalvage:
+                    target.MuleWithdrawSalvage(result.SalvageMaterial ?? default, result.SalvageCount, result.Name);
+                    break;
+
+                case MuleCommandKind.Dismiss:
+                    target.MuleDismiss();
+                    break;
+
+                case MuleCommandKind.Status:
+                    target.MuleStatus();
+                    break;
+
                 case MuleCommandKind.Help:
                     target.MuleHelp();
                     break;
@@ -141,6 +207,15 @@ namespace ACE.Server.Command.Handlers
 
         /// <summary>/mule autosalvage: null enabled is the status query, a value sets the preference.</summary>
         void MuleAutoSalvage(bool? enabled);
+
+        /// <summary>/mule withdraw salvage: a null count is "all"; a null owner is the caller's own vault.</summary>
+        void MuleWithdrawSalvage(MaterialType material, int? count, string owner);
+
+        /// <summary>/mule dismiss: send the combat mule back to the vault.</summary>
+        void MuleDismiss();
+
+        /// <summary>/mule status: the combat mule's level and capacity bonus.</summary>
+        void MuleStatus();
         void MuleHelp();
         void UsageError(string message);
     }
@@ -180,6 +255,12 @@ namespace ACE.Server.Command.Handlers
 
         public void MuleAutoSalvage(bool? enabled) => player.HandleActionMuleAutoSalvage(enabled);
 
+        public void MuleWithdrawSalvage(MaterialType material, int? count, string owner) => player.HandleActionMuleWithdrawSalvage(material, count, owner);
+
+        public void MuleDismiss() => player.HandleActionMuleDismiss();
+
+        public void MuleStatus() => player.HandleActionMuleStatus();
+
         /// <summary>
         /// Deliberately NOT routed through a HandleActionX on Player the way every other arm is: help
         /// touches no vault state, needs no store, and has no cooldown to respect, so giving it a
@@ -210,6 +291,9 @@ namespace ACE.Server.Command.Handlers
         Upgrade,
         AutoSalvageSet,
         AutoSalvageStatus,
+        WithdrawSalvage,
+        Dismiss,
+        Status,
         Help,
         UsageError
     }
@@ -222,7 +306,10 @@ namespace ACE.Server.Command.Handlers
     {
         public MuleCommandKind Kind { get; }
 
-        /// <summary>The target character name, for SummonOther, Grant and Revoke. Null otherwise.</summary>
+        /// <summary>
+        /// The target character name, for SummonOther, Grant and Revoke; for WithdrawSalvage the vault owner named by
+        /// "from &lt;owner&gt;", or null for the caller's own vault. Null otherwise.
+        /// </summary>
         public string Name { get; }
 
         /// <summary>Only meaningful for Grant.</summary>
@@ -252,8 +339,17 @@ namespace ACE.Server.Command.Handlers
         /// </summary>
         public IReadOnlyList<string> SearchTokens { get; }
 
-        private MuleCommandResult(MuleCommandKind kind, string name, bool canWithdraw, string usageError, string pattern, IReadOnlyList<string> searchTokens = null, bool? enabled = null)
+        /// <summary>Only meaningful for WithdrawSalvage: the material to withdraw. Null for every other kind.</summary>
+        public MaterialType? SalvageMaterial { get; }
+
+        /// <summary>Only meaningful for WithdrawSalvage: how many full bags, or null for "all". Never zero or negative.</summary>
+        public int? SalvageCount { get; }
+
+        private MuleCommandResult(MuleCommandKind kind, string name, bool canWithdraw, string usageError, string pattern, IReadOnlyList<string> searchTokens = null, bool? enabled = null,
+                                  MaterialType? salvageMaterial = null, int? salvageCount = null)
         {
+            SalvageMaterial = salvageMaterial;
+            SalvageCount = salvageCount;
             Enabled = enabled;
             Kind = kind;
             Name = name;
@@ -277,6 +373,9 @@ namespace ACE.Server.Command.Handlers
         public static MuleCommandResult Upgrade() => new MuleCommandResult(MuleCommandKind.Upgrade, null, false, null, null);
         public static MuleCommandResult AutoSalvageSet(bool enabled) => new MuleCommandResult(MuleCommandKind.AutoSalvageSet, null, false, null, null, null, enabled);
         public static MuleCommandResult AutoSalvageStatus() => new MuleCommandResult(MuleCommandKind.AutoSalvageStatus, null, false, null, null);
+        public static MuleCommandResult WithdrawSalvage(MaterialType material, int? count, string owner) => new MuleCommandResult(MuleCommandKind.WithdrawSalvage, owner, false, null, null, null, null, material, count);
+        public static MuleCommandResult Dismiss() => new MuleCommandResult(MuleCommandKind.Dismiss, null, false, null, null);
+        public static MuleCommandResult Status() => new MuleCommandResult(MuleCommandKind.Status, null, false, null, null);
         public static MuleCommandResult Error(string message) => new MuleCommandResult(MuleCommandKind.UsageError, null, false, message, null);
     }
 
@@ -284,8 +383,8 @@ namespace ACE.Server.Command.Handlers
     /// Pure parse of /mule's parameters (DESIGN section 13), extracted from the command handler so it
     /// is testable with no live Session/Player - see MuleCommandParseTests.cs.
     ///
-    /// The parse is ambiguous by construction: "grant", "revoke", "access" and "log" are reserved
-    /// words that could also be character names. RESERVED WORDS ARE RESOLVED FIRST, always, so a
+    /// The parse is ambiguous by construction: "grant", "revoke", "access", "log", "search", "upgrade",
+    /// "autosalvage", "withdraw" and "help" are reserved words that could also be character names. RESERVED WORDS ARE RESOLVED FIRST, always, so a
     /// player literally named one of them cannot be summoned by /mule &lt;name&gt; - that is an
     /// accepted cost of the spec's chosen surface (DESIGN 13), not a bug. /mule access still shows
     /// that owner's grant, so they are not left wondering whether the sharing silently failed.
@@ -316,7 +415,7 @@ namespace ACE.Server.Command.Handlers
     public static class MuleCommandParser
     {
         public const string UsageMessage =
-            "Usage: /mule [playername] | grant <name> [withdraw] | revoke <name> | access | log | search [all|mine|<owner>] [pattern] | upgrade | autosalvage [on|off] | help";
+            "Usage: /mule [playername] | grant <name> [withdraw] | revoke <name> | access | log | search [all|mine|<owner>] [pattern] | upgrade | autosalvage [on|off] | withdraw salvage <material> <count|all> [from <owner>] | dismiss | status | help";
 
         /// <summary>
         /// The one copy of /mule's help. Used BOTH as the CommandHandler attribute's usage string and
@@ -327,8 +426,8 @@ namespace ACE.Server.Command.Handlers
         public const string HelpText =
             "/mule                          - summon your own vault's vendor\n"
             + "/mule <playername>             - summon a vault you have been granted access to\n"
-            + "/mule grant <name> [withdraw]  - share deposit-only access, or add withdraw, with <name>\n"
-            + "/mule revoke <name>            - remove <name>'s access to your vault\n"
+            + "/mule grant <name> [withdraw]  - share with every character on <name>'s account: deposit only, or add withdraw\n"
+            + "/mule revoke <name>            - remove access for every character on <name>'s account\n"
             + "/mule access                   - list who can access your vault\n"
             + "/mule log                      - recent activity on your vault\n"
             + "/mule search <pattern>         - show only vault entries whose name, spells, or item set match <pattern> (regex, case-insensitive, no double quotes); bare /mule search clears it\n"
@@ -337,7 +436,11 @@ namespace ACE.Server.Command.Handlers
             + "/mule search <owner> <text>    - open a shared mule filtered to <text>\n"
             + "/mule upgrade                  - buy +100 vault entries for your account (price rises each time)\n"
             + "/mule autosalvage [on|off]     - combine partial salvage bags as they are stored (default on)\n"
+            + "/mule withdraw salvage <material> <count|all> [from <owner>] - move full bags of one salvage material into your pack\n"
+            + "/mule dismiss                  - send your combat mule back to your vault\n"
+            + "/mule status                   - your mule's level and capacity bonus\n"
             + "/mule help                     - show this list\n"
+            + "/mk [on|off]                   - mule kill on/off (off only for 1 hour after your mule is killed by another mule)\n"
             + "A name with a space must be quoted: /mule grant \"+Testing thing\" withdraw";
 
         /// <summary>
@@ -372,7 +475,10 @@ namespace ACE.Server.Command.Handlers
         private const string LogUsage = "Usage: /mule log";
         private const string UpgradeUsage = "Usage: /mule upgrade";
         private const string HelpUsage = "Usage: /mule help";
+        private const string DismissUsage = "Usage: /mule dismiss";
+        private const string StatusUsage = "Usage: /mule status";
         public const string AutoSalvageUsage = "Usage: /mule autosalvage [on|off]";
+        public const string WithdrawSalvageUsage = "Usage: /mule withdraw salvage <material> <count|all> [from <owner>]";
 
         /// <summary>
         /// The inverse of this parser's own rule, for building a /mule command that is shown TO a
@@ -440,6 +546,21 @@ namespace ACE.Server.Command.Handlers
             if (string.Equals(head, "autosalvage", StringComparison.OrdinalIgnoreCase))
                 return ParseAutoSalvage(parameters);
 
+            // "withdraw" is a reserved word too, with the same accepted cost: a character literally named Withdraw
+            // cannot be summoned by "/mule Withdraw". "/mule grant Withdraw" is unaffected, because grant's argument is
+            // parsed by ParseGrant and never reaches this check.
+            if (string.Equals(head, "withdraw", StringComparison.OrdinalIgnoreCase))
+                return ParseWithdraw(parameters);
+
+            // "dismiss" and "status" (Fighting Mules) are reserved words too, with the same accepted cost: a
+            // character literally named Dismiss or Status cannot be summoned by "/mule Dismiss". Neither
+            // takes an argument.
+            if (string.Equals(head, "dismiss", StringComparison.OrdinalIgnoreCase))
+                return parameters.Length == 1 ? MuleCommandResult.Dismiss() : MuleCommandResult.Error(DismissUsage);
+
+            if (string.Equals(head, "status", StringComparison.OrdinalIgnoreCase))
+                return parameters.Length == 1 ? MuleCommandResult.Status() : MuleCommandResult.Error(StatusUsage);
+
             // "help" joins grant/revoke/access/log as a reserved word, with the same accepted cost this
             // class's remarks already record: a character literally named Help cannot be summoned by
             // "/mule Help". Unlike the others it takes no argument at all, so anything after it is a
@@ -473,6 +594,77 @@ namespace ACE.Server.Command.Handlers
 
             return MuleCommandResult.Error(AutoSalvageUsage);
         }
+
+        /// <summary>
+        /// withdraw salvage &lt;material...&gt; &lt;n|all&gt; [from &lt;owner&gt;]. The material may be several words
+        /// ("tiger eye"); the token after them is the count; an optional trailing "from" takes exactly ONE owner
+        /// argument, quoted when it holds a space, like every other name on this command. More than one token after
+        /// "from" is the unquoted-name mistake and gets <see cref="QuoteNameMessage"/>. A count of zero, a negative or
+        /// non-numeric count, a digit anywhere in the material text, a missing material or a missing owner is a
+        /// usage error. A material
+        /// <see cref="SalvageMaterialNames.TryParse"/> does not know gets its own line naming the text that was typed.
+        /// </summary>
+        private static MuleCommandResult ParseWithdraw(string[] parameters)
+        {
+            if (parameters.Length < 2 || !string.Equals(parameters[1], "salvage", StringComparison.OrdinalIgnoreCase))
+                return MuleCommandResult.Error(WithdrawSalvageUsage);
+
+            var end = parameters.Length;
+            string owner = null;
+
+            var from = Array.FindIndex(parameters, 2, p => string.Equals(p, "from", StringComparison.OrdinalIgnoreCase));
+
+            if (from >= 0)
+            {
+                var ownerTokens = end - from - 1;
+
+                if (ownerTokens == 0)
+                    return MuleCommandResult.Error(WithdrawSalvageUsage);
+
+                if (ownerTokens > 1)
+                    return MuleCommandResult.Error(QuoteNameMessage);
+
+                owner = parameters[from + 1];
+
+                if (string.IsNullOrWhiteSpace(owner))
+                    return MuleCommandResult.Error(WithdrawSalvageUsage);
+
+                end = from;
+            }
+
+            // At least one material word plus the count.
+            if (end - 2 < 2)
+                return MuleCommandResult.Error(WithdrawSalvageUsage);
+
+            var countText = parameters[end - 1];
+            int? count;
+
+            if (string.Equals(countText, "all", StringComparison.OrdinalIgnoreCase))
+                count = null;
+            else if (int.TryParse(countText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) && n > 0)
+                count = n;
+            else
+                return MuleCommandResult.Error(WithdrawSalvageUsage);
+
+            var materialText = string.Join(" ", parameters, 2, end - 3);
+
+            // A digit in the material text is a misplaced count ("withdraw salvage 3 tiger eye all"), which
+            // TryParse would otherwise ignore, because it drops every non-letter.
+            foreach (var c in materialText)
+            {
+                if (char.IsDigit(c))
+                    return MuleCommandResult.Error(WithdrawSalvageUsage);
+            }
+
+            if (!SalvageMaterialNames.TryParse(materialText, out var material))
+                return MuleCommandResult.Error(UnknownSalvageMaterialMessage(materialText));
+
+            return MuleCommandResult.WithdrawSalvage(material, count, owner);
+        }
+
+        /// <summary>The line for a material the parser does not know, naming the text the player typed.</summary>
+        public static string UnknownSalvageMaterialMessage(string text) =>
+            $"\"{text}\" is not a salvage material. Example: /mule withdraw salvage tiger eye all";
 
         private static MuleCommandResult ParseGrant(string[] parameters)
         {
@@ -551,6 +743,58 @@ namespace ACE.Server.Command.Handlers
             var name = parameters[1];
 
             return string.IsNullOrWhiteSpace(name) ? MuleCommandResult.Error(RevokeUsage) : MuleCommandResult.Revoke(name);
+        }
+    }
+}
+
+namespace ACE.Server.Command.Handlers
+{
+    /// <summary>
+    /// /mk: the pure parser and text for the mule kill toggle (<see cref="ACE.Server.Entity.AccountVault.MuleKillProtection"/>), applied to
+    /// one account id. No session, so every branch is testable.
+    /// </summary>
+    internal static class MuleKillCommand
+    {
+        /// <summary>Runs "/mk" with its arguments for <paramref name="accountId"/> and returns the one line to tell the player.</summary>
+        internal static string Run(string[] parameters, uint accountId)
+        {
+            var window = ACE.Server.Entity.AccountVault.MuleKillProtection.Length();
+
+            if (parameters == null || parameters.Length == 0)
+            {
+                if (window <= System.TimeSpan.Zero)
+                    return ACE.Server.Entity.AccountVault.MuleKillText.Disabled;
+
+                var statusLeft = ACE.Server.Entity.AccountVault.MuleKillProtection.IsProtected(accountId)
+                    ? ACE.Server.Entity.AccountVault.MuleKillProtection.WindowLeft(accountId)
+                    : System.TimeSpan.Zero;
+
+                return statusLeft > System.TimeSpan.Zero
+                    ? ACE.Server.Entity.AccountVault.MuleKillText.StatusOff(statusLeft)
+                    : ACE.Server.Entity.AccountVault.MuleKillText.StatusOn;
+            }
+
+            if (parameters.Length > 1)
+                return ACE.Server.Entity.AccountVault.MuleKillText.Usage;
+
+            switch (parameters[0].Trim().ToLowerInvariant())
+            {
+                case "on":
+                    return ACE.Server.Entity.AccountVault.MuleKillProtection.SetOn(accountId)
+                        ? ACE.Server.Entity.AccountVault.MuleKillText.OnInside
+                        : ACE.Server.Entity.AccountVault.MuleKillText.OnOutside;
+
+                case "off":
+                    if (window <= System.TimeSpan.Zero)
+                        return ACE.Server.Entity.AccountVault.MuleKillText.Disabled;
+
+                    return ACE.Server.Entity.AccountVault.MuleKillProtection.TrySetOff(accountId, out var left)
+                        ? ACE.Server.Entity.AccountVault.MuleKillText.OffInside(left, window)
+                        : ACE.Server.Entity.AccountVault.MuleKillText.OffOutside(window);
+
+                default:
+                    return ACE.Server.Entity.AccountVault.MuleKillText.Usage;
+            }
         }
     }
 }

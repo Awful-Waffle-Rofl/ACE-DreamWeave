@@ -107,6 +107,30 @@ namespace ACE.Server.Tests
                 CallCount++;
             }
 
+            public ACE.Entity.Enum.MaterialType LastMaterial;
+            public int? LastCount;
+
+            public void MuleWithdrawSalvage(ACE.Entity.Enum.MaterialType material, int? count, string owner)
+            {
+                LastCall = nameof(MuleWithdrawSalvage);
+                LastMaterial = material;
+                LastCount = count;
+                LastName = owner;
+                CallCount++;
+            }
+
+            public void MuleDismiss()
+            {
+                LastCall = nameof(MuleDismiss);
+                CallCount++;
+            }
+
+            public void MuleStatus()
+            {
+                LastCall = nameof(MuleStatus);
+                CallCount++;
+            }
+
             public void MuleHelp()
             {
                 LastCall = nameof(MuleHelp);
@@ -175,6 +199,34 @@ namespace ACE.Server.Tests
             Assert.AreEqual(nameof(RecordingTarget.MuleRevoke), target.LastCall,
                 "a Revoke result must dispatch to MuleRevoke - a transposed switch arm would call MuleGrant (with withdraw access) instead and this must fail");
             Assert.AreEqual("Bob", target.LastName);
+        }
+
+        [TestMethod]
+        public void WithdrawSalvage_CallsMuleWithdrawSalvage_WithMaterialCountAndOwner()
+        {
+            var target = new RecordingTarget();
+
+            MuleCommands.Dispatch(MuleCommandResult.WithdrawSalvage(ACE.Entity.Enum.MaterialType.TigerEye, 12, "Bob"), target);
+
+            Assert.AreEqual(1, target.CallCount);
+            Assert.AreEqual(nameof(RecordingTarget.MuleWithdrawSalvage), target.LastCall);
+            Assert.AreEqual(ACE.Entity.Enum.MaterialType.TigerEye, target.LastMaterial);
+            Assert.AreEqual(12, target.LastCount);
+            Assert.AreEqual("Bob", target.LastName);
+        }
+
+        [TestMethod]
+        public void WithdrawSalvage_All_OwnVault_PassesNullCountAndNullOwner()
+        {
+            var target = new RecordingTarget();
+
+            MuleCommands.Dispatch(MuleCommandParser.Parse(new[] { "withdraw", "salvage", "green", "jade", "all" }), target);
+
+            Assert.AreEqual(1, target.CallCount);
+            Assert.AreEqual(nameof(RecordingTarget.MuleWithdrawSalvage), target.LastCall);
+            Assert.AreEqual(ACE.Entity.Enum.MaterialType.GreenJade, target.LastMaterial);
+            Assert.IsNull(target.LastCount, "all is a null count");
+            Assert.IsNull(target.LastName, "no from clause is the caller's own vault");
         }
 
         [TestMethod]
@@ -300,6 +352,28 @@ namespace ACE.Server.Tests
 
             Assert.AreEqual(1, target.CallCount);
             Assert.AreEqual(nameof(RecordingTarget.MuleUpgrade), target.LastCall);
+        }
+
+        [TestMethod]
+        public void Dismiss_DispatchesToMuleDismiss_Exactly_Once()
+        {
+            var target = new RecordingTarget();
+
+            MuleCommands.Dispatch(MuleCommandResult.Dismiss(), target);
+
+            Assert.AreEqual(nameof(RecordingTarget.MuleDismiss), target.LastCall);
+            Assert.AreEqual(1, target.CallCount);
+        }
+
+        [TestMethod]
+        public void Status_DispatchesToMuleStatus_Exactly_Once()
+        {
+            var target = new RecordingTarget();
+
+            MuleCommands.Dispatch(MuleCommandResult.Status(), target);
+
+            Assert.AreEqual(nameof(RecordingTarget.MuleStatus), target.LastCall);
+            Assert.AreEqual(1, target.CallCount);
         }
 
         [TestMethod]

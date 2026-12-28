@@ -100,8 +100,9 @@ namespace ACE.Server.Managers.Market
         /// <see cref="MarketError.VaultUnavailable"/>, never "nothing is shared"); grants owned by the caller's own
         /// account are dropped, one per owner is kept, and at most <see cref="VaultGranterName.MaxSharedMules"/>
         /// are read; each is then re-resolved through the ONE access authority (AccountVaultStore.TryGetAccess,
-        /// by way of <see cref="ISharedVaultSource"/>) for exactly this character, so a revoke or a downgrade that
-        /// landed after the grant read is honoured and a grant to the caller's alt never counts.
+        /// by way of <see cref="ISharedVaultSource"/>) for this character, so a revoke or a downgrade that
+        /// landed after the grant read is honoured. A grant is account-wide (<see cref="VaultGrantRules"/>), so a
+        /// row naming another character of this account counts, and one naming another account never does.
         ///
         /// NEVER A STORE BUILT, NEVER A COLD LOAD FROM HERE. Every shared lookup goes to an ALREADY LIVE store only (no
         /// AccountVaultManager.GetStore, which builds one and refreshes its capacity bonuses). The warm check runs FIRST,
@@ -149,7 +150,7 @@ namespace ACE.Server.Managers.Market
 
             try
             {
-                grants = source.GetGrantsForGrantee(characterGuid);
+                grants = source.GetGrantsForGrantee(callerAccountId, characterGuid);
             }
             catch (Exception ex)
             {
@@ -166,11 +167,9 @@ namespace ACE.Server.Managers.Market
 
             // CanWithdraw here only keeps deposit-only shares from taking one of the ten slots; it grants nothing.
             // Access is still decided per store by TryGetAccess below.
-            var shared = grants
-                .Where(g => g != null && g.CanWithdraw && g.OwnerAccountId != 0 && g.OwnerAccountId != callerAccountId && g.GranteeCharacterGuid == characterGuid)
-                .OrderBy(g => g.OwnerAccountId)
-                .GroupBy(g => g.OwnerAccountId)
-                .Select(g => g.First())
+            var shared = VaultGrantRules.OnePerOwner(grants
+                    .Where(g => g != null && g.CanWithdraw && g.OwnerAccountId != 0 && g.OwnerAccountId != callerAccountId
+                                && VaultGrantRules.AppliesTo(g, characterGuid, callerAccountId, source.ResolveCharacterAccountId)))
                 .Take(VaultGranterName.MaxSharedMules)
                 .ToList();
 
@@ -183,7 +182,7 @@ namespace ACE.Server.Managers.Market
             {
                 // WARM FIRST, from an already-live store only: a cold mule is never built or loaded on this thread.
                 // It is queued for the rate-limited warm-up (which builds the store) and listed as loading. Its access
-                // is then decided on a later ask, once warm - until then the grant row naming this character is what
+                // is then decided on a later ask, once warm - until then the grant row covering this account is what
                 // lists it, so a grant revoked a moment ago can show as loading once and then drop out.
                 bool warm;
 

@@ -36,7 +36,8 @@ namespace ACE.Server.Managers
         public static Recipe GetRecipe(Player player, WorldObject source, WorldObject target)
         {
             // PY16 recipes
-            var cookbook = DatabaseManager.World.GetCachedCookbook(source.WeenieClassId, target.WeenieClassId);
+            // a retail tinker Hammer is looked up as its material's bag (RetailTinkerHammer); every other source as itself
+            var cookbook = DatabaseManager.World.GetCachedCookbook(RetailTinkerHammer.RecipeSourceWcid(source), target.WeenieClassId);
             if (cookbook != null)
                 return cookbook.Recipe;
 
@@ -437,11 +438,7 @@ namespace ACE.Server.Managers
                     successChance += player.AugmentationBonusImbueChance * 0.05f;
             }
 
-            // todo: remove this once foolproof salvage recipes are updated
-            if (foolproofTinkers.Contains(tool.WeenieClassId))
-                successChance = 1.0;
-
-            return successChance;
+            return ApplyFoolproof(tool.WeenieClassId, successChance);
         }
 
         /// <summary>
@@ -1065,6 +1062,20 @@ namespace ACE.Server.Managers
 
             foreach (var requirement in intReqs)
             {
+                // A retail tinker Hammer replaces ONLY the bag's Source "material is not complete" check (Structure >= 100):
+                // its Structure is a charge count, so it needs a charge left instead. Every other object, and every other
+                // requirement on a Hammer, falls through to the row exactly as before.
+                if (RetailTinkerHammer.ReplacesRequirement(obj, reqType, requirement.Stat, out var standInPasses))
+                {
+                    if (!standInPasses)
+                    {
+                        RequirementFailureSink(player, requirement.Message);
+                        return false;
+                    }
+
+                    continue;
+                }
+
                 int? value = obj.GetProperty((PropertyInt)requirement.Stat);
                 double? normalized = value != null ? (double?)Convert.ToDouble(value.Value) : null;
 
@@ -1126,6 +1137,14 @@ namespace ACE.Server.Managers
 
             return true;
         }
+
+        /// <summary>
+        /// Where a failed recipe requirement's message goes: the player's craft channel. A test seam only, so the shared
+        /// requirement check can run without a Player (one cannot be constructed in ACE.Server.Tests); production never
+        /// reassigns it.
+        /// </summary>
+        internal static Action<Player, string> RequirementFailureSink = (player, failMsg) =>
+            player.Session.Network.EnqueueSend(new GameMessageSystemChat(failMsg, ChatMessageType.Craft));
 
         public static bool VerifyRequirement(Player player, CompareType compareType, double? prop, double val, string failMsg)
         {
@@ -1190,7 +1209,7 @@ namespace ACE.Server.Managers
             }
 
             if (!success)
-                player.Session.Network.EnqueueSend(new GameMessageSystemChat(failMsg, ChatMessageType.Craft));
+                RequirementFailureSink(player, failMsg);
 
             return success;
         }
@@ -1227,7 +1246,7 @@ namespace ACE.Server.Managers
                     break;
             }
             if (!success)
-                player.Session.Network.EnqueueSend(new GameMessageSystemChat(failMsg, ChatMessageType.Craft));
+                RequirementFailureSink(player, failMsg);
 
             return success;
         }
@@ -1261,12 +1280,25 @@ namespace ACE.Server.Managers
                 DestroyItem(player, recipe, target, destroyTargetAmount, destroyTargetMessage);
             }
 
+            string chargeMessage = null;
+
             if (destroySource)
             {
                 var destroySourceAmount = success ? recipe.SuccessDestroySourceAmount : recipe.FailDestroySourceAmount;
                 var destroySourceMessage = success ? recipe.SuccessDestroySourceMessage : recipe.FailDestroySourceMessage;
 
-                DestroyItem(player, recipe, source, destroySourceAmount, destroySourceMessage);
+                if (RetailTinkerHammer.IsStandIn(source))
+                {
+                    // a retail tinker Hammer pays one charge where its bag would be destroyed (the last charge destroys it)
+                    var sourceName = source.Name;
+
+                    if (SalvageTool.TryConsume(player, source, out var remaining))
+                        chargeMessage = SalvageTool.GetChargeMessage(sourceName, true, remaining);
+                    else
+                        log.Warn($"RecipeManager.CreateDestroyItems({player.Name}, {sourceName}): failed to spend a charge");
+                }
+                else
+                    DestroyItem(player, recipe, source, destroySourceAmount, destroySourceMessage);
             }
 
             WorldObject result = null;
@@ -1287,6 +1319,9 @@ namespace ACE.Server.Managers
             }
             else
                 BroadcastTinkering(player, source, target, successChance, success);
+
+            if (chargeMessage != null)
+                player.Session.Network.EnqueueSend(new GameMessageSystemChat(chargeMessage, ChatMessageType.Craft));
 
             return modified;
         }
@@ -1786,7 +1821,17 @@ namespace ACE.Server.Managers
             // WaffleACE foolproof - 1002700 (Foolproof White Quartz) has no WeenieClassName enum member;
             // see the comment above the field.
             1002700,
+
+            // WaffleACE Foolproof Wool (Content/sql/weenies/1009000 Foolproof Wool.sql), same reason.
+            1009000,
         };
+
+        /// <summary>
+        /// A foolproof tool's success chance is always 1.0; every other tool keeps the chance computed from
+        /// skill and difficulty. (todo from retail: remove once foolproof salvage recipes are updated.)
+        /// </summary>
+        public static double ApplyFoolproof(uint toolWcid, double successChance) =>
+            foolproofTinkers.Contains(toolWcid) ? 1.0 : successChance;
 
         /// <summary>
         /// True if the given wcid is a guaranteed-success ("foolproof") tinkering/imbue material,

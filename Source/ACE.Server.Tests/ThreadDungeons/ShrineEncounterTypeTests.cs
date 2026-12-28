@@ -103,7 +103,7 @@ namespace ACE.Server.Tests.ThreadDungeons
 
             Assert.AreEqual(0, diagnostics.Count, string.Join("\n", diagnostics));
 
-            var row = store.Types.Single(t => t.Kind == ShrineEncounterType.KindName);
+            var row = store.Types.Single(t => t.Kind == ShrineEncounterType.KindName && !t.Taut);
             Assert.IsTrue(row.Enabled);
             Assert.AreEqual(1.0, row.Weight);
             Assert.AreEqual(1.5f, row.Placement.MinClearance);

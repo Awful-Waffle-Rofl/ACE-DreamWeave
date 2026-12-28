@@ -38,6 +38,48 @@ namespace ACE.Server.Pinnacles
             => now - heldAt >= holdSeconds;
 
         /// <summary>
+        /// <see cref="HoldExpired(double, double, double)"/> with the World Event shelter: a sheltered hold counts from whichever is later,
+        /// <paramref name="heldAt"/> or the moment the shelter closed (<see cref="EffectiveHeldAt"/>), and does not run at all while the
+        /// shelter is open. An unsheltered fight is exactly the three-argument form.
+        /// </summary>
+        public static bool HoldExpired(double heldAt, double now, double holdSeconds, PinnacleShelterSample shelter)
+            => HoldExpired(EffectiveHeldAt(heldAt, now, shelter, out _), now, holdSeconds);
+
+        /// <summary>
+        /// The instant a hold (or an undelivered or collecting expiry) is measured from, on the fight's monotonic clock. Unsheltered, or a
+        /// shelter that closed before <paramref name="heldAt"/>: <paramref name="heldAt"/>. A shelter that is open or returning: positive
+        /// infinity, so the hold never runs out while it stands. A shelter that closed after <paramref name="heldAt"/>: the close,
+        /// converted ONCE here as <paramref name="now"/> minus the seconds since it closed. <paramref name="shifted"/> is true when the
+        /// shelter moved the start.
+        /// </summary>
+        public static double EffectiveHeldAt(double heldAt, double now, PinnacleShelterSample shelter, out bool shifted)
+        {
+            shifted = false;
+
+            if (!shelter.Sheltered)
+                return heldAt;
+
+            if (shelter.Open)
+            {
+                shifted = true;
+                return double.PositiveInfinity;
+            }
+
+            if (shelter.SecondsSinceClose is double since)
+            {
+                var closedAt = now - since;
+
+                if (closedAt > heldAt)
+                {
+                    shifted = true;
+                    return closedAt;
+                }
+            }
+
+            return heldAt;
+        }
+
+        /// <summary>
         /// True when a resume has been armed (the owner re-entered through the Knot) and the owner has been present
         /// and alive on the copy, continuously, for at least <paramref name="graceSeconds"/>. presentSince is null
         /// while that is not the case.
@@ -53,11 +95,20 @@ namespace ACE.Server.Pinnacles
         /// FULL hold, never the remaining hold (see PinnacleFight.UnloadIntervalOverride).
         /// </summary>
         public static TimeSpan? UnloadOverride(PinnacleFightState state, bool wonKeepsCopy, double holdSeconds)
+            => UnloadOverride(state, wonKeepsCopy, holdSeconds, shelterExtraSeconds: 0);
+
+        /// <summary>
+        /// <see cref="UnloadOverride(PinnacleFightState, bool, double)"/> with the World Event shelter. The window is measured from the
+        /// landblock's idle clock, which stopped when the owner left, so a hold that the shelter pushed back (<see cref="EffectiveHeldAt"/>
+        /// shifted it) needs the whole time the owner has already been away on top: <paramref name="shelterExtraSeconds"/>, the seconds from
+        /// when the hold began to now, added to the hold and the margin. Zero when no shelter moved the hold.
+        /// </summary>
+        public static TimeSpan? UnloadOverride(PinnacleFightState state, bool wonKeepsCopy, double holdSeconds, double shelterExtraSeconds)
         {
             if (state != PinnacleFightState.Held && !(state == PinnacleFightState.Won && wonKeepsCopy))
                 return null;
 
-            return TimeSpan.FromSeconds(Math.Max(0.0, holdSeconds)) + UnloadMargin;
+            return TimeSpan.FromSeconds(Math.Max(0.0, holdSeconds) + Math.Max(0.0, shelterExtraSeconds)) + UnloadMargin;
         }
 
         /// <summary>

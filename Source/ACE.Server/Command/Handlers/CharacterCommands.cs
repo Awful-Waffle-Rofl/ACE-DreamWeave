@@ -66,6 +66,8 @@ namespace ACE.Server.Command.Handlers
 
             if (isOnline && foundPlayer is Player player)
             {
+                Player.CarryQuestStampHighWaterOnDelete(player.Account?.AccountId ?? 0, player.Character.Id, Player.AccountStampFloor(player.Session?.Characters));
+
                 player.Character.DeleteTime = (ulong)Time.GetUnixTime();
                 player.Character.IsDeleted = true;
                 player.CharacterChangesDetected = true;                
@@ -86,6 +88,8 @@ namespace ACE.Server.Command.Handlers
                 {
                     if (character != null)
                     {
+                        Player.CarryQuestStampHighWaterOnDelete(character.AccountId, character.Id);
+
                         character.DeleteTime = (ulong)Time.GetUnixTime();
                         character.IsDeleted = true;
                         DatabaseManager.Shard.SaveCharacter(character, new ReaderWriterLockSlim(), result =>

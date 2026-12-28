@@ -22,7 +22,7 @@ namespace ACE.Server.Pvp
     /// <para/>
     /// Bookkeeping is per match and in memory only, like fellowships themselves: each team's fellowship, and for each
     /// participant the fellowship they arrived in (an outside fellowship by reference, or a premade by name, XP-share
-    /// flag and member ids, plus the copy re-formed after the match). Dispose drops it; the sweep drops any it missed.
+    /// flag, openness and member ids, plus the copy re-formed after the match). Dispose drops it; the sweep drops any it missed.
     /// </summary>
     internal sealed partial class LivePvpPlayerGateway : IPvpTeamFellowshipGateway
     {
@@ -31,6 +31,7 @@ namespace ACE.Server.Pvp
         {
             public string Name;
             public bool ShareXP;
+            public bool Open;
             public List<uint> MemberIds;
             public Fellowship Rebuilt;
         }
@@ -126,7 +127,7 @@ namespace ACE.Server.Pvp
                 {
                     if (!premades.TryGetValue(planned.FellowshipKey, out var group))
                     {
-                        group = new PremadeGroup { Name = current.FellowshipName, ShareXP = current.DesiredShareXP, MemberIds = liveByKey[planned.FellowshipKey].ToList() };
+                        group = new PremadeGroup { Name = current.FellowshipName, ShareXP = current.DesiredShareXP, Open = current.Open, MemberIds = liveByKey[planned.FellowshipKey].ToList() };
                         premades[planned.FellowshipKey] = group;
                     }
 
@@ -219,7 +220,7 @@ namespace ACE.Server.Pvp
                     break;
 
                 case TeamFellowshipRestoreAction.Rebuild:
-                    var rebuilt = Fellowship.CreateRestored(p, record.Group.Name, record.Group.ShareXP);
+                    var rebuilt = Fellowship.CreateRestored(p, record.Group.Name, record.Group.ShareXP, record.Group.Open);
 
                     if (rebuilt != null)
                     {

@@ -291,6 +291,10 @@ namespace ACE.Server.WorldEvents
                 if (!front.Indoors)
                     front.AdjustMapCoords();
 
+                // A claimant beside a house faces its yard: the cache position is outside the barrier.
+                if (WorldEventHouseBarrier.Blocks(front))
+                    return null;
+
                 return front;
             }
             catch (Exception ex)

@@ -996,7 +996,7 @@ namespace ACE.Server.Tests
             AssertBefore(onDeath, "if (IsHuntersEcho)", "OnCombatPetDied()", "the Echo's death must not arm Soul Tether");
 
             var spell = ReadServerFile("WorldObjects/SpellProjectile.cs");
-            StringAssert.Contains(spell, "if (target is CombatPet soulTetherPet && !soulTetherPet.IsHuntersEcho)");
+            StringAssert.Contains(spell, "if (target is CombatPet soulTetherPet && !soulTetherPet.IsHuntersEcho && !(soulTetherPet is FightingMule))");
         }
 
         /// <summary>A logout ends the Echo (it holds no pet slot, so the slot teardown does not reach it).</summary>

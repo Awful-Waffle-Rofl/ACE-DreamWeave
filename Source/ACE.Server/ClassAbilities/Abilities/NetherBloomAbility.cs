@@ -265,6 +265,7 @@ namespace ACE.Server.ClassAbilities.Abilities
             entry.DegradeLimit = BloomMarker;
 
             target.ChangesDetected = true;
+            target.MarkDebuffFeedDirty(); // Add bumped the version before the rewrite above; bump again so a feed reader sees the new duration
 
             return true;
         }

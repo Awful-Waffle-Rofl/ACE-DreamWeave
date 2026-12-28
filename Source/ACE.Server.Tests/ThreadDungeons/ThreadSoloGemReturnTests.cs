@@ -288,7 +288,7 @@ namespace ACE.Server.Tests.ThreadDungeons
             var body = PooledLootSourceText.MethodBody(PooledLootSourceText.Read(ManagerPath), "private static void WarnIfEmptyGraceRunningOut(ThreadDungeonRun run, DateTime lastActiveUtc, TimeSpan window, DateTime now)");
             // Per recipient since the cleared group return (ThreadGroupClearedReturnTests): solo is unchanged inside IsClearedReturnFor.
             StringAssert.Contains(body, "var clearedReturn = DungeonGemRules.IsClearedReturnFor(run, guid);");
-            StringAssert.Contains(body, "ThreadDungeonRun.GemCanReEnter(gem != null, gem?.Structure ?? 0, clearedReturn)");
+            StringAssert.Contains(body, "ThreadDungeonRun.GemCanReEnter(run, guid, gem != null, gem?.Structure ?? 0, clearedReturn)");
         }
 
         [TestMethod]
@@ -298,9 +298,9 @@ namespace ACE.Server.Tests.ThreadDungeons
 
             // Extended to a cleared GROUP return (ThreadGroupClearedReturnTests): the same one read, now through IsClearedReturnFor.
             var read = body.IndexOf("var clearedReturn = DungeonGemRules.IsClearedReturnFor(run, player.Guid.Full);", StringComparison.Ordinal);
-            var decide = body.IndexOf("freeEntry: (isKey && !run.MemberEntered(player.Guid.Full)) || clearedReturn || unravelCredit);", StringComparison.Ordinal);
+            var decide = body.IndexOf("freeEntry: (isKey && !run.MemberEntered(player.Guid.Full)) || clearedReturn || unravelCredit || shelterCredit);", StringComparison.Ordinal);
             var closed = body.IndexOf("Say(player, \"That dungeon has already closed.\");", StringComparison.Ordinal);
-            var charge = body.IndexOf("DungeonGemRules.DecideEntryCharge(keyFree || unravelFree, gem.Structure ?? 0, clearedReturn);", StringComparison.Ordinal);
+            var charge = body.IndexOf("DungeonGemRules.DecideEntryCharge(keyFree || credit != DungeonGemRules.ReentryCredit.None, gem.Structure ?? 0, clearedReturn);", StringComparison.Ordinal);
             var line = body.IndexOf("DungeonGemRules.EntryMessage(charge, gem.Name, run.Dungeon.Name, gem.Structure ?? 0, clearedReturn)", StringComparison.Ordinal);
 
             Assert.IsTrue(read >= 0 && read < decide && decide < closed && closed < charge && charge < line);
@@ -364,7 +364,10 @@ namespace ACE.Server.Tests.ThreadDungeons
             var prompt = body.IndexOf("new Confirmation_ThreadExit(", StringComparison.Ordinal);
 
             Assert.IsTrue(notHeld >= 0 && notHeld < arm && arm < returnFalse && returnFalse < prompt, "armed inside the not-held branch, before its return");
-            Assert.AreEqual(1, CountOf(body, "ThreadWillingExit."), "never on the held (prompt) path");
+            // Two arms, both on the not-held path (the solo owner's gem retire and the shelter walk-out credit), none on the prompt path.
+            Assert.AreEqual(2, CountOf(body, "ThreadWillingExit."), "never on the held (prompt) path");
+            var armShelter = body.IndexOf("ThreadWillingExit.ArmShelterWalkOut(run, playerGuid, player.Location.Instance, now);", StringComparison.Ordinal);
+            Assert.IsTrue(arm < armShelter && armShelter < returnFalse, "the shelter arm sits beside the other, before the return");
         }
 
         [TestMethod]
@@ -401,7 +404,7 @@ namespace ACE.Server.Tests.ThreadDungeons
             var body = PooledLootSourceText.MethodBody(PooledLootSourceText.Read(ManagerPath), "public static string GetStillOpenLoginMessage(Player player, uint savedInstance)");
             var gate = body.IndexOf("if (!StillOpenOnLogin(state, run.IsGroup, run.IsRunGem(run.GemGuid)))", StringComparison.Ordinal);
             var landblock = body.IndexOf("LandblockManager.GetEphemeralLandblock(run.Instance) == null", StringComparison.Ordinal);
-            var line = body.IndexOf("ThreadDungeonRun.GemCanReEnter(gem != null, gem?.Structure ?? 0, clearedSoloReturn)", StringComparison.Ordinal);
+            var line = body.IndexOf("ThreadDungeonRun.GemCanReEnter(run, player.Guid.Full, gem != null, gem?.Structure ?? 0, clearedSoloReturn)", StringComparison.Ordinal);
             Assert.IsTrue(gate >= 0 && gate < landblock && landblock < line, "state gate, live copy, then the line with the free return");
         }
 

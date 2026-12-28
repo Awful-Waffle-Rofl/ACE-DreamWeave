@@ -8,9 +8,10 @@ namespace ACE.Server.Tests
 {
     /// <summary>
     /// VTank decides corpse ownership by parsing the corpse LongDesc "Killed by X." with the two regexes copied
-    /// below (VirindiTank utank2-i.dll decompile, 2026-11-02). A pet kill reads "Killed by Owner's Pet.", and the
-    /// owner is recovered from the "'s " split. A pet name with a '(' in it broke the first match, so VTank never
-    /// auto-looted the custom Revenant summons' kills.
+    /// below (VirindiTank utank2-i.dll decompile, 2026-11-02; re-read 2026-11-30, fo.cs:61-65). A pet kill now reads
+    /// "Killed by Owner." (Creature.CorpseKillerName, pinned by PetKillCorpseOwnerNameTests); the "'s " split still
+    /// matters for the fallback, a pet whose owner reference is gone, which keeps "Killed by Owner's Pet.". A pet name
+    /// with a '(' in it broke the first match, so VTank never auto-looted the custom Revenant summons' kills.
     /// </summary>
     [TestClass]
     public class CorpseKilledByVtankNameTests
@@ -18,7 +19,7 @@ namespace ACE.Server.Tests
         private static readonly Regex VtankKilledBy = new Regex("(?:Killed by )([a-zA-Z\\ \\-\\']*)(?:\\..*)");
         private static readonly Regex VtankPetOwner = new Regex("([a-zA-Z\\ \\-\\']*)\\'s ([^\\']*)");
 
-        private static string VtankOwnerOf(string longDesc)
+        internal static string VtankOwnerOf(string longDesc)
         {
             var match = VtankKilledBy.Match(longDesc);
 

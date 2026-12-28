@@ -156,6 +156,10 @@ namespace ACE.Server.WorldObjects
                     // fan of arrows, whatever its weapon says. A no-op for a weapon without the flag.
                     if (projectile != null && this is CombatPet && target is Creature primary)
                         FireWeaponMultiShot(launcher, ammo, weapon, primary, projectileSpeed);
+                    // Any other monster: a weapon that carries MultiShot (a boss's thrown snowball) sends its extra balls as real
+                    // projectiles of their own. A no-op for a weapon without the flag.
+                    else if (projectile != null && !(this is CombatPet) && target is Creature monsterPrimary)
+                        FireMonsterWeaponMultiShot(launcher, ammo, weapon, monsterPrimary, projectileSpeed);
                 }
             });
 
@@ -242,8 +246,23 @@ namespace ACE.Server.WorldObjects
             if (rng == 3)
                 SwitchToMeleeAttack();*/
 
-            if (MonsterProjectile_OnCollideEnvironment_Counter >= 3)
-                TrySwitchToMeleeAttack();
+            var style = AiAllowedCombatStyle;
+
+            // mobility is only read for a StubbornMissile creature
+            switch (DecideMissileRangeAction(MissileRangeTrigger.EnvironmentHit, style, style == CombatStyle.StubbornMissile && MayWalkTowardTarget, 0f, 0f, MonsterProjectile_OnCollideEnvironment_Counter))
+            {
+                case MissileRangeAction.SwitchToMelee:
+                    TrySwitchToMeleeAttack();
+                    break;
+
+                case MissileRangeAction.Approach:
+                    // StubbornMissile never switches: it steps toward its target instead (the tick starts the walk) and starts
+                    // counting again
+                    MonsterProjectile_OnCollideEnvironment_Counter = 0;
+                    StubbornMissileRepositionTarget = AttackTarget?.Guid.Full ?? 0u;
+                    StubbornMissileRepositionPending = true;
+                    break;
+            }
         }
 
         public bool SwitchWeaponsPending;

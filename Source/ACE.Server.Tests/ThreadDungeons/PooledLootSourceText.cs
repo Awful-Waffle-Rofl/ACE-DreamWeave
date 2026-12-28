@@ -28,6 +28,21 @@ namespace ACE.Server.Tests.ThreadDungeons
             return repoRelativePath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) ? StripComments(text) : text;
         }
 
+        /// <summary>The absolute path of a repo file, found by the same walk up as <see cref="ReadRaw"/>.</summary>
+        public static string ReadPath(string repoRelativePath)
+        {
+            for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+            {
+                var candidate = Path.Combine(dir.FullName, repoRelativePath);
+
+                if (File.Exists(candidate))
+                    return candidate;
+            }
+
+            Assert.Fail($"Could not find {repoRelativePath} by walking up from {AppContext.BaseDirectory}");
+            return null;
+        }
+
         /// <summary>Returns the file verbatim (comments included). Only for pins on comment or doc-comment text.</summary>
         public static string ReadRaw(string repoRelativePath)
         {

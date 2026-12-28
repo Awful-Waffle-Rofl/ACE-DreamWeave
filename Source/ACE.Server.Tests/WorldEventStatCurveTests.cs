@@ -145,7 +145,9 @@ namespace ACE.Server.Tests
             var tables = Tables();
             var threads = ThreadsCurve(tables, 326);
 
-            foreach (var level in new[] { 327, 350, 375, 390, 400 })
+            // 450 to 800 are above the Threads 400 knee: World Events takes the same softened weapon attack and melee defense
+            // slopes (owner ruling 2026-12-20), so every field still equals the Threads construction at its compiled defaults.
+            foreach (var level in new[] { 327, 350, 375, 390, 400, 401, 450, 500, 600, 800 })
             {
                 var we = WorldEventBandMemo.CurveStandardFor(tables, level, Low, High, Floor, Resolve, statCurve: true);
 
@@ -465,7 +467,7 @@ namespace ACE.Server.Tests
         [TestMethod]
         public void ApplyBandUplift_RunsTheThreadsSequenceInOrder()
         {
-            var body = Body(SpawnerLines(), "private void ApplyBandUplift(");
+            var body = Body(SpawnerLines(), "internal static void ApplyBandUplift(");
 
             int At(string code)
             {
@@ -520,13 +522,13 @@ namespace ACE.Server.Tests
 
             Assert.IsFalse(text.Contains("WorldEventBandMemo.StandardFor("), "the spawner reads the standard ONLY through CurveStandardFor, once per creature");
             Assert.AreEqual(1, CountOf(text, "WorldEventBandMemo.CurveStandardFor("));
-            Assert.IsTrue(Body(lines, "private void ApplyCombatGuard(").Contains("? slotStandard ?? DungeonBandStandard.Empty"), "the guard reads the shared standard");
+            Assert.IsTrue(Body(lines, "internal static void ApplyCombatGuard(").Contains("? slotStandard ?? DungeonBandStandard.Empty"), "the guard reads the shared standard");
         }
 
         [TestMethod]
         public void MagicAttackCeiling_CoversExactlyTheGuardedCreatures()
         {
-            var body = Body(SpawnerLines(), "private uint? ApplyWorldEventMagicAttackCeiling(");
+            var body = Body(SpawnerLines(), "internal static uint? ApplyWorldEventMagicAttackCeiling(");
 
             Assert.IsTrue(body.Contains("if (!WorldEventCombatGuard.AppliesTo(kind, named))"));
             Assert.IsTrue(body.Contains("slotLevel < 0"), "an entry with no slot level is skipped, as the guard skips it");

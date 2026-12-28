@@ -262,7 +262,7 @@ namespace ACE.Server.WorldObjects
         /// calls ResetAttack() and FindNextTarget() - which would overwrite a target that HandleFindTarget just
         /// chose - calls ForceHome() in State.Return, and pushes NextMoveTime a full second out.
         /// </summary>
-        private void CancelPhysicsMoveTo()
+        protected void CancelPhysicsMoveTo()
         {
             var moveToManager = PhysicsObj?.MovementManager?.MoveToManager;
 

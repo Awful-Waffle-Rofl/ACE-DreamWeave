@@ -16,6 +16,7 @@ namespace ACE.Server.WorldEvents
         public const string SoftTimeoutSeconds = "soft_timeout_seconds";
         public const string HardTimeoutSeconds = "hard_timeout_seconds";
         public const string BankMax = "bank_max";
+        public const string MinPhaseSeconds = "min_phase_seconds";
     }
 
     /// <summary>
@@ -55,6 +56,8 @@ namespace ACE.Server.WorldEvents
                 "With no phase earned for this long, the next phase opens regardless of kills.");
             yield return Ds(DestroySourceKeys.BankMax, SettingKind.Long, "1", 0, 5,
                 "How many opened phases may sit unused ahead of the slowest source (0 = a phase opens only once the slowest source has used the last).");
+            yield return Ds(DestroySourceKeys.MinPhaseSeconds, SettingKind.Double, "30", 0, 600,
+                "The least seconds between one phase opening and the next (phase 1: after the run's first tick). An earned phase, a boss's or a timeout's included, waits out the gap; waves keep spawning meanwhile. 0 = no gap.");
         }
     }
 }

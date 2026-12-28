@@ -35,8 +35,17 @@ namespace ACE.Server.WorldObjects
         /// </summary>
         /// <param name="lastDamager">The last damager that landed the death blow</param>
         /// <param name="damageType">The damage type for the death message</param>
+        /// <returns>The death message, or null when the call was ignored because a death sequence is already in progress.</returns>
         public override DeathMessage OnDeath(DamageHistoryInfo lastDamager, DamageType damageType, bool criticalHit = false)
         {
+            // Re-entry guard (PlayerDeathGuard), the same classification Die() runs: a second lethal hit while the death
+            // sequence is in progress must not repeat the death messages, the PK broadcast, the killer's kill credit
+            // (EmoteManager.OnKill) or the analytics row. Every caller runs OnDeath and then Die, so this only READS the
+            // flag: on the first death it is still false here, and Die() sets it next. Every caller discards the result.
+            var deathClaim = System.Threading.Volatile.Read(ref deathSequenceClaim);
+            if (PlayerDeathGuard.Classify(deathClaim != 0, deathClaim, System.Environment.TickCount64) == PlayerDeathEntry.InProgress)
+                return null;
+
             var topDamager = DamageHistory.GetTopDamager(false);
 
             HandlePKDeathBroadcast(lastDamager, topDamager);
@@ -187,7 +196,25 @@ namespace ACE.Server.WorldObjects
         }
 
 
-        public bool IsInDeathProcess;
+        /// <summary>
+        /// The death state in one word (PlayerDeathGuard.TryClaim): 0 when no death sequence runs, otherwise the
+        /// Environment.TickCount64 (floored at 1) at which Die() claimed the current one. Flag and start time live in the same
+        /// word so a single CompareExchange claims both; see <see cref="IsInDeathProcess"/> for the flag view.
+        /// </summary>
+        private long deathSequenceClaim;
+
+        /// <summary>
+        /// True while a death sequence runs: set by Die() (through its atomic claim), cleared at the end of the arrival chain
+        /// in ThreadSafeTeleportOnDeath and by the admin unstick command. Setting true stamps the current time.
+        /// </summary>
+        public bool IsInDeathProcess
+        {
+            get => System.Threading.Volatile.Read(ref deathSequenceClaim) != 0;
+            set => System.Threading.Volatile.Write(ref deathSequenceClaim, value ? PlayerDeathGuard.ClaimStamp(System.Environment.TickCount64) : 0);
+        }
+
+        /// <summary>True once an ignored Die() has been logged for the current death sequence (log once per sequence).</summary>
+        private bool deathReentryLogged;
 
         /// <summary>
         /// Asheron's Protection (WaffleACE): true for the rest of the current death sequence when the player
@@ -219,6 +246,14 @@ namespace ACE.Server.WorldObjects
         public bool ThreadDungeonDeathInProgress => dynamicDungeonDeathInProgress;
 
         /// <summary>
+        /// Threads: the latch above together with the exit it returns to, taken once per death sequence (ThreadDeathReturn,
+        /// Discord post 1574892157284651028). Die()'s re-entry guard (PlayerDeathGuard) means a second lethal hit during the
+        /// sequence no longer runs Die() again, so it no longer re-latches. Never reset at the end of the arrival chain: only
+        /// the next Die() that gets past the guard overwrites it.
+        /// </summary>
+        private ACE.Server.ThreadDungeons.ThreadDeathLatch threadDeathLatch;
+
+        /// <summary>
         /// Pinnacle (owner ruling 2026-10-20): true when this player was dying inside the copy of a live Pinnacle fight
         /// AT THE MOMENT OF DEATH (PinnacleFightManager.IsInsidePinnacleCopy). Latched once in Die(), for the same reason
         /// as dynamicDungeonDeathInProgress: CreateCorpse and CalculateDeathItems(_Olthoi) run inside the delayed dieChain,
@@ -244,12 +279,51 @@ namespace ACE.Server.WorldObjects
         public bool PvpMatchDeathInProgress => pvpMatchDeathInProgress;
 
         /// <summary>
+        /// Die()'s re-entry guard: true when this call starts a death sequence. The claim is atomic (PlayerDeathGuard.TryClaim,
+        /// one CompareExchange on the observed one-word state), so two concurrent Die() calls can never both start one and no
+        /// reader sees the flag with a stale start time. A sequence older than PlayerDeathGuard.StaleAfterMs is treated as
+        /// stuck and never blocks a new death, so a dropped arrival chain cannot leave the player unkillable.
+        /// Touches no Player static (it logs through PlayerDeathGuard.Log), so the harness can drive it on a bare Player.
+        /// </summary>
+        internal bool TryStartDeathSequence()
+        {
+            var now = System.Environment.TickCount64;
+            var priorClaim = System.Threading.Volatile.Read(ref deathSequenceClaim);
+            var deathEntry = PlayerDeathGuard.TryClaim(ref deathSequenceClaim, now);
+
+            if (deathEntry == PlayerDeathEntry.InProgress)
+            {
+                // /die on a dead player healed back above zero passes HandleActionDie's IsDead check and sets this; the
+                // reset in Die() never runs for an ignored call, and left set it would refuse food, scrolls, gems and a
+                // further /die until the next death.
+                suicideInProgress = false;
+
+                if (!deathReentryLogged)
+                {
+                    deathReentryLogged = true;
+                    PlayerDeathGuard.Log.Warn($"{Name} (0x{Guid.Full:X8}) Die() ignored: a death sequence started {now - priorClaim} ms ago is still in progress. Further re-entries in this sequence are not logged.");
+                }
+                return false;
+            }
+
+            if (deathEntry == PlayerDeathEntry.Stale)
+                PlayerDeathGuard.Log.Warn($"{Name} (0x{Guid.Full:X8}) Die(): IsInDeathProcess was still set {now - priorClaim} ms after its death sequence started (stuck; its arrival chain never ran). Starting a fresh death sequence.");
+
+            deathReentryLogged = false;
+            return true;
+        }
+
+        /// <summary>
         /// Broadcasts the player death animation, updates vitae, and sends network messages for player death
         /// Queues the action to call TeleportOnDeath and enter portal space soon
         /// </summary>
         protected override void Die(DamageHistoryInfo lastDamager, DamageHistoryInfo topDamager)
         {
-            IsInDeathProcess = true;
+            // Re-entry guard (PlayerDeathGuard), first, for every death type: a dead player healed back above zero and hit
+            // again while their death sequence runs must not start a second one (a second corpse, vitae penalty, death
+            // teleport and arrival chain). See TryStartDeathSequence.
+            if (!TryStartDeathSequence())
+                return;
 
             // survival challenge (WaffleACE): a death inside the arena scores the run up front (before the penalties
             // below are computed) and waives them for the rest of the death sequence - no vitae, no enchantment
@@ -267,6 +341,10 @@ namespace ACE.Server.WorldObjects
             // Balance Trials: a death inside the bound trial room ends the live rep as died and is penalty-free in the same
             // way; the respawn goes to the room start (TrialManager.StartPositionFor), not outside.
             var trialDeath = TryBeginTrialDeath();
+
+            // Test Your Might Defense: a contestant's death in the zone is sent to a pre-planned point beside the circle instead of the lifestone.
+            // Latched here, like the others; ThreadSafeTeleportOnDeath reads it. Null (and nothing changes) for every other death.
+            LatchTymDefenseRespawn();
 
             // any Proving Grounds run death (and a trial death) waives the normal death penalties for the rest of the sequence
             var arenaDeath = survivalDeath || waveDeath || speedDeath || trialDeath;
@@ -296,6 +374,11 @@ namespace ACE.Server.WorldObjects
                 // Group Threads: a seated member dying in a cleared group run is told their share waits and re-entry is free.
                 ACE.Server.ThreadDungeons.ThreadDungeonManager.OnMemberDied(this, Location.Instance);
             }
+
+            // Threads: the in-run read latched together with a copy of the exit stamp (ThreadDeathReturn), once per death
+            // sequence - the re-entry guard at the top of Die() means a second lethal hit never re-latches it.
+            threadDeathLatch = ACE.Server.ThreadDungeons.ThreadDeathReturn.Latch(dynamicDungeonDeathInProgress, GetPosition(PositionType.EphemeralRealmExitTo));
+            dynamicDungeonDeathInProgress = threadDeathLatch.InThread;
 
             // A death is never a willing exit: drop any armed marker so neither the death's own teleport nor a recall
             // landing after the death retires a solo Thread gem (ThreadWillingExit, owner ruling 2026-10-10).
@@ -534,8 +617,18 @@ namespace ACE.Server.WorldObjects
             else if (SurvivalChallengeDeathInProgress || WaveChallengeDeathInProgress || SpeedChallengeDeathInProgress || ThreadDungeonDeathInProgress)
             {
                 var exitTo = GetPosition(PositionType.EphemeralRealmExitTo);
+
+                // Threads: when an earlier pass of this death sequence already spent the stamp, the exit latched in Die()
+                // (a second death in quick succession must not reach the lifestone). The live stamp, when present, wins,
+                // and a non-Thread death gets the stamp unchanged.
+                exitTo = ACE.Server.ThreadDungeons.ThreadDeathReturn.ExitFor(exitTo, threadDeathLatch);
                 newPosition = (exitTo != null ? new Position(exitTo) : Sanctuary) ?? Instantiation ?? Location;
                 SetPosition(PositionType.EphemeralRealmExitTo, null);
+            }
+            else if (TakeTymDefenseRespawn() is Position tymRespawn)
+            {
+                // Test Your Might Defense: a contestant who died in the zone returns to a point beside the circle, probed clear at plan time.
+                newPosition = tymRespawn;
             }
             else
                 newPosition = Sanctuary ?? Instantiation ?? Location;
@@ -599,6 +692,7 @@ namespace ACE.Server.WorldObjects
                     EndWaveChallengeDeath();
                     EndSpeedChallengeDeath();
                     EndTrialDeath();
+                    ClearTymDefenseRespawn();
                     pinnacleDeathInProgress = false;
                     worldEventDeathInProgress = false;
                     pvpMatchDeathInProgress = false;

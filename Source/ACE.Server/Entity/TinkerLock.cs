@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 using ACE.Database;
@@ -29,7 +30,8 @@ namespace ACE.Server.Entity
     /// Read from the item's OWN biota only - no weenie fallback, no migration, no shard write.
     /// Only newly issued items (authored with the row in their weenie SQL) are locked.
     ///
-    /// Drift Atlan weapons (PropertyBool.DriftAtlanWeapon, 9080) are a second, wider-allow-list rule in
+    /// Drift Atlan weapons AND Drift Rynthid weapons (PropertyBool.DriftAtlanWeapon, 9080; a Rynthid weapon gets the flag in
+    /// place from the Drift Rynthid Stone, Content/sql/recipes/DriftRynthidStone.sql) are a second, wider-allow-list rule in
     /// the same gate: they accept a ManaStone, an exact cook_book (source wcid, target wcid) pair (the
     /// three Atlan Drift infusions), a Paragon mod gem or the Paragon reset item (ParagonModManager.IsParagonSource,
     /// detected by property, allowed even with weapon_mods_enabled off so the manager can refuse with its own
@@ -44,6 +46,25 @@ namespace ACE.Server.Entity
     /// affected. The workmanship the imbue recipes and WeaponModManager need is data, not code: the Shield of the Rose
     /// weenie carries ItemWorkmanship 10, and Database/Updates/Shard/2026-11-25-01-Shield-Of-The-Rose-Workmanship.sql
     /// adds it to Roses created earlier.
+    ///
+    /// Tinker-locked JEWELRY (owner ruling 2026-11-30, on the player report "Aspect on Glass Turtle Bracelet"; today only the
+    /// Glass Turtle Bracelet, 1007453) is a second exception, keyed the same way on properties (TinkerLocked AND
+    /// JewelryAspectMath.IsAspectablePiece: a ring, bracelet or necklace), never on wcid: it admits the Jewelers Aspect Gem
+    /// (JewelryAspectApplicator.IsAspectGem, keyed on PropertyBool.JewelryAspectGem) and Green Jade
+    /// (GreenJadeManager.IsGreenJadeMaterial: any TinkeringMaterial of MaterialType GreenJade, so the salvage bags and the
+    /// Green Jade Hammer). Neither reads jewelry_aspects_enabled here: with the feature off each handler answers with its own
+    /// disabled message. Every other source on a locked piece of jewelry keeps the existing refusal and text.
+    ///
+    /// Ivory exception (owner ask 2026-12-06): an Ivory salvage source (IsIvorySource: Ivory and Rare Eternal Ivory, which run
+    /// recipe 3977/9069 to clear Attuned and Ivoryable) is admitted by ALL THREE rules - the TinkerLocked lock, the Drift Atlan
+    /// rule and the salvage allow-list mask - but ONLY when the target's own PropertyBool.Ivoryable is true (IvoryAdmits).
+    /// A target without Ivoryable keeps its existing refusal and text, and RecipeManager_New would refuse it anyway.
+    ///
+    /// Drift Lock admission (owner ask 2026-12-09: Drift Lock is usable on anything that can accept Tourmaline, Amethyst, Obsidian
+    /// or Green Jade): the Drift Lock gem (DriftLock.IsDriftLockItem) passes this gate on a target exactly when the gate would
+    /// admit AT LEAST ONE of those four materials on it (DriftLockAdmits). It is derived by running the existing pure rule cores
+    /// per material with a synthetic source profile, so the lock cases are never re-listed here. It does not read whether the
+    /// target has mods; Drift Lock's own Verify still refuses a target with nothing to lock.
     /// </summary>
     public static class TinkerLock
     {
@@ -63,18 +84,39 @@ namespace ACE.Server.Entity
         }
 
         /// <summary>
-        /// Pure core including the tinker-locked-shield exception: when <paramref name="lockedShieldAdmits"/> is true (the
-        /// answer of <see cref="LockedShieldAdmits(WorldObject, WorldObject)"/> in production), the lock rule stands down
-        /// for the source; the Drift Atlan rule (and, in production, the salvage allow-list mask) still apply on their own
-        /// terms. Otherwise identical to the 7-argument overload.
+        /// Pure core including the lock exceptions: when <paramref name="lockExceptionAdmits"/> is true (in production, the
+        /// answer of <see cref="LockedShieldAdmits(WorldObject, WorldObject)"/> OR
+        /// <see cref="LockedJewelryAdmits(WorldObject, WorldObject)"/>), the lock rule stands down for the source; the Drift
+        /// Atlan rule (and, in production, the salvage allow-list mask) still apply on their own terms. Otherwise identical to
+        /// the 7-argument overload.
         /// </summary>
-        public static bool IsRefused(bool targetLocked, bool lockedShieldAdmits, bool targetIsDriftAtlan, bool sourceIsManaStone, bool hasCookbookRow,
-            bool sourceIsWeaponModMaterial, bool weaponModsEnabled, bool sourceIsParagonModSource)
+        public static bool IsRefused(bool targetLocked, bool lockExceptionAdmits, bool targetIsDriftAtlan, bool sourceIsManaStone, bool hasCookbookRow,
+            bool sourceIsWeaponModMaterial, bool weaponModsEnabled, bool sourceIsParagonModSource, bool ivoryAdmits)
         {
-            var lockApplies = targetLocked && !lockedShieldAdmits;
+            // An Ivory admission stands down both the lock and the Drift Atlan rule (see IvoryAdmits).
+            if (ivoryAdmits)
+                return false;
+
+            var lockApplies = targetLocked && !lockExceptionAdmits;
 
             return IsRefused(lockApplies, targetIsDriftAtlan, sourceIsManaStone, hasCookbookRow, sourceIsWeaponModMaterial, weaponModsEnabled,
                 sourceIsParagonModSource);
+        }
+
+        /// <summary>True for the Ivory salvage sources (Ivory 21055 and Rare Eternal Ivory 30092), which run recipe 3977/9069.</summary>
+        public static bool IsIvorySource(uint sourceWcid)
+        {
+            return sourceWcid == (uint)WeenieClassName.W_MATERIALIVORY_CLASS
+                || sourceWcid == (uint)WeenieClassName.W_MATERIALRAREETERNALIVORY_CLASS;
+        }
+
+        /// <summary>Pure: an Ivory source is admitted by every tinker-lock rule only on a target that is itself Ivoryable.</summary>
+        public static bool IvoryAdmits(bool sourceIsIvory, bool targetIvoryable) => sourceIsIvory && targetIvoryable;
+
+        /// <summary>Production: the single derivation of the Ivory admission (source wcid and the target's own Ivoryable bool).</summary>
+        public static bool IvoryAdmits(WorldObject source, WorldObject target)
+        {
+            return source != null && IvoryAdmits(IsIvorySource(source.WeenieClassId), target.GetProperty(PropertyBool.Ivoryable) ?? false);
         }
 
         /// <summary>True for a target the exception covers: TinkerLocked AND a shield (properties, never wcid).</summary>
@@ -94,6 +136,36 @@ namespace ACE.Server.Entity
 
             return LockedShieldAdmits(true, true, ShieldSalvageTargets.WidensToShields(source), WeaponModManager.IsModMaterial(source),
                 WeaponModRegistry.Enabled());
+        }
+
+        /// <summary>
+        /// Pure: does the tinker-locked-jewelry exception admit this source? Only for a target that is both TinkerLocked and
+        /// an aspectable piece (ring, bracelet or necklace), and a source that is the Jewelers Aspect Gem or Green Jade.
+        /// </summary>
+        public static bool LockedJewelryAdmits(bool targetLocked, bool targetIsAspectablePiece, bool sourceIsAspectGem, bool sourceIsGreenJade)
+        {
+            if (!targetLocked || !targetIsAspectablePiece)
+                return false;
+
+            return sourceIsAspectGem || sourceIsGreenJade;
+        }
+
+        /// <summary>True for a target the jewelry exception covers: TinkerLocked AND a ring, bracelet or necklace (properties, never wcid).</summary>
+        public static bool IsLockedJewelry(WorldObject target)
+        {
+            return target != null && (target.GetProperty(PropertyBool.TinkerLocked) ?? false) && JewelryAspectMath.IsAspectablePiece(target);
+        }
+
+        /// <summary>
+        /// Production: does the tinker-locked-jewelry exception admit this source on this target? The single derivation of
+        /// the exception's inputs; production IsRefused(WorldObject, WorldObject) calls exactly this.
+        /// </summary>
+        public static bool LockedJewelryAdmits(WorldObject source, WorldObject target)
+        {
+            if (source == null || !IsLockedJewelry(target))
+                return false;
+
+            return LockedJewelryAdmits(true, true, JewelryAspectApplicator.IsAspectGem(source), GreenJadeManager.IsGreenJadeMaterial(source));
         }
 
         /// <summary>
@@ -206,12 +278,12 @@ namespace ACE.Server.Entity
         /// salvage whose bit is set in the mask AND whose system is enabled. True means refuse the use.
         /// </summary>
         public static bool ModSalvageMaskRefuses(int? mask, bool isManaStone, bool hasExactCookbookPair, ModSalvageKind sourceKind,
-            bool weaponModsEnabled, bool equipmentModsEnabled, bool sourceIsTether)
+            bool weaponModsEnabled, bool equipmentModsEnabled, bool sourceIsTether, bool ivoryAdmits)
         {
             if (!mask.HasValue)
                 return false;
 
-            if (isManaStone || hasExactCookbookPair || sourceIsTether)
+            if (isManaStone || hasExactCookbookPair || sourceIsTether || ivoryAdmits)
                 return false;
 
             switch (sourceKind)
@@ -275,7 +347,7 @@ namespace ACE.Server.Entity
         }
 
         public const string DriftRefusalText =
-            "The Drift's power in this weapon rejects that material. Only Tourmaline, Amethyst, mana stones and Atlan Drift infusions can be used on it.";
+            "The Drift's power in this weapon rejects that material. Only Tourmaline, Amethyst, mana stones, Paragon gems and any Drift infusion made for this weapon can be used on it.";
 
         /// <summary>
         /// Player-facing refusal text. Sent as the same kind of message as the existing TargetType
@@ -304,11 +376,11 @@ namespace ACE.Server.Entity
 
         private static bool ModSalvageMaskRefusesProduction(int? mask, WorldObject source, WorldObject target)
         {
-            var hasCookbookRow = DatabaseManager.World.GetCachedCookbook(source.WeenieClassId, target.WeenieClassId) != null;
+            var hasCookbookRow = HasCookbookRow(RetailTinkerHammer.RecipeSourceWcid(source), target.WeenieClassId);
 
             return ModSalvageMaskRefuses(mask, source.WeenieType == WeenieType.ManaStone, hasCookbookRow,
                 ClassifyMaskSource(source.WeenieClassId, source.ItemType, source.MaterialType), WeaponModRegistry.Enabled(),
-                PropertyManager.GetBool("equipment_mods_enabled").Item, IsTetherSource(source.WeenieClassId));
+                PropertyManager.GetBool("equipment_mods_enabled").Item, IsTetherSource(source.WeenieClassId), IvoryAdmits(source, target));
         }
 
         public const uint FirstDriftInfusionWcid = 1007400;
@@ -364,9 +436,48 @@ namespace ACE.Server.Entity
         }
 
         /// <summary>
+        /// Whether cook_book holds a row keyed on exactly (source wcid, target wcid). Test seam: production reads
+        /// DatabaseManager.World.GetCachedCookbook, which needs a world database, so a test that drives the production
+        /// IsRefused(WorldObject, WorldObject) over real objects replaces it and restores it afterwards.
+        /// </summary>
+        internal static Func<uint, uint, bool> HasCookbookRow = (sourceWcid, targetWcid) =>
+            DatabaseManager.World.GetCachedCookbook(sourceWcid, targetWcid) != null;
+
+        /// <summary>
+        /// Pure: would this gate admit at least one of Tourmaline, Amethyst, Obsidian or Green Jade on the target? Each material
+        /// is run through the existing cores (the 9-argument IsRefused and ModSalvageMaskRefuses) with a synthetic source
+        /// profile: no mana stone, cookbook row, paragon, ivory or tether. Tourmaline and Amethyst are weapon-mod materials
+        /// and take the locked-shield exception; Obsidian takes no lock exception; Green Jade takes the locked-jewelry one.
+        /// </summary>
+        public static bool DriftLockAdmits(bool targetLocked, bool targetIsShield, bool targetIsAspectablePiece, bool targetIsDriftAtlan,
+            int? mask, bool weaponModsEnabled, bool equipmentModsEnabled)
+        {
+            var shieldAdmits = LockedShieldAdmits(targetLocked, targetIsShield, true, true, weaponModsEnabled);
+            var jewelryAdmits = LockedJewelryAdmits(targetLocked, targetIsAspectablePiece, false, true);
+
+            bool Refused(bool lockException, bool sourceIsWeaponModMaterial, ModSalvageKind kind) =>
+                IsRefused(targetLocked, lockException, targetIsDriftAtlan, false, false, sourceIsWeaponModMaterial, weaponModsEnabled, false, false)
+                || ModSalvageMaskRefuses(mask, false, false, kind, weaponModsEnabled, equipmentModsEnabled, false, false);
+
+            return !Refused(shieldAdmits, true, ModSalvageKind.Tourmaline)
+                || !Refused(shieldAdmits, true, ModSalvageKind.Amethyst)
+                || !Refused(false, false, ModSalvageKind.Obsidian)
+                || !Refused(jewelryAdmits, false, ModSalvageKind.Other);
+        }
+
+        /// <summary>Production: reads the target's properties and the enabled flags for <see cref="DriftLockAdmits(bool, bool, bool, bool, int?, bool, bool)"/>.</summary>
+        public static bool DriftLockAdmits(WorldObject target)
+        {
+            return DriftLockAdmits(target.GetProperty(PropertyBool.TinkerLocked) ?? false, target.IsShield,
+                JewelryAspectMath.IsAspectablePiece(target), target.GetProperty(PropertyBool.DriftAtlanWeapon) ?? false,
+                target.GetProperty(PropertyInt.ModSalvageAllowMask), WeaponModRegistry.Enabled(),
+                PropertyManager.GetBool("equipment_mods_enabled").Item);
+        }
+
+        /// <summary>
         /// Production check for a use-on-target tinker: reads the target's own biota bool, the
         /// source's WeenieType, and looks up cook_book(source wcid, target wcid) via
-        /// DatabaseManager.World.GetCachedCookbook. True means refuse the use.
+        /// HasCookbookRow (DatabaseManager.World.GetCachedCookbook in production). True means refuse the use.
         /// </summary>
         public static bool IsRefused(WorldObject source, WorldObject target)
         {
@@ -378,9 +489,12 @@ namespace ACE.Server.Entity
             if (!targetLocked && !targetIsDriftAtlan && !mask.HasValue)
                 return false;
 
+            if (DriftLock.IsDriftLockItem(source))
+                return !DriftLockAdmits(target);
+
             var sourceIsManaStone = source.WeenieType == WeenieType.ManaStone;
 
-            var hasCookbookRow = DatabaseManager.World.GetCachedCookbook(source.WeenieClassId, target.WeenieClassId) != null;
+            var hasCookbookRow = HasCookbookRow(RetailTinkerHammer.RecipeSourceWcid(source), target.WeenieClassId);
 
             var sourceIsWeaponModMaterial = WeaponModManager.IsModMaterial(source);
 
@@ -390,11 +504,15 @@ namespace ACE.Server.Entity
 
             var lockedShieldAdmits = LockedShieldAdmits(source, target);
 
-            if (IsRefused(targetLocked, lockedShieldAdmits, targetIsDriftAtlan, sourceIsManaStone, hasCookbookRow, sourceIsWeaponModMaterial, weaponModsEnabled, sourceIsParagonModSource))
+            var lockedJewelryAdmits = LockedJewelryAdmits(source, target);
+
+            var ivoryAdmits = IvoryAdmits(source, target);
+
+            if (IsRefused(targetLocked, lockedShieldAdmits || lockedJewelryAdmits, targetIsDriftAtlan, sourceIsManaStone, hasCookbookRow, sourceIsWeaponModMaterial, weaponModsEnabled, sourceIsParagonModSource, ivoryAdmits))
                 return true;
 
             return ModSalvageMaskRefuses(mask, sourceIsManaStone, hasCookbookRow, ClassifyMaskSource(source.WeenieClassId, source.ItemType, source.MaterialType),
-                weaponModsEnabled, PropertyManager.GetBool("equipment_mods_enabled").Item, IsTetherSource(source.WeenieClassId));
+                weaponModsEnabled, PropertyManager.GetBool("equipment_mods_enabled").Item, IsTetherSource(source.WeenieClassId), ivoryAdmits);
         }
 
         /// <summary>

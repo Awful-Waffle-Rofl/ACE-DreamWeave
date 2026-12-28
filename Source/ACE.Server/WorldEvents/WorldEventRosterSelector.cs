@@ -27,9 +27,6 @@ namespace ACE.Server.WorldEvents
 
         public bool Contains(int level) => level >= Low && level <= High;
 
-        /// <summary>Integer midpoint, used as the fall-through target when the band holds no member.</summary>
-        public int Centre => Low + (High - Low) / 2;
-
         public override string ToString() => $"{Low}-{High}";
     }
 
@@ -104,8 +101,17 @@ namespace ACE.Server.WorldEvents
         {
         }
 
-        public AudienceEstimate(int count, int medianLevel, int p90Level, IReadOnlyList<int> levels, double powerSum)
+        /// <summary>
+        /// The p90 an offset audience was MOVED from (the Hold finale offset), or 0 for an estimate nobody moved. At or below
+        /// 400 it keeps the champion's band ceiling and uplift level on the 400 rules the unmoved audience had, so
+        /// finale_level_offset never lifts a 400-and-under audience into the 600 ones. See
+        /// <see cref="WorldEventRosterSelector.PickChampion"/>.
+        /// </summary>
+        public readonly int MovedFromP90;
+
+        public AudienceEstimate(int count, int medianLevel, int p90Level, IReadOnlyList<int> levels, double powerSum, int movedFromP90 = 0)
         {
+            MovedFromP90 = movedFromP90;
             Count = count;
             MedianLevel = medianLevel;
             P90Level = p90Level;
@@ -130,8 +136,8 @@ namespace ACE.Server.WorldEvents
     /// WP-24: <see cref="EliteIndex"/>/<see cref="EliteSynthetic"/> mark the every-third-wave elite slot
     /// (index into <see cref="Trash"/>, -1 when this pick placed no elite) and <see cref="ChampionsSynthetic"/>
     /// parallels <see cref="Champions"/> one bool per entry. "Synthetic" means the slot could not be filled
-    /// from a real in-band role-1/role-2 member and was instead promoted from a role-0 member in the same
-    /// band (owner ruling 2026-08-16) - the spawner renames it and gives it extra health.
+    /// from a real role-1/role-2 member (the roster has none) and was instead promoted from a role-0 member
+    /// of the roster (owner ruling 2026-08-16) - the spawner renames it and gives it extra health.
     /// </summary>
     public sealed class WavePick
     {
@@ -277,7 +283,7 @@ namespace ACE.Server.WorldEvents
         public readonly uint Wcid;
 
         /// <summary>True when this is a role-0 member promoted into the champion slot rather than a real
-        /// in-band role-2/role-1 member - the spawner renames it and gives it extra health.</summary>
+        /// role-2/role-1 member (the roster has none) - the spawner renames it and gives it extra health.</summary>
         public readonly bool Synthetic;
 
         public ChampionPick(uint wcid, bool synthetic)
@@ -357,16 +363,67 @@ namespace ACE.Server.WorldEvents
     public static class WorldEventRosterSelector
     {
         /// <summary>
-        /// WP-24 (owner ruling 2026-08-16): the highest level a wave/elite/champion pick will ever consider,
-        /// for the audience estimate (median/p90), for every PER-SLOT sampled participant level (user
-        /// directive 2026-08-16, proportional bands - a sampled level is clamped to this before it is handed
-        /// to <see cref="TrashBand"/>/<see cref="EliteBand"/>, while
-        /// <see cref="AudienceEstimate.Levels"/> itself stays raw), and for the trash/elite band high edges.
-        /// It is 400 because the player XP chart now extends past the retail 275 (Pinnacles keep the retail
-        /// cap through PinnacleScaling.BandHighEdge; <see cref="PowerReferenceLevel"/> stays 275 because it is
-        /// a named-boss power normalizer, not a cap).
+        /// WP-24 (owner ruling 2026-08-16, raised 400 -> 600 by owner ruling 2026-12-20): the highest PLAYER AUDIENCE
+        /// level a wave/elite/champion pick will ever consider: the audience estimate (median/p90), every PER-SLOT
+        /// sampled participant level (user directive 2026-08-16, proportional bands - a sampled level is clamped to
+        /// this before it is handed to <see cref="TrashBand"/>/<see cref="EliteBand"/>, while
+        /// <see cref="AudienceEstimate.Levels"/> itself stays raw), and /worldevent simulate. Players can reach far
+        /// past it (Player_Xp.cs), and a character above it is treated as exactly this level.
+        ///
+        /// This is the AUDIENCE clamp only. The monster band's high edge keeps the old 400 ceiling for any slot level
+        /// at or below 400 and ramps up from there (<see cref="LegacyBandCeiling"/>, <see cref="BandCeilingFor"/>), so an
+        /// audience at or below 400 draws exactly what it drew before the raise. Pinnacles keep the retail cap through
+        /// PinnacleScaling.BandHighEdge; <see cref="PowerReferenceLevel"/> stays 275 because it is a named-boss power
+        /// normalizer, not a cap.
         /// </summary>
-        public const int MaxConsideredLevel = 400;
+        public const int MaxConsideredLevel = 600;
+
+        /// <summary>
+        /// The band high-edge ceiling every slot level at or below it keeps (the old audience cap, 400): a band for a
+        /// slot level L at or below this is [floor(L * low), min(this, ceil(L * high))], bit for bit what it was before
+        /// the 2026-12-20 raise. Above it the ceiling ramps, see <see cref="BandCeilingFor"/>.
+        /// </summary>
+        public const int LegacyBandCeiling = 400;
+
+        /// <summary>
+        /// How many levels the band high-edge ceiling gains per slot level above <see cref="LegacyBandCeiling"/> (owner
+        /// decision 2026-12-20, replacing a step from 400 straight to 600): level 401 tops at 402, 450 at 500, and 500 reaches
+        /// <see cref="MaxConsideredLevel"/>.
+        /// </summary>
+        public const int BandCeilingRampPerLevel = 2;
+
+        /// <summary>
+        /// The "use World Events' per-level band ceiling" sentinel for the maxHighEdge parameters in
+        /// WorldEventBandMemo (the memo resolves it per slot level with <see cref="ResolveBandCeiling"/>). An explicit
+        /// positive value (the Pinnacles pass 275) is used as given; Threads passes no cap at all
+        /// (DungeonRosterSelector's own default, int.MaxValue) and never sees this constant.
+        /// </summary>
+        public const int PerLevelBandCeiling = 0;
+
+        /// <summary>
+        /// The ceiling on the high edge of the trash/elite band for a slot level (pure): <see cref="LegacyBandCeiling"/>
+        /// for a level at or below it, then min(<see cref="MaxConsideredLevel"/>, 400 + 2 * (level - 400)) above it.
+        /// Every audience at or below 400 keeps exactly the draws it had, and there is no cliff at 401: a level-401 slot
+        /// reaches 402, level 450 reaches 500, level 500 and up reach 600.
+        /// </summary>
+        public static int BandCeilingFor(int level) => level <= LegacyBandCeiling
+            ? LegacyBandCeiling
+            : (int)Math.Min(MaxConsideredLevel, LegacyBandCeiling + (long)BandCeilingRampPerLevel * (level - LegacyBandCeiling));
+
+        /// <summary>
+        /// The ceiling on a MOVED level or level band that started at <paramref name="originalLevel"/> (pure): 400 for an
+        /// original at or below 400, <see cref="MaxConsideredLevel"/> above it. The Hold level offsets use it, so a slot at or
+        /// below 400 is never shifted past the 400 it was capped at before the raise. Unlike <see cref="BandCeilingFor"/> it does
+        /// not ramp: a moved level is a level, not the high edge of a band built from one.
+        /// </summary>
+        public static int LevelCeilingFor(int originalLevel) => originalLevel > LegacyBandCeiling ? MaxConsideredLevel : LegacyBandCeiling;
+
+        /// <summary>
+        /// A maxHighEdge argument as the band memo reads it for <paramref name="level"/> (pure):
+        /// <see cref="PerLevelBandCeiling"/> (or any non-positive value) becomes <see cref="BandCeilingFor"/>, anything
+        /// else is the caller's explicit cap, unchanged.
+        /// </summary>
+        public static int ResolveBandCeiling(int level, int maxHighEdge) => maxHighEdge > 0 ? maxHighEdge : BandCeilingFor(level);
 
         /// <summary>
         /// WP-24: an elite band narrower than this many levels (owner ruling - a band collapsed to a single
@@ -434,33 +491,27 @@ namespace ACE.Server.WorldEvents
         /// <summary>Built-in world_events_band_uplift default (ON, owner ruling: new settings default on).</summary>
         public const bool DefaultBandUpliftEnabled = true;
 
-        /// <summary>Built-in world_events_min_slot_pool default: distinct trash wcids a slot's pool should hold.</summary>
-        public const int DefaultMinSlotPool = 6;
-
         /// <summary>Built-in world_events_band_low_floor default: the lowest the trash band's LOW edge may step to, as a ratio of the slot level.</summary>
         public const double DefaultBandLowFloor = 0.60;
 
         /// <summary>
-        /// The three band-uplift dials (world_events_band_uplift, world_events_min_slot_pool,
-        /// world_events_band_low_floor), bundled so <see cref="UpliftDialSource"/> hands them over in one call.
+        /// The two band-uplift dials (world_events_band_uplift, world_events_band_low_floor), bundled so <see cref="UpliftDialSource"/> hands them over in one call.
         /// Deliberately WE-owned: this code never reads a dynamic_dungeons_* key.
         /// </summary>
         public readonly struct UpliftDials
         {
             public readonly bool Enabled;
-            public readonly int MinSlotPool;
             public readonly double LowFloor;
 
-            public UpliftDials(bool enabled, int minSlotPool, double lowFloor)
+            public UpliftDials(bool enabled, double lowFloor)
             {
                 Enabled = enabled;
-                MinSlotPool = minSlotPool;
                 LowFloor = lowFloor;
             }
 
-            public static UpliftDials Defaults => new UpliftDials(DefaultBandUpliftEnabled, DefaultMinSlotPool, DefaultBandLowFloor);
+            public static UpliftDials Defaults => new UpliftDials(DefaultBandUpliftEnabled, DefaultBandLowFloor);
 
-            public static UpliftDials Off => new UpliftDials(false, DefaultMinSlotPool, DefaultBandLowFloor);
+            public static UpliftDials Off => new UpliftDials(false, DefaultBandLowFloor);
         }
 
         /// <summary>
@@ -478,7 +529,6 @@ namespace ACE.Server.WorldEvents
             {
                 return new UpliftDials(
                     PropertyManager.GetBool("world_events_band_uplift", DefaultBandUpliftEnabled).Item,
-                    (int)Math.Clamp(PropertyManager.GetLong("world_events_min_slot_pool", DefaultMinSlotPool).Item, 0, 1000),
                     PropertyManager.GetDouble("world_events_band_low_floor", DefaultBandLowFloor).Item);
             }
             catch (Exception)
@@ -492,8 +542,8 @@ namespace ACE.Server.WorldEvents
 
         /// <summary>
         /// The band-uplift dials with garbage collapsed to something safe: a NaN/Infinity/non-positive floor
-        /// reads as the built-in default and a floor above 1.0 reads as 1.0 (no widening), mirroring how the
-        /// Threads equivalent treats its floor. A negative pool reads as 0 (widening off).
+        /// reads as the built-in default and a floor above 1.0 reads as 1.0, mirroring how the
+        /// Threads equivalent treats its floor.
         /// </summary>
         internal static UpliftDials SanitizeUplift(UpliftDials dials)
         {
@@ -504,7 +554,7 @@ namespace ACE.Server.WorldEvents
             else if (floor > 1.0)
                 floor = 1.0;
 
-            return new UpliftDials(dials.Enabled, Math.Max(0, dials.MinSlotPool), floor);
+            return new UpliftDials(dials.Enabled, floor);
         }
 
         /// <summary>
@@ -530,45 +580,6 @@ namespace ACE.Server.WorldEvents
             return slotLevel > 0 && memberLevel < naturalLow ? slotLevel : 0;
         }
 
-        /// <summary>
-        /// The trash band for a slot level, WIDENED at its low edge until the pool holds
-        /// <paramref name="minPool"/> distinct wcids or the ratio reaches <paramref name="lowFloor"/>
-        /// (pure). The high edge never moves. Starts from the natural band, so a pool that is already deep
-        /// enough returns it untouched; when the floor is never enough, returns the WIDEST band tried.
-        ///
-        /// Counts the same pool <see cref="SelectPool"/> draws from: role-0 members, or - for a family
-        /// authored with no trash at all - every non-named-boss member.
-        /// </summary>
-        public static LevelBand WidenTrashBand(IReadOnlyList<FamilyMember> members, int level, double trashLow,
-            double trashHigh, double lowFloor, int minPool)
-        {
-            var natural = TrashBand(level, trashLow, trashHigh);
-
-            if (members == null || minPool <= 0)
-                return natural;
-
-            var basis = members.Where(m => m != null && m.Role == 0).ToList();
-
-            if (basis.Count == 0)
-                basis = members.Where(m => m != null && m.Role != NamedBossRole).ToList();
-
-            if (basis.Count == 0)
-                return natural;
-
-            var startLow = IsValidMultiplier(trashLow) ? trashLow : DefaultTrashBandLow;
-            var widest = natural;
-
-            foreach (var ratio in DungeonRosterSelector.LowEdgeLadder(startLow, lowFloor))
-            {
-                widest = TrashBand(level, ratio, trashHigh);
-
-                if (basis.Where(m => widest.Contains(m.Level)).Select(m => m.Wcid).Distinct().Count() >= minPool)
-                    return widest;
-            }
-
-            return widest;
-        }
-
         /// <summary>True for a multiplier that can meaningfully scale a level: finite and strictly positive.</summary>
         private static bool IsValidMultiplier(double multiplier) => !double.IsNaN(multiplier) && !double.IsInfinity(multiplier) && multiplier > 0;
 
@@ -591,14 +602,22 @@ namespace ACE.Server.WorldEvents
         /// the built-in defaults (1.0/1.5) that is [100, 150] - level 100 and level 150 are both in, 99 and
         /// 151 are both out.
         ///
-        /// WP-24: the high edge additionally clamps to <see cref="MaxConsideredLevel"/>, so a cap-level
-        /// audience is never handed a trash member above the cap. A non-finite or non-positive <paramref
+        /// WP-24: the high edge additionally clamps to <see cref="BandCeilingFor"/> (400 for a median at or below 400,
+        /// 600 above it), so a cap-level audience is never handed a trash member above the cap. A non-finite or non-positive <paramref
         /// name="low"/>/<paramref name="high"/> falls back to <see cref="DefaultTrashBandLow"/>/<see
         /// cref="DefaultTrashBandHigh"/>. If the rounded high edge ends up below the low edge (a
         /// pathologically low high multiplier), the high edge is raised to match the low edge rather than
         /// returning an inverted band.
         /// </summary>
         public static LevelBand TrashBand(int medianLevel, double low, double high)
+            => TrashBand(medianLevel, low, high, BandCeilingFor(Math.Max(0, medianLevel)));
+
+        /// <summary>
+        /// <see cref="TrashBand(int, double, double)"/> with an explicit high-edge <paramref name="ceiling"/> instead of the one
+        /// <see cref="BandCeilingFor"/> derives from the level: for a level that was MOVED from an audience with a different
+        /// ceiling (the Hold finale offset keeps a 400-and-under audience on the 400 ceiling).
+        /// </summary>
+        public static LevelBand TrashBand(int medianLevel, double low, double high, int ceiling)
         {
             if (!IsValidMultiplier(low))
                 low = DefaultTrashBandLow;
@@ -609,7 +628,7 @@ namespace ACE.Server.WorldEvents
             var level = Math.Max(0, medianLevel);
 
             var lowEdge = (int)Math.Floor(level * low);
-            var highEdge = Math.Min(MaxConsideredLevel, (int)Math.Ceiling(level * high));
+            var highEdge = Math.Min(ceiling, (int)Math.Ceiling(level * high));
 
             if (highEdge < lowEdge)
                 highEdge = lowEdge;
@@ -629,12 +648,20 @@ namespace ACE.Server.WorldEvents
             return EliteBand(p90Level, dials.EliteLow, dials.EliteHigh, dials.TrashLow, dials.TrashHigh);
         }
 
+        /// <summary><see cref="EliteBand(int)"/> with an explicit high-edge <paramref name="ceiling"/> (see <see cref="TrashBand(int, double, double, int)"/>).</summary>
+        public static LevelBand EliteBand(int p90Level, int ceiling)
+        {
+            var dials = DialSource();
+
+            return EliteBand(p90Level, dials.EliteLow, dials.EliteHigh, dials.TrashLow, dials.TrashHigh, ceiling);
+        }
+
         /// <summary>
         /// Elite / champion band: [p90Level * low, p90Level * high], pure - no property reads. Same edge
         /// rounding as <see cref="TrashBand(int, double, double)"/>. At p90 150 and the built-in defaults
         /// (1.25/1.75) that is [187, 263] (150 * 1.25 = 187.5 -> floor 187; 150 * 1.75 = 262.5 -> ceil 263).
         ///
-        /// WP-24: the high edge clamps to <see cref="MaxConsideredLevel"/> (a cap-level audience is never
+        /// WP-24: the high edge clamps to <see cref="BandCeilingFor"/> (a cap-level audience is never
         /// handed an elite above the cap), and once that clamp (or a tight <paramref name="low"/>/<paramref
         /// name="high"/> pair) narrows the band below <see cref="NarrowEliteBandFallbackWidth"/> levels wide,
         /// this returns <see cref="TrashBand(int, double, double)"/> at the BUILT-IN trash DEFAULT constants
@@ -657,6 +684,10 @@ namespace ACE.Server.WorldEvents
         /// <see cref="EliteBand(int, double, double)"/> for the 3-arg form that always uses the constants.
         /// </summary>
         public static LevelBand EliteBand(int p90Level, double low, double high, double trashLow, double trashHigh)
+            => EliteBand(p90Level, low, high, trashLow, trashHigh, BandCeilingFor(Math.Max(0, p90Level)));
+
+        /// <summary>The 5-multiplier <see cref="EliteBand(int, double, double, double, double)"/> with an explicit high-edge <paramref name="ceiling"/>, used by the narrow-band fallback too.</summary>
+        public static LevelBand EliteBand(int p90Level, double low, double high, double trashLow, double trashHigh, int ceiling)
         {
             if (!IsValidMultiplier(low))
                 low = DefaultEliteBandLow;
@@ -667,13 +698,13 @@ namespace ACE.Server.WorldEvents
             var level = Math.Max(0, p90Level);
 
             var lowEdge = (int)Math.Floor(level * low);
-            var highEdge = Math.Min(MaxConsideredLevel, (int)Math.Ceiling(level * high));
+            var highEdge = Math.Min(ceiling, (int)Math.Ceiling(level * high));
 
             if (highEdge < lowEdge)
                 highEdge = lowEdge;
 
             if (highEdge - lowEdge < NarrowEliteBandFallbackWidth)
-                return TrashBand(level, trashLow, trashHigh);
+                return TrashBand(level, trashLow, trashHigh, ceiling);
 
             return new LevelBand(lowEdge, highEdge);
         }
@@ -809,11 +840,12 @@ namespace ACE.Server.WorldEvents
         /// <paramref name="championsAlive"/> is how many overflow champions this run already has standing,
         /// which is the only thing bounding them.
         ///
-        /// Trash and the elite/champion slots each sample ONE participant level (user directive
-        /// 2026-08-16) rather than anchoring on the audience median/p90, so the produced monster levels are
-        /// proportional to who is actually present: 9 level-50s and 1 level-275 yield roughly 90% of the
-        /// wave from the level-50 band and 10% from a level-275 band. <see cref="PickChampion"/> (the family
-        /// boss) is unaffected and stays p90-anchored.
+        /// WHICH monster is drawn never reads the audience (owner ruling 2026-12-20): trash is drawn from every
+        /// role-0 member of the roster, the elite and champion slots from every role-1/role-2 member, and
+        /// <see cref="PickChampion"/> takes the highest-level member of the best role. Trash and the elite/champion
+        /// slots each still sample ONE participant level (user directive 2026-08-16); that level only sets how the
+        /// drawn creature is SCALED (the slot level the spawner normalizes a below-band member up to), so 9 level-50s
+        /// and 1 level-275 yield roughly 90% level-50-scaled monsters and 10% level-275-scaled ones from the SAME pool.
         /// </summary>
         public static WavePick PickWave(FamilyDef family, AudienceEstimate est, SourceThemeDef theme,
             int waveIndex, int currentAlive, int quantityBonus, int championsAlive, Random rng)
@@ -850,8 +882,6 @@ namespace ACE.Server.WorldEvents
             // Band uplift (world_events_band_uplift). Read ONCE per pick. Off reads as "never widen, never
             // uplift", which is the pre-uplift behaviour exactly - the rng is drawn the same way either way.
             var uplift = SanitizeUplift(UpliftDialSource());
-            var (trashLow, trashHigh) = EffectiveTrashMultipliers();
-
             var trashUplift = new List<int>();
             var championsUplift = new List<int>();
             var trashSlotLevels = new List<int>();
@@ -859,56 +889,46 @@ namespace ACE.Server.WorldEvents
 
             if (sizing.TrashSize > 0)
             {
-                var poolsByLevel = new Dictionary<int, (List<FamilyMember> Pool, int NaturalLow)>();
+                // Monster selection does not read the crowd (owner ruling 2026-12-20): the trash pool is every role-0 member of
+                // the whole roster, built once, and each slot draws uniformly from it. The sampled participant level below only
+                // sets the slot's SCALING (uplift, combat guard, damage ceiling, health), never which monster is drawn.
+                var trashPool = SelectPool(family.Members, role: 0, strictRole: false);
+                var bandsByLevel = new Dictionary<int, LevelBand>();
 
                 for (var i = 0; i < sizing.TrashSize; i++)
                 {
                     var level = ConsideredLevel(SampleParticipantLevel(est, rng));
 
-                    if (!poolsByLevel.TryGetValue(level, out var slotPool))
+                    if (!bandsByLevel.TryGetValue(level, out var slotBand))
                     {
-                        var slotBand = TrashBand(level);
+                        slotBand = TrashBand(level);
+                        bandsByLevel[level] = slotBand;
 
                         if (slotBand.Low < lowBand)
                             lowBand = slotBand.Low;
                         if (slotBand.High > highBand)
                             highBand = slotBand.High;
-
-                        // A thin pool widens down to the floor BEFORE SelectPool's nearest-member fallback, so a
-                        // family with one in-band member no longer fills every slot with copies of it.
-                        var drawBand = uplift.Enabled
-                            ? WidenTrashBand(family.Members, level, trashLow, trashHigh, uplift.LowFloor, uplift.MinSlotPool)
-                            : slotBand;
-
-                        slotPool = (SelectPool(family.Members, drawBand, role: 0, strictRole: false), slotBand.Low);
-                        poolsByLevel[level] = slotPool;
                     }
 
-                    var trash = slotPool.Pool;
-
-                    if (trash.Count > 0)
+                    if (trashPool.Count > 0)
                     {
-                        var member = trash[rng.Next(trash.Count)];
+                        var member = trashPool[rng.Next(trashPool.Count)];
 
                         result.Add(member.Wcid);
-                        trashUplift.Add(uplift.Enabled ? UpliftLevelFor(member.Level, level, slotPool.NaturalLow) : 0);
+                        trashUplift.Add(uplift.Enabled ? UpliftLevelFor(member.Level, level, slotBand.Low) : 0);
                         trashSlotLevels.Add(level);
                     }
                 }
 
-                // WP-24 (owner ruling 2026-08-16): a real role-1 elite from the band, or nothing - the old
-                // nearest-band fall-through is gone, because it is what handed a 12-level-50 audience a
-                // level-300 Captain Keeson. When the band has no real elite, a role-0 member drawn from the
-                // SAME band is promoted instead (synthetic = true); the spawner renames and health-buffs it.
-                //
-                // The band comes from ONE sampled participant level (user directive 2026-08-16), not from
-                // the audience p90, so the elite is level-equivalent with somebody actually present.
+                // The elite slot (owner ruling 2026-12-20: monster selection does not read the crowd): a role-1 member
+                // drawn from the whole roster, or - when the roster has no role-1 member - a role-0 member promoted
+                // instead (synthetic = true); the spawner renames and health-buffs it. The slot level comes from ONE
+                // sampled participant level (user directive 2026-08-16) and sets only how the elite is SCALED.
                 if (result.Count > 0 && waveIndex % 3 == 2)
                 {
                     var eliteLevel = ConsideredLevel(SampleParticipantLevel(est, rng));
-                    var eliteBand = EliteBand(eliteLevel);
 
-                    var elites = ElitePool(family.Members, eliteBand);
+                    var elites = ElitePool(family.Members);
 
                     FamilyMember chosen = null;
 
@@ -918,7 +938,7 @@ namespace ACE.Server.WorldEvents
                     }
                     else
                     {
-                        var promotion = PromotionPool(family.Members, eliteBand);
+                        var promotion = PromotionPool(family.Members);
 
                         if (promotion.Count > 0)
                         {
@@ -942,16 +962,14 @@ namespace ACE.Server.WorldEvents
 
             if (sizing.ChampionCount > 0)
             {
-                // Same rule as the elite slot: ChampionPool first (role-2 in band, else role-1 in band),
-                // then a role-0 promotion from the same band, then nothing for that slot. Each champion
-                // samples its OWN participant level (user directive 2026-08-16), so the pools are rebuilt
-                // per slot rather than once for the whole overflow.
+                // Same rule as the elite slot: ChampionPool first (role-2, else role-1), then a role-0 promotion,
+                // then nothing for that slot. Each champion samples its OWN participant level (user directive
+                // 2026-08-16), which sets only its scaling.
                 for (var i = 0; i < sizing.ChampionCount; i++)
                 {
                     var championLevel = ConsideredLevel(SampleParticipantLevel(est, rng));
-                    var championBand = EliteBand(championLevel);
 
-                    var pool = ChampionPool(family.Members, championBand);
+                    var pool = ChampionPool(family.Members);
 
                     if (pool.Count > 0)
                     {
@@ -964,7 +982,7 @@ namespace ACE.Server.WorldEvents
                         continue;
                     }
 
-                    var promotionPool = PromotionPool(family.Members, championBand);
+                    var promotionPool = PromotionPool(family.Members);
 
                     if (promotionPool.Count > 0)
                     {
@@ -1176,92 +1194,54 @@ namespace ACE.Server.WorldEvents
         }
 
         /// <summary>
-        /// The pool an OVERFLOW champion is drawn from (TECH-DESIGN 2.15, WP-24): role-2 members IN the
-        /// elite band, else role-1 members IN the elite band, else EMPTY.
-        ///
-        /// WP-24 (owner ruling 2026-08-16): the old nearest-band fall-through is gone - a champion slot with
-        /// nothing in band is no longer filled by an out-of-band role-1/role-2 member (that is what handed a
-        /// 12-level-50 audience a level-300 Captain Keeson). An empty pool here means the caller falls back
-        /// to <see cref="PromotionPool"/> instead.
+        /// The pool an OVERFLOW champion is drawn from: every role-2 member of the roster, else every role-1 member, else EMPTY
+        /// (the caller then falls back to <see cref="PromotionPool"/>). Owner ruling 2026-12-20: which monster is drawn does not
+        /// depend on the crowd's level - the whole roster is eligible at any audience, and the slot level only scales the draw.
         /// </summary>
-        private static List<FamilyMember> ChampionPool(IReadOnlyList<FamilyMember> members, LevelBand band)
+        private static List<FamilyMember> ChampionPool(IReadOnlyList<FamilyMember> members)
         {
-            var pool = InBandStrict(members, band, role: 2);
+            var pool = ByRole(members, role: 2);
 
             if (pool.Count > 0)
                 return pool;
 
-            return InBandStrict(members, band, role: 1);
+            return ByRole(members, role: 1);
+        }
+
+        /// <summary>The elite-slot pool: every role-1 member of the roster, else EMPTY (see <see cref="ChampionPool"/>).</summary>
+        private static List<FamilyMember> ElitePool(IReadOnlyList<FamilyMember> members)
+        {
+            return ByRole(members, role: 1);
         }
 
         /// <summary>
-        /// The elite-slot pool (TECH-DESIGN 2.15, WP-24): role-1 members IN the elite band, else EMPTY - see
-        /// <see cref="ChampionPool"/>'s remarks for why the old nearest-band fall-through was removed.
+        /// The role-0 promotion pool an elite/champion slot falls back to once <see cref="ElitePool"/>/<see cref="ChampionPool"/>
+        /// come back empty: every role-0 member of the roster, promoted with a "Champion "/"Elite " name prefix and extra health
+        /// rather than left as plain trash. Role 0 ONLY: a family with no role-0 member returns EMPTY and the caller declines the
+        /// slot rather than reaching for another role.
         /// </summary>
-        private static List<FamilyMember> ElitePool(IReadOnlyList<FamilyMember> members, LevelBand band)
+        private static List<FamilyMember> PromotionPool(IReadOnlyList<FamilyMember> members)
         {
-            return InBandStrict(members, band, role: 1);
+            return ByRole(members, role: 0);
         }
 
-        /// <summary>
-        /// WP-24 (owner ruling 2026-08-16): the role-0 promotion pool an elite/champion slot falls back to
-        /// once <see cref="ElitePool"/>/<see cref="ChampionPool"/> come back empty - a member from the SAME
-        /// band the elite/champion draw was looking in, promoted with a "Champion "/"Elite " name prefix and
-        /// extra health rather than left as plain trash.
-        ///
-        /// Role-0 members IN the band, else the role-0 member(s) NEAREST the band centre by level - the same
-        /// nearest-band fall-through the ordinary trash draw uses (<see cref="SelectPool"/>), but restricted
-        /// to role 0 ONLY: unlike the trash draw, this must NEVER escape to a member of another role when the
-        /// family has no role-0 member at all. That escape hatch exists on <see cref="SelectPool"/> purely so
-        /// a wave is never empty for a family authored with no trash; reusing it here would let an
-        /// elite/champion slot promote an OUT-OF-BAND role-1/role-2 member through the back door, which is
-        /// exactly the fallback this whole change removes. A family with zero role-0 members returns EMPTY,
-        /// and the caller (<see cref="PickWave"/>, <see cref="PickChampion"/>) declines the slot rather than
-        /// reaching for anything else.
-        /// </summary>
-        private static List<FamilyMember> PromotionPool(IReadOnlyList<FamilyMember> members, LevelBand band)
+        /// <summary>Members of the given role, whatever their level.</summary>
+        private static List<FamilyMember> ByRole(IReadOnlyList<FamilyMember> members, int role)
         {
-            var pool = members.Where(m => m != null && m.Role == 0).ToList();
-
-            if (pool.Count == 0)
-                return pool;
-
-            var inBand = pool.Where(m => band.Contains(m.Level)).ToList();
-
-            if (inBand.Count > 0)
-                return inBand;
-
-            var centre = band.Centre;
-            var nearest = pool.Min(m => Math.Abs(m.Level - centre));
-
-            return pool.Where(m => Math.Abs(m.Level - centre) == nearest).ToList();
-        }
-
-        /// <summary>
-        /// Members of the given role that sit inside the band, and ONLY those - no nearest-band fall-through
-        /// (WP-24). Used by <see cref="ElitePool"/> and <see cref="ChampionPool"/>, which must come back
-        /// empty rather than reach for an out-of-band member.
-        /// </summary>
-        private static List<FamilyMember> InBandStrict(IReadOnlyList<FamilyMember> members, LevelBand band, int role)
-        {
-            return members.Where(m => m != null && m.Role == role && band.Contains(m.Level)).ToList();
+            return members.Where(m => m != null && m.Role == role).ToList();
         }
 
         /// <summary>
         /// The family champion - the once-per-run boss the kill_boss goal and the escalation path both place
         /// (PLAN 1.5, TECH-DESIGN 5.6), in preference order:
-        ///   1. the highest-Level role-2 member IN the elite band;
-        ///   2. the highest-Level role-1 member IN the elite band;
-        ///   3. the highest-Level role-0 member from the SAME band, promoted (synthetic).
-        /// Returns <see cref="ChampionPick.None"/> only when none of those three has anything - i.e. the
-        /// family has nothing at all in band and no role-0 member to promote either.
+        ///   1. the highest-Level role-2 member of the roster;
+        ///   2. the highest-Level role-1 member;
+        ///   3. the highest-Level role-0 member, promoted (synthetic).
+        /// Returns <see cref="ChampionPick.None"/> only when the roster has none of those.
         ///
-        /// WP-24 follow-up (owner ruling 2026-08-16): this used to fall back to the highest role-2 anywhere
-        /// and then to the highest member of ANY role, which is what let a level-50 audience's lugian family
-        /// still produce a level-300 Captain Keeson at the champion mark. That out-of-band fallback is gone -
-        /// this is now exactly <see cref="ChampionPool"/> then <see cref="PromotionPool"/>, the same shape
-        /// the wave-path elite/champion slots use. Level ties break on the lower wcid within whichever pool
-        /// answered, so the pick is stable for a given roster and band.
+        /// Owner ruling 2026-12-20: monster selection does not read the crowd's level, so the pool is the WHOLE roster at any
+        /// audience; <paramref name="est"/> only sets the slot level the champion is scaled to (<see cref="WithUplift"/>). Level
+        /// ties break on the lower wcid, so the pick is stable for a given roster.
         ///
         /// <see cref="NamedBossRole"/> members are filtered out before any of that: a named boss arrives
         /// only when the boss axis asks for it by id, never through the family-champion slot.
@@ -1276,113 +1256,84 @@ namespace ACE.Server.WorldEvents
             if (members.Count == 0)
                 return ChampionPick.None;
 
-            var band = EliteBand(est.P90Level);
-
-            var pool = ChampionPool(members, band);
+            var pool = ChampionPool(members);
 
             if (pool.Count > 0)
-                return WithUplift(HighestMember(pool), false, est.P90Level);
+                return WithUplift(HighestMember(pool), false, est);
 
-            var promotion = PromotionPool(members, band);
+            var promotion = PromotionPool(members);
 
             if (promotion.Count > 0)
-                return WithUplift(HighestMember(promotion), true, est.P90Level);
+                return WithUplift(HighestMember(promotion), true, est);
 
             return ChampionPick.None;
         }
 
         /// <summary>
         /// World Events Hold H5: the finale's last-resort boss, used only when <see cref="PickChampion"/> finds nothing - the
-        /// family member nearest the elite band's centre (<see cref="FinaleBossFallbackMember"/>), promoted as a synthetic
-        /// champion so the spawner names and buffs it. None only for a family with no eligible member at all. Reads the band
-        /// and uplift dials. Ported from DreamWeave #17.
+        /// highest-level family member (<see cref="FinaleBossFallbackMember"/>), promoted as a synthetic
+        /// champion so the spawner names and buffs it. None only for a family with no eligible member at all. Reads the uplift dials. Ported from DreamWeave #17.
         /// </summary>
         public static ChampionPick PickFinaleBossFallback(FamilyDef family, AudienceEstimate est)
         {
-            var member = FinaleBossFallbackMember(family?.Members, EliteBand(est.P90Level).Centre);
+            var member = FinaleBossFallbackMember(family?.Members);
 
-            return member == null ? ChampionPick.None : WithUplift(member, true, est.P90Level);
+            return member == null ? ChampionPick.None : WithUplift(member, true, est);
         }
 
         /// <summary>
-        /// The pure rule behind <see cref="PickFinaleBossFallback"/>: any member but a named boss, nearest
-        /// <paramref name="eliteCentre"/> by level, the highest level (then the lowest wcid) among equals. Null when none.
+        /// The pure rule behind <see cref="PickFinaleBossFallback"/>: any member but a named boss, the highest level (then the
+        /// lowest wcid) among them. Null when none. Independent of the crowd (owner ruling 2026-12-20).
         /// </summary>
-        public static FamilyMember FinaleBossFallbackMember(IEnumerable<FamilyMember> members, int eliteCentre)
+        public static FamilyMember FinaleBossFallbackMember(IEnumerable<FamilyMember> members)
         {
             var eligible = members?.Where(m => m != null && m.Wcid != 0 && m.Role != NamedBossRole).ToList();
 
             if (eligible == null || eligible.Count == 0)
                 return null;
 
-            var nearest = eligible.Min(m => Math.Abs(m.Level - eliteCentre));
-
-            return HighestMember(eligible.Where(m => Math.Abs(m.Level - eliteCentre) == nearest).ToList());
+            return HighestMember(eligible);
         }
 
         /// <summary>
-        /// Members of the given role that sit inside the band. When the band holds none, falls through to
-        /// the members of that role NEAREST the band centre by |Level - centre| (PLAN 1.5 "falls through to
-        /// its nearest band"), keeping every equally-near member so the draw still has variety.
+        /// The members of the given role, whatever their level (owner ruling 2026-12-20: which monster is drawn does not depend on
+        /// the crowd's level, so there is no band and no nearest-band fall-through here; the slot level only scales the draw).
         ///
-        /// Additionally falls back to members of ANY role when the role itself is unrepresented, which is
-        /// what keeps a wave from coming back empty for a family whose members were all authored as elites.
-        /// That any-role escape is deliberately NOT reused by <see cref="PromotionPool"/> (which has its own,
-        /// role-0-only copy of the in-band-or-nearest rule below) - an elite/champion promotion must never
-        /// reach an out-of-band role-1/role-2 member through it.
-        ///
-        /// WP-24: this method (any-role escape included) is now used only for the role-0 trash draw. The
-        /// strict role-1/role-2 elite and champion pools (<see cref="ElitePool"/>, <see cref="ChampionPool"/>)
-        /// go through <see cref="InBandStrict"/> instead, which declines rather than reaching for an
-        /// out-of-band member - the old strict mode this
-        /// method used to offer for them (see git history for WP-24) is what handed a 12-level-50 audience a
-        /// level-300 Captain Keeson. <paramref name="strictRole"/> true (which now no caller passes) simply
-        /// declines instead of taking the any-role escape.
-        ///
-        /// The any-role fallback excludes <see cref="NamedBossRole"/>. Without that exclusion a family
-        /// whose only authored members are its named boss would put a 10 m boss into a trash wave, because
-        /// the fallback's whole purpose is to never come back empty.
+        /// Falls back to members of ANY role when the role itself is unrepresented, which is what keeps a wave from coming back
+        /// empty for a family whose members were all authored as elites. The fallback excludes <see cref="NamedBossRole"/>:
+        /// without that a family whose only authored members are its named boss would put a 10 m boss into a trash wave.
+        /// <paramref name="strictRole"/> true (no caller passes it) declines instead of taking the any-role escape.
         /// </summary>
-        private static List<FamilyMember> SelectPool(IReadOnlyList<FamilyMember> members, LevelBand band,
-            int role, bool strictRole)
+        private static List<FamilyMember> SelectPool(IReadOnlyList<FamilyMember> members, int role, bool strictRole)
         {
             var pool = members.Where(m => m != null && m.Role == role).ToList();
 
-            if (pool.Count == 0)
-            {
-                if (strictRole)
-                    return pool;
-
+            if (pool.Count == 0 && !strictRole)
                 pool = members.Where(m => m != null && m.Role != NamedBossRole).ToList();
-            }
 
-            if (pool.Count == 0)
-                return pool;
-
-            var inBand = pool.Where(m => band.Contains(m.Level)).ToList();
-
-            if (inBand.Count > 0)
-                return inBand;
-
-            var centre = band.Centre;
-            var nearest = pool.Min(m => Math.Abs(m.Level - centre));
-
-            return pool.Where(m => Math.Abs(m.Level - centre) == nearest).ToList();
+            return pool;
         }
 
         /// <summary>
         /// The champion pick for <paramref name="member"/>, carrying its band uplift level against the p90
         /// slot level (<see cref="WavePick.TrashUplift"/> explains the rule) when the dial is on.
         /// </summary>
-        private static ChampionPick WithUplift(FamilyMember member, bool synthetic, int p90Level)
+        private static ChampionPick WithUplift(FamilyMember member, bool synthetic, AudienceEstimate est)
         {
             var uplift = SanitizeUplift(UpliftDialSource());
-            var level = ConsideredLevel(p90Level);
+            var level = ConsideredLevel(est.P90Level);
+
+            // An audience moved from 400 or below stays on the 400 rules (the finale offset); see AudienceEstimate.MovedFromP90.
+            if (MovedFromLegacyAudience(est))
+                level = Math.Min(level, LegacyBandCeiling);
 
             var upliftLevel = uplift.Enabled ? UpliftLevelFor(member.Level, level, TrashBand(level).Low) : 0;
 
             return new ChampionPick(member.Wcid, synthetic, upliftLevel, level);
         }
+
+        /// <summary>True when <paramref name="est"/> was moved by an offset from a p90 at or below <see cref="LegacyBandCeiling"/>.</summary>
+        private static bool MovedFromLegacyAudience(AudienceEstimate est) => est.MovedFromP90 > 0 && est.MovedFromP90 <= LegacyBandCeiling;
 
         private static FamilyMember HighestMember(List<FamilyMember> members)
         {

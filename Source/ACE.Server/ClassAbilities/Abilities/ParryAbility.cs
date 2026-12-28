@@ -10,9 +10,11 @@ namespace ACE.Server.ClassAbilities.Abilities
     /// <summary>
     /// Rogue T2 game-changer: a chance to fully negate an incoming melee hit (8/16/24% by rank), pooled
     /// with Shield Block into one combined avoidance roll (capped, see ClassAbilityAvoidance). The negate
-    /// chance scales with Deception (a parry is a feint). Parried hits do NOT trigger Thorns, but DO feed
-    /// the Rogue's Riposte counter. (The Vanguard's Shield Check used to convert a parry into a scaled
-    /// Thorns reflect; it was retired on 2026-09-12, so nothing converts one now.)
+    /// chance scales with Deception (a parry is a feint). Parried hits trigger Thorns at full strength, the
+    /// same as a blocked hit (owner decision 2026-12-17; Thorns still needs a shield held, so a parry with no
+    /// shield reflects nothing), and DO feed the Rogue's Riposte counter. (The Vanguard's Shield Check used to
+    /// convert a parry into a SCALED Thorns reflect; it was retired on 2026-09-12 and a parry reflected nothing
+    /// until the 2026-12-17 decision.)
     ///
     /// Bespoke: the chance is read in Player.RollClassAbilityAvoidance (before the evade roll), not through
     /// a standard combat hook. Carries IPassiveStatAbility.
@@ -30,7 +32,7 @@ namespace ACE.Server.ClassAbilities.Abilities
             // class_ability_avoidance_cap. The leading article is {An}, chosen from the rendered per-rank value, so a retune
             // to 10% reads "A 10%" and the default 8% still reads "An 8%".
             DescriptionTemplate = "Gives you a chance to fully block an incoming melee hit. It shares a " +
-                          "{v:class_ability_avoidance_cap|pct}% cap with Shield Block.",
+                          "{v:class_ability_avoidance_cap|pct}% cap with Shield Block. Parried hits also trigger Thorns, which needs a shield.",
             RankTailTemplate = "+{per:class_ability_parry_percent_per_rank|pct}% chance",
             MaxRank = 3,
             CostPerRank = new[] { 1, 1, 1 },

@@ -1,21 +1,33 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
+using ACE.DatLoader;
+using ACE.DatLoader.Entity;
+using ACE.DatLoader.FileTypes;
 using ACE.Entity.Enum;
 using ACE.Entity.Enum.Properties;
+using ACE.Entity.Models;
 using ACE.Server.Entity;
 using ACE.Server.Pvp.Rules;
 using ACE.Server.Tests.KnotLoot;
 using ACE.Server.WorldObjects;
+
+using DbSpell = ACE.Database.Models.World.Spell;
 
 namespace ACE.Server.Tests
 {
     /// <summary>
     /// CLOAK MANTLE Proc Amplifier: a cloak carrying PropertyFloat.CloakProcAmplifier multiplies its existing proc's
     /// magnitude. Covers the flat damage reduction (Cloak.GetDamageReductionAmount), the self-buff / Shroud
-    /// StatModValue (Cloak.ProcStatModValue and its refresh), and pins the war/void projectile hook by source scan.
+    /// StatModValue (Cloak.ProcStatModValue and its refresh), the longer duration of a multiplicative proc
+    /// (Cloak.ProcDurationFactor, driven through the real EnchantmentManager), and pins the war/void projectile hook by
+    /// source scan.
     /// </summary>
     [TestClass]
     public class CloakProcAmplifierTests
@@ -24,6 +36,10 @@ namespace ACE.Server.Tests
 
         private Func<PvpRuleDials> savedDialSource;
         private Func<Player, Player, bool> savedArenaScope;
+
+        // a Player caster's class-ability lookup (Malediction, in the enchantment build) reads this key; Cleanup leaves
+        // its shipped default behind
+        private const string ClassAbilitiesKey = "class_abilities_enabled";
 
         [TestInitialize]
         public void Setup()
@@ -37,6 +53,7 @@ namespace ACE.Server.Tests
         {
             PvpRuleTunables.DialSource = savedDialSource;
             PvpClassifier.ArenaScopeSource = savedArenaScope;
+            ACE.Server.Managers.PropertyManager.ModifyBool(ClassAbilitiesKey, true);
         }
 
         private static WorldObject Cloak(double? amplifier, int? reductionStamp = null, uint procSpell = CloakedInSkill, double? procStamp = null)
@@ -159,36 +176,241 @@ namespace ACE.Server.Tests
         private const EnchantmentTypeFlags ShroudType = EnchantmentTypeFlags.Multiplicative | EnchantmentTypeFlags.Skill;
 
         [TestMethod]
-        public void ProcStatMod_MultiplicativeShroud_RaisesTheValueToTheFactor_NeverAboveBase()
+        public void ProcStatMod_MultiplicativeShroud_KeepsTheSpellsValueAtAnyAmplifier()
         {
             var shroud = (uint)SpellId.CloakMagicDLower;
 
-            Assert.AreEqual(0.25f, ACE.Server.Entity.Cloak.ProcStatModValue(Cloak(1.0, procSpell: shroud), shroud, 0.5f, statModType: ShroudType), 1e-6f, "0.5 ^ 2 at +100%");
-            Assert.AreEqual(0.125f, ACE.Server.Entity.Cloak.ProcStatModValue(Cloak(2.0, procSpell: shroud), shroud, 0.5f, statModType: ShroudType), 1e-6f, "0.5 ^ 3 at +200%");
+            foreach (var amp in new[] { 0.5, 1.0, 2.0, 5.0 })
+                Assert.AreEqual(0.5f, ACE.Server.Entity.Cloak.ProcStatModValue(Cloak(amp, procSpell: shroud), shroud, 0.5f, statModType: ShroudType), $"amp {amp}");
 
-            for (var amp = 0.01; amp <= 5.0; amp += 0.07)
-                Assert.IsTrue(ACE.Server.Entity.Cloak.ProcStatModValue(Cloak(amp, procSpell: shroud), shroud, 0.5f, statModType: ShroudType) <= 0.5f, $"a debuff must never weaken or turn into a buff, amp {amp}");
+            Assert.AreEqual(3f, ACE.Server.Entity.Cloak.ProcStatModValue(Cloak(1.0, procSpell: shroud), shroud, 3f, statModType: EnchantmentTypeFlags.Multiplicative), "a multiplicative value above 1 too");
 
-            // control: the additive rule applied to the same 0.5 would give 1.0 (a no-op) and 1.5 (a buff)
+            // control: the additive rule applied to the same 0.5 gives 1.0, so the stat-mod type is what holds it
             Assert.AreEqual(1.0f, ACE.Server.Entity.Cloak.ProcStatModValue(Cloak(1.0, procSpell: shroud), shroud, 0.5f), 1e-6f, "no stat-mod type passed = additive rule");
         }
 
         [TestMethod]
-        public void ProcStatMod_MultiplicativeAboveOne_UsesTheSamePower()
-            => Assert.AreEqual(9f, ACE.Server.Entity.Cloak.ProcStatModValue(Cloak(1.0, procSpell: (uint)SpellId.CloakMagicDLower), (uint)SpellId.CloakMagicDLower, 3f, statModType: EnchantmentTypeFlags.Multiplicative), 1e-4f, "3 ^ 2 (not 3 x 2)");
+        public void ProcDurationFactor_OnlyACloaksOwnMultiplicativeProc_InPve()
+        {
+            var shroud = (uint)SpellId.CloakMagicDLower;
+            var cloak = Cloak(0.5, procSpell: shroud);
+
+            Assert.AreEqual(1.5, ACE.Server.Entity.Cloak.ProcDurationFactor(cloak, shroud, false, ShroudType), 1e-9);
+            Assert.AreEqual(2.0, ACE.Server.Entity.Cloak.ProcDurationFactor(Cloak(1.0, procSpell: shroud), shroud, false, ShroudType), 1e-9);
+
+            Assert.AreEqual(1.0, ACE.Server.Entity.Cloak.ProcDurationFactor(cloak, shroud, true, ShroudType), "PvP");
+            Assert.AreEqual(1.0, ACE.Server.Entity.Cloak.ProcDurationFactor(cloak, shroud, false, EnchantmentTypeFlags.Skill), "additive");
+            Assert.AreEqual(1.0, ACE.Server.Entity.Cloak.ProcDurationFactor(cloak, (uint)SpellId.CloakMeleeDLower, false, ShroudType), "not this cloak's ProcSpell");
+            Assert.AreEqual(1.0, ACE.Server.Entity.Cloak.ProcDurationFactor(Cloak(null, procSpell: shroud), shroud, false, ShroudType), "no amplifier");
+            Assert.AreEqual(1.0, ACE.Server.Entity.Cloak.ProcDurationFactor(null, shroud, false, ShroudType), "no item");
+            Assert.AreEqual(1.0, ACE.Server.Entity.Cloak.ProcDurationFactor(NonCloak(shroud, 0.5), shroud, false, ShroudType), "not a cloak");
+        }
+
+        private static WorldObject NonCloak(uint procSpell, double amplifier)
+        {
+            var item = UpgradedCloakTestItems.Item(cloak: false);
+            item.ProcSpell = procSpell;
+            item.SetProperty(PropertyFloat.CloakProcAmplifier, amplifier);
+            return item;
+        }
+
+        // ---- what the target actually receives: the real EnchantmentManager, both duration sites ----------------
 
         [TestMethod]
-        public void AmplifyStatMod_Guards_ReturnTheValueUnchanged()
+        public void Shroud_ProcLandsAtSpellStrength_AndLastsLonger()
         {
-            var m = EnchantmentTypeFlags.Multiplicative;
+            WithSpell(ShroudSpell(), spell =>
+            {
+                foreach (var (amp, seconds) in new[] { (0.5, 30.0), (1.0, 40.0), (2.0, 60.0) })
+                {
+                    var wearer = TestCreatures.CreateDefender();
+                    var target = TestCreatures.CreateDefender();
 
-            Assert.AreEqual(0f, ACE.Server.Entity.Cloak.AmplifyStatMod(0f, 2.0, m));
-            Assert.AreEqual(-0.5f, ACE.Server.Entity.Cloak.AmplifyStatMod(-0.5f, 2.0, m));
-            Assert.IsTrue(float.IsNaN(ACE.Server.Entity.Cloak.AmplifyStatMod(float.NaN, 2.0, m)));
-            Assert.IsTrue(float.IsPositiveInfinity(ACE.Server.Entity.Cloak.AmplifyStatMod(float.PositiveInfinity, 2.0, m)));
-            Assert.AreEqual(0.5f, ACE.Server.Entity.Cloak.AmplifyStatMod(0.5f, 1.0, m), "factor 1 (PvP, no amplifier)");
-            Assert.AreEqual(0.5f, ACE.Server.Entity.Cloak.AmplifyStatMod(0.5f, 0.5, m), "factor below 1");
-            Assert.AreEqual(0.5f, ACE.Server.Entity.Cloak.AmplifyStatMod(0.5f, double.NaN, m));
+                    // the path a landing Shroud projectile takes (SpellProjectile.OnCollideObject)
+                    wearer.CreateEnchantment(target, wearer, Cloak(amp, procSpell: spell.Id), spell, false, true);
+
+                    var entry = Only(target, spell);
+                    Assert.AreEqual(0.5f, entry.StatModValue, $"amp {amp}");
+                    Assert.AreEqual(seconds, entry.Duration, 1e-9, $"amp {amp}");
+                }
+            });
+        }
+
+        [TestMethod]
+        public void Shroud_Refresh_SetsTheAmplifiedDurationOnce()
+        {
+            WithSpell(ShroudSpell(), spell =>
+            {
+                var wearer = TestCreatures.CreateDefender();
+                var target = TestCreatures.CreateDefender();
+                var cloak = Cloak(1.0, procSpell: spell.Id);
+
+                wearer.CreateEnchantment(target, wearer, cloak, spell, false, true);
+                Only(target, spell).StartTime = -30;   // 30 of the 40 seconds have passed
+
+                for (var i = 0; i < 3; i++)
+                {
+                    wearer.CreateEnchantment(target, wearer, cloak, spell, false, true);
+
+                    var entry = Only(target, spell);
+                    Assert.AreEqual(0.0, entry.StartTime, $"refresh {i}: restarted");
+                    Assert.AreEqual(40.0, entry.Duration, 1e-9, $"refresh {i}: amplified once, never compounded");
+                    Assert.AreEqual(0.5f, entry.StatModValue, $"refresh {i}");
+                }
+            });
+        }
+
+        [TestMethod]
+        public void Shroud_Refresh_DoesNotKeepADeeperValue()
+        {
+            WithSpell(ShroudSpell(), spell =>
+            {
+                var wearer = TestCreatures.CreateDefender();
+                var target = TestCreatures.CreateDefender();
+                var cloak = Cloak(1.0, procSpell: spell.Id);
+
+                wearer.CreateEnchantment(target, wearer, cloak, spell, false, true);
+                Only(target, spell).StatModValue = 0.25f;   // as the v ^ factor rule left it
+
+                wearer.CreateEnchantment(target, wearer, cloak, spell, false, true);
+
+                Assert.AreEqual(0.5f, Only(target, spell).StatModValue);
+            });
+        }
+
+        [TestMethod]
+        public void Shroud_PvpPair_KeepsSpellStrengthAndDuration_OnBuildAndRefresh()
+        {
+            PvpClassifier.ArenaScopeSource = (x, y) => false;
+
+            // the seeded players carry no quest registry, so keep the class-ability lookup from reading one
+            ACE.Server.Managers.PropertyManager.ModifyBool(ClassAbilitiesKey, false);
+
+            WithSpell(ShroudSpell(), spell =>
+            {
+                var wearer = ACE.Server.Tests.Pvp.PvpTemplatePlayerTests.SeededPlayer();
+                var target = ACE.Server.Tests.Pvp.PvpTemplatePlayerTests.SeededPlayer();
+                var cloak = Cloak(1.0, procSpell: spell.Id);
+
+                Assert.IsTrue(PvpClassifier.IsPvp(wearer, target), "control: the pair classifies as PvP");
+
+                var built = target.EnchantmentManager.Add(spell, wearer, cloak).Enchantment;
+                Assert.AreEqual(0.5f, built.StatModValue);
+                Assert.AreEqual(20.0, built.Duration, 1e-9);
+
+                Only(target, spell).StartTime = -15;
+                target.EnchantmentManager.Add(spell, wearer, cloak);
+
+                var refreshed = Only(target, spell);
+                Assert.AreEqual(0.0, refreshed.StartTime);
+                Assert.AreEqual(20.0, refreshed.Duration, 1e-9);
+            });
+        }
+
+        [TestMethod]
+        public void Shroud_FromAnythingButTheCloaksOwnProc_KeepsItsDuration()
+        {
+            WithSpell(ShroudSpell(), spell =>
+            {
+                var sources = new (string Name, WorldObject Item)[]
+                {
+                    ("no item at all", null),
+                    ("a non-cloak with the same ProcSpell and an amplifier", NonCloak(spell.Id, 1.0)),
+                    ("an amplified cloak whose ProcSpell is another Shroud", Cloak(1.0, procSpell: (uint)SpellId.CloakMeleeDLower)),
+                };
+
+                foreach (var source in sources)
+                {
+                    var wearer = TestCreatures.CreateDefender();
+                    var target = TestCreatures.CreateDefender();
+
+                    var built = target.EnchantmentManager.Add(spell, wearer, source.Item).Enchantment;
+                    Assert.AreEqual(20.0, built.Duration, 1e-9, "build: " + source.Name);
+
+                    Only(target, spell).StartTime = -15;
+                    target.EnchantmentManager.Add(spell, wearer, source.Item);
+                    Assert.AreEqual(20.0, Only(target, spell).Duration, 1e-9, "refresh: " + source.Name);
+                }
+            });
+        }
+
+        [TestMethod]
+        public void CloakedInSkill_Additive_IsStrongerAndKeepsItsDuration()
+        {
+            var additive = FakeSpell(CloakedInSkill, EnchantmentTypeFlags.Skill | EnchantmentTypeFlags.Additive, 20f);
+
+            WithSpell(additive, spell =>
+            {
+                var wearer = TestCreatures.CreateDefender();
+                var cloak = Cloak(1.0);
+
+                var built = wearer.EnchantmentManager.Add(spell, wearer, cloak).Enchantment;
+                Assert.AreEqual(40f, built.StatModValue);
+                Assert.AreEqual(20.0, built.Duration, 1e-9);
+
+                Only(wearer, spell).StartTime = -15;
+                wearer.EnchantmentManager.Add(spell, wearer, cloak);
+
+                var refreshed = Only(wearer, spell);
+                Assert.AreEqual(40f, refreshed.StatModValue);
+                Assert.AreEqual(20.0, refreshed.Duration, 1e-9);
+            });
+        }
+
+        private static PropertiesEnchantmentRegistry Only(WorldObject target, Spell spell)
+            => target.Biota.PropertiesEnchantmentRegistry.Single(e => e.SpellId == (int)spell.Id);
+
+        /// <summary>Shroud of Darkness (Magic) as the dat and world database ship it: 0.5 multiplicative, 20 s.</summary>
+        private static Spell ShroudSpell()
+            => FakeSpell((uint)SpellId.CloakMagicDLower, ShroudType | EnchantmentTypeFlags.SingleStat, 0.5f);
+
+        private static Spell FakeSpell(uint id, EnchantmentTypeFlags type, float value)
+        {
+            var spellBase = (SpellBase)RuntimeHelpers.GetUninitializedObject(typeof(SpellBase));
+
+            SetBackingField(spellBase, "Name", "Test Cloak Proc");
+            SetBackingField(spellBase, "School", MagicSchool.CreatureEnchantment);
+            SetBackingField(spellBase, "Category", (SpellCategory)id);
+            SetBackingField(spellBase, "MetaSpellId", id);
+            SetBackingField(spellBase, "MetaSpellType", SpellType.EnchantmentProjectile);
+            SetBackingField(spellBase, "Power", 1u);
+
+            var spell = (Spell)RuntimeHelpers.GetUninitializedObject(typeof(Spell));
+            spell._spellBase = spellBase;
+            spell._spell = new DbSpell { StatModType = (uint)type, StatModKey = (uint)Skill.MagicDefense, StatModVal = value, DotDuration = 20 };
+            return spell;
+        }
+
+        /// <summary>
+        /// A refresh builds the existing entry's Spell by id from the dat spell table, which this process has not loaded
+        /// (CI has no dats). Stand in a table holding just this spell, and put back whatever was there.
+        /// </summary>
+        private static void WithSpell(Spell spell, Action<Spell> body)
+        {
+            var table = new SpellTable();
+            table.Spells[spell.Id] = spell._spellBase;
+
+            var stub = (PortalDatDatabase)RuntimeHelpers.GetUninitializedObject(typeof(PortalDatDatabase));
+            SetBackingField(stub, "SpellTable", table);
+
+            var portalDat = typeof(DatManager).GetProperty(nameof(DatManager.PortalDat), BindingFlags.Public | BindingFlags.Static);
+            var previous = DatManager.PortalDat;
+            portalDat.SetValue(null, stub);
+            try
+            {
+                body(spell);
+            }
+            finally
+            {
+                portalDat.SetValue(null, previous);
+            }
+        }
+
+        private static void SetBackingField(object target, string property, object value)
+        {
+            var field = target.GetType().GetField($"<{property}>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance);
+            Assert.IsNotNull(field, $"{target.GetType().Name}.<{property}>k__BackingField was not found by reflection");
+            field.SetValue(target, value);
         }
 
         [TestMethod]
@@ -206,18 +428,12 @@ namespace ACE.Server.Tests
             Assert.AreEqual(40f, ACE.Server.Entity.Cloak.RefreshedProcStatModValue(cloak, CloakedInSkill, 40f, 20f, statModType: EnchantmentTypeFlags.Skill));
             Assert.AreEqual(40f, ACE.Server.Entity.Cloak.RefreshedProcStatModValue(cloak, CloakedInSkill, 20f, 20f, statModType: EnchantmentTypeFlags.Skill));
 
-            // FORWARD-COMPATIBILITY PIN, not a production path: no multiplicative spell is a Cloaked in Skill refresh today
-            // (the refresh guard recomputes only CloakAllSkill, which is additive). This synthetic case pins that, if one ever
-            // is, the guard applies the same rule as the build and lands on the build value from any starting value.
-            var multi = Cloak(2.0);
-            var built = ACE.Server.Entity.Cloak.ProcStatModValue(multi, CloakedInSkill, 0.5f, statModType: ShroudType);
-            Assert.AreEqual(0.125f, built, 1e-6f);
-            Assert.AreEqual(built, ACE.Server.Entity.Cloak.RefreshedProcStatModValue(multi, CloakedInSkill, built, 0.5f, statModType: ShroudType), 1e-6f, "refresh of an amplified value does not compound");
-            Assert.AreEqual(built, ACE.Server.Entity.Cloak.RefreshedProcStatModValue(multi, CloakedInSkill, 0.5f, 0.5f, statModType: ShroudType), 1e-6f, "refresh of an unamplified value rises to the same");
-
-            // a real Shroud refresh (not Cloaked in Skill) keeps the value its build already amplified
+            // a Shroud (multiplicative) refresh goes back to the spell's value, never keeping a deeper one
             var shroud = (uint)SpellId.CloakMagicDLower;
-            Assert.AreEqual(0.125f, ACE.Server.Entity.Cloak.RefreshedProcStatModValue(Cloak(2.0, procSpell: shroud), shroud, 0.125f, 0.5f, statModType: ShroudType));
+            Assert.AreEqual(0.5f, ACE.Server.Entity.Cloak.RefreshedProcStatModValue(Cloak(2.0, procSpell: shroud), shroud, 0.125f, 0.5f, statModType: ShroudType));
+
+            // control: a multiplicative spell that is not this cloak's proc keeps what it has
+            Assert.AreEqual(0.125f, ACE.Server.Entity.Cloak.RefreshedProcStatModValue(Cloak(2.0), shroud, 0.125f, 0.5f, statModType: ShroudType));
         }
 
         [TestMethod]

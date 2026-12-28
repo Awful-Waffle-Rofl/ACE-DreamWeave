@@ -203,6 +203,8 @@ namespace ACE.Server.Managers
                     player.CharacterChangesDetected = true;
 
                     player.ContractManager.NotifyOfQuestUpdate(quest.QuestName);
+                    player.QuestStatus?.OnQuestChanged(quest.QuestName);
+                    player.OnQuestTrackerStamp(quest.QuestName);
 
                     // a brand new registry row is worth a quest stamp - only here, never on the update path
                     // (see Player_QuestStamps)
@@ -246,6 +248,8 @@ namespace ACE.Server.Managers
                     player.CharacterChangesDetected = true;
 
                     player.ContractManager.NotifyOfQuestUpdate(quest.QuestName);
+                    player.QuestStatus?.OnQuestChanged(quest.QuestName);
+                    player.OnQuestTrackerStamp(quest.QuestName);
                 }
 
                 // The SINGLE owner of the ladder's repeat payout, for every clearing path: the D1/D2 emote
@@ -319,6 +323,8 @@ namespace ACE.Server.Managers
                     player.CharacterChangesDetected = true;
 
                     player.ContractManager.NotifyOfQuestUpdate(quest.QuestName);
+                    player.QuestStatus?.OnQuestChanged(quest.QuestName);
+                    player.OnQuestTrackerStamp(quest.QuestName);
 
                     // A brand new registry row is worth a quest stamp, and this path announces it like any
                     // other first-time stamp. This looks like a silent bookkeeping path but is not: retail
@@ -360,6 +366,8 @@ namespace ACE.Server.Managers
                     player.CharacterChangesDetected = true;
 
                     player.ContractManager.NotifyOfQuestUpdate(quest.QuestName);
+                    player.QuestStatus?.OnQuestChanged(quest.QuestName);
+                    player.OnQuestTrackerStamp(quest.QuestName);
                 }
             }
         }
@@ -501,6 +509,8 @@ namespace ACE.Server.Managers
                 {
                     player.CharacterChangesDetected = true;
                     player.ContractManager.NotifyOfQuestUpdate(existing.QuestName);
+                    player.QuestStatus?.OnQuestChanged(existing.QuestName);
+                    player.OnQuestTrackerStamp(existing.QuestName);
                 }
             }
         }
@@ -522,7 +532,11 @@ namespace ACE.Server.Managers
                     player.CharacterChangesDetected = true;
 
                     player.ContractManager.NotifyOfQuestUpdate(questName);
+                    player.QuestStatus?.OnQuestChanged(questName);
+                    player.OnQuestTrackerStamp(questName);
                 }
+
+                player.ClearQuestPins(questName);
             }
             else
             {
@@ -551,7 +565,11 @@ namespace ACE.Server.Managers
 
                     foreach (var questName in questNamesErased)
                         player.ContractManager.NotifyOfQuestUpdate(questName);
+                    player.QuestStatus?.OnQuestsChanged(questNamesErased);
+                    player.QuestTracker?.OnQuestsChanged(questNamesErased);
                 }
+
+                player.ClearQuestPins(null);
             }
             else
             {
@@ -870,6 +888,9 @@ namespace ACE.Server.Managers
             var msg = BuildKillTaskMessage(playerQuest.NumTimesCompleted, killedCreature.GetPluralName(), quest.MaxSolves, IsMaxSolves(questName));
 
             player.Session.Network.EnqueueSend(new GameMessageSystemChat(msg, ChatMessageType.Broadcast));
+
+            // Web kill task list: a counter no quest guide reads still gets a row (the feed ignores the others, which the stamp hook covers).
+            player.QuestTracker?.OnLooseKillCount(questName, killedCreature.Name, playerQuest.NumTimesCompleted, quest.MaxSolves);
 
             // Bluespire ladder (WaffleACE): this method pays NOTHING itself. Both of a rung's payouts were
             // already decided inside the Update call that ApplyKillStamp's Stamp made - Created by Update's

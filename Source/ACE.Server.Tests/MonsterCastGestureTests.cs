@@ -105,7 +105,8 @@ namespace ACE.Server.Tests
 
             foreach (var statement in new[]
             {
-                "var castMotion = MonsterCastGesture.Select(MotionTableId, castSpellLength);",
+                "var castMotion = MonsterCastGesture.Resolve(MotionTableId, castSpellLength,",
+                "m => MotionTable.GetAnimationLength(MotionTableId, CurrentMotionState.Stance, m, PreCastSpeed));",
                 "var motion = new Motion(this, castMotion, PreCastSpeed);",
                 "CurrentMotionState = motion;",
                 "EnqueueBroadcastMotion(motion);",
@@ -113,6 +114,125 @@ namespace ACE.Server.Tests
                 "m => MotionTable.GetAnimationLength(MotionTableId, CurrentMotionState.Stance, m, PreCastSpeed));",
             })
                 StringAssert.Contains(body, statement);
+        }
+
+        // ---- talisman layer: a table that has the stance but no CastSpell in it (Aun Hivebound Shaman, Magic stance, 0x090000C0) ----
+
+        private const uint TumerokTable = 0x090000C0;
+
+        // tables whose Magic stance has no CastSpell but does carry the talisman gestures (measured from client_portal.dat, 2026-12-10)
+        private static readonly uint[] MagicStanceTablesWithoutCastSpell = { 0x0900000A, 0x0900008D, 0x090000C0, 0x090000F7 };
+
+        [TestMethod]
+        public void Resolve_keeps_CastSpell_when_the_stance_plays_it()
+        {
+            Assert.AreEqual(MotionCommand.CastSpell, MonsterCastGesture.Resolve(TumerokTable, 1.04f, m => throw new AssertFailedException("lookup must not run when CastSpell plays")));
+        }
+
+        [TestMethod]
+        public void Resolve_borrows_the_first_talisman_gesture_the_stance_can_play()
+        {
+            var playable = new[] { MotionCommand.MagicClap, MotionCommand.MagicPray };
+
+            var picked = MonsterCastGesture.Resolve(TumerokTable, 0.0f, m => playable.Contains(m) ? 0.4f : 0.0f);
+
+            Assert.AreEqual(MotionCommand.MagicClap, picked, "MagicClap precedes MagicPray in the preference order");
+        }
+
+        [TestMethod]
+        public void Resolve_prefers_MagicHarm_when_the_stance_has_every_talisman_gesture()
+        {
+            Assert.AreEqual(MotionCommand.MagicHarm, MonsterCastGesture.Resolve(TumerokTable, 0.0f, m => 0.4f));
+        }
+
+        [TestMethod]
+        public void Resolve_with_no_playable_gesture_is_CastSpell_as_before()
+        {
+            Assert.AreEqual(MotionCommand.CastSpell, MonsterCastGesture.Resolve(TumerokTable, 0.0f, m => 0.0f));
+        }
+
+        [TestMethod]
+        public void Resolve_hand_mapped_table_wins_over_the_talisman_layer()
+        {
+            Assert.AreEqual(MotionCommand.Twitch1, MonsterCastGesture.Resolve(LugianTable, 0.0f, m => 0.4f));
+        }
+
+        [TestMethod]
+        public void TalismanGestures_are_the_dat_talismans_with_no_duplicates()
+        {
+            // the 14 talisman gestures of SpellComponentsTable (probe 2026-12-10); the 15th distinct value in the dat, 0x80000000, is "no gesture"
+            Assert.AreEqual(14, MonsterCastGesture.TalismanGestures.Count);
+            Assert.AreEqual(14, MonsterCastGesture.TalismanGestures.Distinct().Count());
+        }
+
+        [TestMethod]
+        public void PlayableWindups_drops_the_windups_the_stance_cannot_play_and_keeps_order()
+        {
+            var windups = new[] { MotionCommand.MagicPowerUp08Purple, MotionCommand.MagicPowerUp06, MotionCommand.MagicPowerUp04 };
+
+            var kept = MonsterCastGesture.PlayableWindups(windups, m => m == MotionCommand.MagicPowerUp08Purple ? 0.0f : 0.5f);
+
+            CollectionAssert.AreEqual(new[] { MotionCommand.MagicPowerUp06, MotionCommand.MagicPowerUp04 }, kept);
+        }
+
+        [TestMethod]
+        [TestCategory("RequiresDatFiles")]
+        public void Magic_stance_tables_without_CastSpell_resolve_to_a_gesture_that_plays()
+        {
+            RequireDats();
+
+            foreach (var table in MagicStanceTablesWithoutCastSpell)
+            {
+                var castLength = ACE.Server.Physics.Animation.MotionTable.GetAnimationLength(table, MotionStance.Magic, MotionCommand.CastSpell, 2.0f);
+                Assert.AreEqual(0.0f, castLength, $"{table:X8} Magic: CastSpell length (the premise of the fix)");
+
+                var picked = MonsterCastGesture.Resolve(table, castLength, m => ACE.Server.Physics.Animation.MotionTable.GetAnimationLength(table, MotionStance.Magic, m, 2.0f));
+
+                Assert.AreNotEqual(MotionCommand.CastSpell, picked, $"{table:X8} Magic: still CastSpell, so the caster plays nothing");
+                Assert.IsTrue(ACE.Server.Physics.Animation.MotionTable.GetAnimationLength(table, MotionStance.Magic, picked, 2.0f) > 0.0f, $"{table:X8} Magic: {picked} length");
+            }
+        }
+
+        [TestMethod]
+        [TestCategory("RequiresDatFiles")]
+        public void Tumerok_Magic_stance_cannot_play_the_Purple_windup_but_can_play_a_talisman_gesture()
+        {
+            RequireDats();
+
+            Assert.AreEqual(0.0f, ACE.Server.Physics.Animation.MotionTable.GetAnimationLength(TumerokTable, MotionStance.Magic, MotionCommand.MagicPowerUp08Purple, 2.0f), "Purple windup");
+            Assert.IsTrue(ACE.Server.Physics.Animation.MotionTable.GetAnimationLength(TumerokTable, MotionStance.Magic, MotionCommand.MagicRecoilMissile, 2.0f) > 0.0f, "MagicRecoilMissile");
+        }
+
+        [TestMethod]
+        [TestCategory("RequiresDatFiles")]
+        public void Tables_with_CastSpell_in_Magic_stance_are_unchanged()
+        {
+            RequireDats();
+
+            // the newer Aun tables: CastSpell plays in Magic, so the resolver must hand back CastSpell untouched
+            foreach (var table in new uint[] { 0x09000213, 0x09000214, 0x09000001 })
+            {
+                var castLength = ACE.Server.Physics.Animation.MotionTable.GetAnimationLength(table, MotionStance.Magic, MotionCommand.CastSpell, 2.0f);
+                Assert.IsTrue(castLength > 0.0f, $"{table:X8} Magic: CastSpell length");
+                Assert.AreEqual(MotionCommand.CastSpell, MonsterCastGesture.Resolve(table, castLength, m => 1.0f), $"{table:X8}");
+            }
+        }
+
+        [TestMethod]
+        public void PreCastMotion_Human_sends_only_the_windups_the_table_can_play()
+        {
+            var text = File.ReadAllText(Path.Combine(FindSourceDir(), "ACE.Server", "WorldObjects", "Monster_Magic.cs")).Replace("\r\n", "\n");
+
+            var start = text.IndexOf("private float PreCastMotion_Human", StringComparison.Ordinal);
+            Assert.IsTrue(start >= 0, "PreCastMotion_Human not found");
+            var end = text.IndexOf("public void CastSpell(Spell spell)", start, StringComparison.Ordinal);
+            Assert.IsTrue(end > start, "CastSpell not found after PreCastMotion_Human");
+
+            var body = string.Join("\n", text.Substring(start, end - start).Split('\n').Where(l => !l.TrimStart().StartsWith("//")));
+
+            StringAssert.Contains(body, "var windups = MonsterCastGesture.PlayableWindups(CurrentSpell.Formula.WindupGestures,");
+            StringAssert.Contains(body, "foreach (var windupGesture in windups)");
+            Assert.IsFalse(body.Contains("foreach (var windupGesture in CurrentSpell.Formula.WindupGestures)"), "the raw windup list must not be broadcast");
         }
 
         private static string FindSourceDir()

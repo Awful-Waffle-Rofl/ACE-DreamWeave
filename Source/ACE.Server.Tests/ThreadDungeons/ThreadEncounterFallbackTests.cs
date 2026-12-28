@@ -52,7 +52,7 @@ namespace ACE.Server.Tests.ThreadDungeons
             var run = DungeonRun(points, max: 1);
             var candidates = ThreadEncounterPass.BuildCandidates(run);
             var pillar = candidates.Single(c => c.Point.Cell == CellA);
-            var def = store.Types.First(t => t.Kind == DefenseEncounterType.KindName);
+            var def = store.Types.First(t => t.Kind == DefenseEncounterType.KindName && !t.Taut);
 
             Assert.IsNull(defense.RejectPointAmong(def, pillar, candidates, false), "control: the straight-line count alone accepts the point");
             Assert.AreEqual("defense: 0 portal point(s) between 8 and 25 m on the pillar's landblock; 1 needed", defense.RejectPointInRun(def, pillar, candidates, run));

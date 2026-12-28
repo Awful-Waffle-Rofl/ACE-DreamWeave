@@ -195,6 +195,14 @@ namespace ACE.Server.WorldEvents.Objectives
         /// scenery objective), and inside a try/catch at the seam. The default does nothing, so every goal behaves as before.
         /// </summary>
         void OnSourceSpawning(Creature source) { }
+
+        /// <summary>
+        /// Whether this event creature's death counts as run credit: it refreshes the run's last-credit time (the abandon
+        /// and wipe clocks) and feeds the measured throughput. The default, always true, is every goal's behaviour today;
+        /// P4's Battle objective answers !creature.IsBattleDeathUnearned. Read by WorldEvent.OnCreatureDied, inside a
+        /// try/catch (a throw reads as true).
+        /// </summary>
+        bool CountsAsCredit(Creature creature) => true;
     }
 
     /// <summary>

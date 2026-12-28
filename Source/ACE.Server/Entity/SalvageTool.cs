@@ -9,20 +9,23 @@ namespace ACE.Server.Entity
 {
     /// <summary>
     /// A multi-use salvage tool: an item that stands in for a full salvage bag but survives the use, spending
-    /// one of a finite pool of charges instead of being destroyed outright. SIX Hammer items stand in for a
+    /// one of a finite pool of charges instead of being destroyed outright. THIRTEEN Hammer items stand in for a
     /// bag of a real material - Tiger Eye (1001918), Obsidian (1001912), Tourmaline (1001910), Amethyst
-    /// (1001911), Serpentine (1001916) and Green Jade (1008001) - and SalvageForge.MaterialTable is the authoritative
-    /// enumeration of them: the first five have a sealed vendor wrapper (1001913/1001914/1001915/1001917/1001919;
-    /// Green Jade has none), and any code that
-    /// needs "the list of Hammers" must read that dictionary rather than restate the six here.
+    /// (1001911), Serpentine (1001916) and Green Jade (1008001), which fuel fork systems of their own, and the
+    /// retail tinker Hammers Steel (1008850), Iron (1008851), Granite (1008852), Brass (1008853), Mahogany (1008854), Green Garnet
+    /// (1008855) and Velvet (1008856), which stand in
+    /// for their bag on the shared retail recipe path (RetailTinkerHammer) - and SalvageForge.MaterialTable is the
+    /// authoritative enumeration of them: the first five have a sealed vendor wrapper
+    /// (1001913/1001914/1001915/1001917/1001919; Green Jade and the retail tinker Hammers have none), and any code that
+    /// needs "the list of Hammers" must read that dictionary rather than restate the thirteen here.
     ///
-    /// A SEVENTH weenie carries SalvageToolCharges without being one of them: 1001909 Awfully OP Mod Hammer, the
+    /// One more weenie carries SalvageToolCharges without being one of the thirteen: 1001909 Awfully OP Mod Hammer, the
     /// alpha-test maximizer, has capacity 100 and NO MaterialType at all. Every consumer that matches on
     /// MaterialType therefore skips it for free, which is why it needs no exclusion anywhere - see
     /// SalvageForge.IsEligibleHammer. It is also Attuned and Bonded, so it never reaches a vault or a trade.
     ///
     /// The Hollow Hammer (1002650) is NOT a carrier at all: no MaterialType, no Structure, no
-    /// SalvageToolCharges. It is the crafting tool used to forge one of the six.
+    /// SalvageToolCharges. It is the crafting tool used to forge any MaterialTable row's Hammer.
     ///
     /// THE CHARGE COUNT LIVES ON PropertyInt.Structure, and MaxStructure is the tool's capacity. That is the
     /// whole reason the split is shaped this way: Structure/MaxStructure is what the CLIENT draws its own green
@@ -37,7 +40,8 @@ namespace ACE.Server.Entity
     /// Structure is a FRACTION of one unit of salvage and both managers require it to be complete, while a
     /// tool's Structure is a COUNT of whole applications and 7 of 10 is perfectly usable. So
     /// EquipmentModManager and WeaponModManager each carry ONE explicit allowance at their fullness gate,
-    /// expressed through <see cref="HasUsableCharge"/> so the rule lives in exactly one place. The partial-bag
+    /// expressed through <see cref="HasUsableCharge"/> so the rule lives in exactly one place (the retail recipe
+    /// path's allowance is RetailTinkerHammer.ReplacesRequirement, on the same rule). The partial-bag
     /// refusal itself is untouched, and 9035 is what keeps the two cases apart.
     ///
     /// ItemType.TinkeringTool was tried on 2026-08-01 so a vendor could stock a Hammer directly, and reverted

@@ -603,8 +603,14 @@ namespace ACE.Server.Tests
                     GrantedAt = DateTime.UtcNow,
                 });
 
-                // Widen every world-layer call so an unserialized store would overlap.
-                world.CallDelayMs = 5;
+                // Widen every world-layer call so an unserialized store would overlap. One millisecond is enough: the
+                // two tasks are released by the Barrier within microseconds of each other, so an unserialized store
+                // overlaps them on the first call (removing the store's serialization fails within the first two
+                // iterations, every run: iteration 0 in 10 of 10 runs for one mutation, iteration 1 in 8 of 8 for
+                // another, so keep the loop).
+                // 5 ms made the serialized run 0.4 s on a many-core box, 1.9 s pinned to 2 cores, and 4.1 s once on a
+                // CI runner against the 4 s per-test ceiling, with nothing more to catch.
+                world.CallDelayMs = 1;
 
                 var store = NewStore();
 

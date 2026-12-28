@@ -73,6 +73,10 @@ namespace ACE.Server.ThreadDungeons
         public IReadOnlyList<uint> WispWcids { get; init; } = GolemEncounterType.DefaultWispWcids;
 
         public int Rounds { get; init; } = 3;
+
+        /// <summary>Prize rolls per winner (config "prizeRolls", 1 to 4); a Taut row pays 2.</summary>
+        public int PrizeRolls { get; init; } = 1;
+
         public double RoundSeconds { get; init; } = 30.0;
 
         /// <summary>The plate skin's metal. CopperBronze is baked into the weenies; another value replaces the palette rows at creation.</summary>
@@ -632,8 +636,12 @@ namespace ACE.Server.ThreadDungeons
                 || !TryClampedNumber(config, "heightTolerance", d.HeightTolerance, GolemConfig.MinHeightTolerance, GolemConfig.MaxHeightTolerance, problems, out var tolerance, out error))
                 return null;
 
+            if (!ThreadEncounterPrize.TryReadPrizeRolls(config, d.PrizeRolls, 1, out var prizeRolls, out error))
+                return null;
+
             return new GolemConfig
             {
+                PrizeRolls = prizeRolls,
                 DormantWcid = dormant,
                 GolemWcid = golem,
                 WispWcids = wisps,
@@ -1009,18 +1017,6 @@ namespace ACE.Server.ThreadDungeons
         /// <summary>The distinct picked buffs in bank order: the aura cycles through their colours. Pure.</summary>
         public static IReadOnlyList<GolemBuff> AuraOrder(IReadOnlyList<int> counts)
             => Enumerable.Range(0, BankSize).Where(i => counts != null && i < counts.Count && counts[i] > 0).Select(i => (GolemBuff)i).ToList();
-
-        /// <summary>Grants once per winner in <paramref name="winners"/>; returns how many grants were accepted. Pure over <paramref name="grant"/>.</summary>
-        internal static int GrantToAll<T>(IEnumerable<T> winners, Func<T, bool> grant)
-        {
-            var granted = 0;
-
-            foreach (var w in winners ?? Enumerable.Empty<T>())
-                if (grant(w))
-                    granted++;
-
-            return granted;
-        }
 
         /// <summary>Is the run (or its encounters) over, or the request released? Then every use and queued action is silent.</summary>
         internal static bool RunOver(ThreadDungeonRun run, GolemState state)
@@ -1629,8 +1625,8 @@ namespace ACE.Server.ThreadDungeons
 
         /// <summary>
         /// THE reward hook, from the run's kill hook (ThreadEncounterPass.OnTrackedCreatureDied) on the dying golem's
-        /// thread: once, for the awakened golem, the death line and one shared encounter prize to every online member
-        /// inside the run at that moment (the Defense rule). The count goes to /dd encounter list.
+        /// thread: once, for the awakened golem, the death line and the row's prizeRolls encounter prize rolls (default 1)
+        /// to every online member inside the run at that moment (the Defense rule, ThreadEncounterPrize.GrantRolls). The count goes to /dd encounter list.
         /// </summary>
         public void OnTrackedCreatureDied(ThreadEncounterInstance instance, Creature creature)
         {
@@ -1644,11 +1640,15 @@ namespace ACE.Server.ThreadDungeons
 
             SendAll(run, DeathLine);
 
-            var granted = GrantToAll(MembersInside(run), winner => GrantPrize(run, winner, KindName));
+            var granted = PayWinners(instance, state);
 
             run.RecordEncounterOutcome($"{instance}: the golem fell; {granted} prize(s) granted");
             log.Info($"[DYNDUNGEON] {run} {instance} golem fell; {granted} prize(s) granted");
         }
+
+        /// <summary>Pays every member inside the run the row's prizeRolls prize rolls. Returns the rolls granted.</summary>
+        internal static int PayWinners(ThreadEncounterInstance instance, GolemState state)
+            => ThreadEncounterPrize.GrantRolls(instance, MembersInside(instance.Run), state?.Config?.PrizeRolls ?? 1, winner => GrantPrize(instance.Run, winner, KindName));
 
         // ---- messages and ground --------------------------------------------------------------------------------
 

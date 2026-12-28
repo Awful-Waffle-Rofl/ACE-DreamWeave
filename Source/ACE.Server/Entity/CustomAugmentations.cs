@@ -147,6 +147,17 @@ namespace ACE.Server.Entity
         }
 
         /// <summary>
+        /// <see cref="HasSpellDurationAug(int, int)"/> for a caster who may also hold a quest stamp milestone duration bonus
+        /// (the fraction from Player.QuestStampBuffDurationBonus, already kill-switch gated). A milestone-only caster must pass
+        /// the guard too, or the whole term is skipped and the bonus is dead - the same trap the custom augmentation fixed.
+        /// At a zero (or non-finite or negative) bonus this is exactly the two-argument form.
+        /// </summary>
+        public static bool HasSpellDurationAug(int retailAugs, int customAugs, double milestoneBonus)
+        {
+            return HasSpellDurationAug(retailAugs, customAugs) || (double.IsFinite(milestoneBonus) && milestoneBonus > 0);
+        }
+
+        /// <summary>
         /// The spell duration multiplier for a caster holding retailAugs retail spell-duration augmentations
         /// and customAugs Custom Dreamweave ones: 1 + retail*0.2 + custom*perCustomAug.
         ///
@@ -159,7 +170,19 @@ namespace ACE.Server.Entity
         /// below 1.0 for the same reason.
         /// </summary>
         public static float SpellDurationMultiplier(int retailAugs, int customAugs, double perCustomAug)
+            => SpellDurationMultiplier(retailAugs, customAugs, perCustomAug, 0);
+
+        /// <summary>
+        /// The same multiplier with a quest stamp milestone duration bonus added to the SAME additive term:
+        /// 1 + retail*0.2 + custom*perCustomAug + milestoneBonus. milestoneBonus is a fraction (0.05 = +5%); non-finite or
+        /// negative is treated as 0, so it can never shorten a spell. With milestoneBonus 0 the result is bit-for-bit the
+        /// three-argument form (adding 0.0 to a double changes nothing).
+        /// </summary>
+        public static float SpellDurationMultiplier(int retailAugs, int customAugs, double perCustomAug, double milestoneBonus)
         {
+            if (!double.IsFinite(milestoneBonus) || milestoneBonus < 0)
+                milestoneBonus = 0;
+
             if (retailAugs < 0)
                 retailAugs = 0;
 
@@ -169,7 +192,7 @@ namespace ACE.Server.Entity
             if (!double.IsFinite(perCustomAug) || perCustomAug < 0)
                 perCustomAug = 0;
 
-            var multiplier = 1.0 + retailAugs * RetailSpellDurationPerAug + customAugs * perCustomAug;
+            var multiplier = 1.0 + retailAugs * RetailSpellDurationPerAug + customAugs * perCustomAug + milestoneBonus;
 
             if (multiplier < 1.0)
                 multiplier = 1.0;

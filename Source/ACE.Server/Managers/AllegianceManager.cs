@@ -186,7 +186,7 @@ namespace ACE.Server.Managers
         /// how many vassals that patron holds. Compiled default for the
         /// allegiance_passup_patron_rate tunable.
         /// </summary>
-        public const double PatronPassupRate = 0.10;
+        public const double PatronPassupRate = 0.20;
 
         /// <summary>
         /// DreamWeave: flat share of a vassal's earned XP passed up to their grandpatron,
@@ -194,7 +194,7 @@ namespace ACE.Server.Managers
         /// allegiance_passup_grandpatron_rate tunable. Passup stops here - no layers beyond the
         /// grandpatron.
         /// </summary>
-        public const double GrandPatronPassupRate = 0.02;
+        public const double GrandPatronPassupRate = 0.04;
 
         /// <summary>
         /// DreamWeave: a patron ABOVE this level receives passup from every vassal, ignoring the
@@ -276,8 +276,8 @@ namespace ACE.Server.Managers
         private static void DoPassXP(AllegianceNode vassalNode, ulong amount)
         {
             // DreamWeave: flat-rate passup, replacing the retail loyalty / leadership / time-sworn
-            // formula. A patron always receives 10% of a vassal's earned XP, and the grandpatron
-            // always receives 2%, regardless of how many vassals the patron holds - a diminishing
+            // formula. A patron always receives 20% of a vassal's earned XP, and the grandpatron
+            // always receives 4%, regardless of how many vassals the patron holds - a diminishing
             // curve here penalised patrons for adopting new players or retaining idle ones. No
             // layers beyond the grandpatron.
 

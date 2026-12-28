@@ -42,14 +42,16 @@ namespace ACE.Server.WorldEvents.Hold
         private readonly Func<IReadOnlyList<WorldEventTown>> towns;
         private readonly Random rng;
         private readonly Func<GoalDef, WorldEventHoldSettings> settings;
+        private readonly Func<uint, bool> isBarrierCell;
 
         /// <summary>The production rule: the dat landscape (a fresh one per resolve) and the loaded Town Network.</summary>
         public static readonly WorldEventHoldStartSpotRule Instance = new WorldEventHoldStartSpotRule(null, null, null, null);
 
         /// <summary>The testable shape: <paramref name="landscape"/>, <paramref name="towns"/> and <paramref name="settings"/> replace the dat, the town index and the property-backed settings resolver.</summary>
         public WorldEventHoldStartSpotRule(Func<IWorldEventLandscape> landscape, Func<IReadOnlyList<WorldEventTown>> towns, Random rng,
-            Func<GoalDef, WorldEventHoldSettings> settings = null)
+            Func<GoalDef, WorldEventHoldSettings> settings = null, Func<uint, bool> isBarrierCell = null)
         {
+            this.isBarrierCell = isBarrierCell;
             this.settings = settings ?? WorldEventHoldSettingsResolver.Resolve;
             this.landscape = landscape ?? (() => new WorldEventDatLandscape());
             this.towns = towns ?? (() => WorldEventTownIndex.Towns);
@@ -88,7 +90,13 @@ namespace ACE.Server.WorldEvents.Hold
 
             var g = anchor.ToGlobal();
 
-            Func<double, double, bool> accept = checkReach ? (x, y) => WorldEventTownReach.IsReachable(x, y, townList, reach.MaxWalk) : null;
+            // No search may move the start onto ground a house barrier would refuse (WorldEventManager checks the result again).
+            var arena = WorldEventHouseBarrier.ArenaRadius(composition.Source, goal, anchor, settings);
+
+            bool Allowed(double x, double y) => WorldEventHouseBarrier.SpotAllowed(anchor, x, y, arena, isBarrierCell);
+
+            Func<double, double, bool> accept = (x, y) =>
+                (!checkReach || WorldEventTownReach.IsReachable(x, y, townList, reach.MaxWalk)) && Allowed(x, y);
 
             // 1. the asked spot, or the nearest open spot around it
             string why = null;
@@ -115,7 +123,7 @@ namespace ACE.Server.WorldEvents.Hold
                     {
                         tried++;
 
-                        if (!land.GroundOk(x, y))
+                        if (!land.GroundOk(x, y) || !Allowed(x, y))
                             continue;
 
                         if (def == null)

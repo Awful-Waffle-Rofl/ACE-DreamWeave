@@ -73,6 +73,31 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
+        public void Lower_HeldAttempt_IsAllowedGivingItUp()
+        {
+            Assert.AreEqual(LowerVerdict.OkGivesUpAttempt, KnotLowering.Decide(342, 0, 300, liveAttempt: true, canGiveUp: true));
+            Assert.AreEqual(LowerVerdict.RunInProgress, KnotLowering.Decide(342, 2, 300, liveAttempt: true, canGiveUp: true), "a run checkpoint still refuses");
+            Assert.AreEqual(LowerVerdict.NotLower, KnotLowering.Decide(342, 0, 342, liveAttempt: true, canGiveUp: true));
+            Assert.AreEqual(LowerVerdict.BelowFloor, KnotLowering.Decide(342, 0, 199, liveAttempt: true, canGiveUp: true));
+        }
+
+        [TestMethod]
+        public void HeldAttempt_NeedsAnEntryLeftToBeGivenUp()
+        {
+            Assert.IsTrue(KnotLowering.KeepsAnEntry(1));
+            Assert.IsFalse(KnotLowering.KeepsAnEntry(0));
+            Assert.IsFalse(KnotLowering.KeepsAnEntry(null), "OnAttemptLost consumes a Knot with no stored count");
+        }
+
+        [TestMethod]
+        public void Prompt_WarnsOnlyWhenAnAttemptIsGivenUp()
+        {
+            Assert.AreEqual("Lower this Knot from Level 342 to Level 300? This cannot be undone.", KnotLowering.Prompt(342, 300));
+            Assert.AreEqual("Lower this Knot from Level 342 to Level 300? This cannot be undone. Your attempt in progress will be given up.",
+                KnotLowering.Prompt(342, 300, givesUpAttempt: true));
+        }
+
+        [TestMethod]
         public void NoLevelKnot_RefusalSaysNoLevel()
         {
             StringAssert.Contains(KnotLowering.Refusal(LowerVerdict.AlreadyAtFloor, 0), "no level");

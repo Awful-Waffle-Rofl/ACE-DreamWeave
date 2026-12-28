@@ -11,7 +11,7 @@ namespace ACE.Server.ThreadDungeons
     /// pure content: no shard table, tradeable and bankable like any item. Pure codec, no engine references.
     ///
     /// Format v2 (TECH-DESIGN 4.1 plus phase 2 attunement):
-    ///   v2|dg=&lt;id|any&gt;|lvl=&lt;1..500&gt;|tier=&lt;1..8&gt;|fam=&lt;species id|any&gt;|seed=&lt;int&gt;|mods=&lt;id:mag,...&gt;|press=&lt;n&gt;|lock=&lt;id,...&gt;|load=&lt;wcid:doses,...&gt;[|guide=&lt;rung:serial:owner&gt;][|run=&lt;uint&gt;|owner=&lt;uint&gt;]
+    ///   v2|dg=&lt;id|any&gt;|lvl=&lt;1..500&gt;|tier=&lt;1..8&gt;|fam=&lt;species id|any&gt;|seed=&lt;int&gt;|mods=&lt;id:mag,...&gt;|press=&lt;n&gt;|lock=&lt;id,...&gt;|load=&lt;wcid:doses,...&gt;[|guide=&lt;rung:serial:owner&gt;][|lure=&lt;kind:strength:wcid&gt;][|run=&lt;uint&gt;|owner=&lt;uint&gt;]
     /// lvl= is bounded by the RUN ceiling (<see cref="MaxRunLevel"/>, 500), which equals the gem ceiling
     /// (<see cref="MaxGemLevel"/>, 500) since the 2026-11-16 raise; the two were split from 2026-10-08 until then.
     /// run/owner are present only once the first use has bound the gem to a live run (Q10). guide= is
@@ -44,6 +44,16 @@ namespace ACE.Server.ThreadDungeons
     /// above describes (unreadable gem, refused at the press, never swept). Rolling back past this field is
     /// therefore a decision to strand every outstanding guide item, not a free revert. And once it has
     /// shipped, "guide" must stay in the allowed-field set forever, for the same reason inst= does.
+    ///
+    /// THE OPTIONAL lure= FIELD, AND ITS ROLLBACK HAZARD. lure=&lt;kind&gt;:&lt;plain|taut&gt;:&lt;wcid&gt; records the
+    /// Encounter Lure pressed into a gem or fragment (see <see cref="LureTag"/>). Like guide= it is written
+    /// only when present, so every UNLURED spec serializes byte-identically to the build before it existed,
+    /// and CurrentVersion stays 2. It sits after guide= and before run=/owner=. The rollback hazard is the
+    /// guide= one again: a build OLDER than this field does not have "lure" in its allowed-field set, so if
+    /// the server is ever rolled back past it, that build refuses every LURED gem and fragment as an unknown
+    /// field and strands it (unreadable gem, refused at the press, never swept), while unlured gems are
+    /// unaffected. Rolling back past this field is therefore a decision to strand every outstanding lured
+    /// item, not a free revert. And once it has shipped, "lure" must stay in the allowed-field set forever.
     ///
     /// Item-level invariants are deliberately NOT enforced here (they belong to the item factory):
     /// a Thread Gem always has an empty Load, a Raw Fragment always has seed=0.
@@ -137,7 +147,13 @@ namespace ACE.Server.ThreadDungeons
         public GuideTag Guide { get; }
 
         /// <summary>
-        /// The three phase 2 parameters and the guide tag are optional and defaulted, so the phase 1 call
+        /// The Encounter Lure pressed into this spec, or null for every unlured gem and fragment. A LureTag is
+        /// valid by construction, so Serialize can never write a lure= TryParse refuses.
+        /// </summary>
+        public LureTag Lure { get; }
+
+        /// <summary>
+        /// The three phase 2 parameters, the guide tag and the lure tag are optional and defaulted, so the phase 1 call
         /// sites (WithBinding here, DungeonGemRoller.Roll) compile unchanged.
         /// Throws ArgumentException when the lock list breaks the lock rule (see Locks) or the load list
         /// breaks the load rule (see Load).
@@ -146,9 +162,10 @@ namespace ACE.Server.ThreadDungeons
             IEnumerable<(string Id, double Magnitude)> modifiers, uint runId, uint ownerGuid,
             int presses = 0,
             IEnumerable<string> locks = null, IEnumerable<(uint Wcid, int Doses)> load = null,
-            GuideTag guide = null)
+            GuideTag guide = null, LureTag lure = null)
         {
             Guide = guide;
+            Lure = lure;
             DungeonId = dungeonId;
             Level = level;
             Tier = tier;
@@ -168,12 +185,13 @@ namespace ACE.Server.ThreadDungeons
             Load = loadList;
         }
 
-        // Every With* below passes Guide through. A With* that dropped it would silently turn a guide
-        // fragment into an ordinary one the first time the press rebuilt its spec (Resolve chains five of
-        // them), so DungeonGemSpecTests.Every_With_preserves_the_guide_tag pins each one.
+        // Every With* below passes Guide and Lure through. A With* that dropped Guide would silently turn a
+        // guide fragment into an ordinary one the first time the press rebuilt its spec (Resolve chains five
+        // of them), and one that dropped Lure would silently eat the player's Lure the same way, so
+        // DungeonGemSpecTests.Every_With_preserves_the_guide_tag pins each one for both tags.
 
         public DungeonGemSpec WithBinding(uint runId, uint ownerGuid)
-            => new DungeonGemSpec(DungeonId, Level, Tier, Family, Seed, Modifiers, runId, ownerGuid, Presses, Locks, Load, Guide);
+            => new DungeonGemSpec(DungeonId, Level, Tier, Family, Seed, Modifiers, runId, ownerGuid, Presses, Locks, Load, Guide, Lure);
 
         /// <summary>
         /// Replaces the modifier list. Any lock naming a modifier that is no longer present is DROPPED,
@@ -184,29 +202,33 @@ namespace ACE.Server.ThreadDungeons
         {
             var mods = modifiers == null ? new List<(string Id, double Magnitude)>() : modifiers.ToList();
             var kept = Locks.Where(l => mods.Any(m => m.Id == l)).ToList();
-            return new DungeonGemSpec(DungeonId, Level, Tier, Family, Seed, mods, RunId, OwnerGuid, Presses, kept, Load, Guide);
+            return new DungeonGemSpec(DungeonId, Level, Tier, Family, Seed, mods, RunId, OwnerGuid, Presses, kept, Load, Guide, Lure);
         }
 
         public DungeonGemSpec WithLevel(int level)
-            => new DungeonGemSpec(DungeonId, level, Tier, Family, Seed, Modifiers, RunId, OwnerGuid, Presses, Locks, Load, Guide);
+            => new DungeonGemSpec(DungeonId, level, Tier, Family, Seed, Modifiers, RunId, OwnerGuid, Presses, Locks, Load, Guide, Lure);
 
         public DungeonGemSpec WithSeed(int seed)
-            => new DungeonGemSpec(DungeonId, Level, Tier, Family, seed, Modifiers, RunId, OwnerGuid, Presses, Locks, Load, Guide);
+            => new DungeonGemSpec(DungeonId, Level, Tier, Family, seed, Modifiers, RunId, OwnerGuid, Presses, Locks, Load, Guide, Lure);
 
         public DungeonGemSpec WithPresses(int presses)
-            => new DungeonGemSpec(DungeonId, Level, Tier, Family, Seed, Modifiers, RunId, OwnerGuid, presses, Locks, Load, Guide);
+            => new DungeonGemSpec(DungeonId, Level, Tier, Family, Seed, Modifiers, RunId, OwnerGuid, presses, Locks, Load, Guide, Lure);
 
         /// <summary>Throws ArgumentException when the new list breaks the lock rule (see Locks).</summary>
         public DungeonGemSpec WithLocks(IEnumerable<string> locks)
-            => new DungeonGemSpec(DungeonId, Level, Tier, Family, Seed, Modifiers, RunId, OwnerGuid, Presses, locks, Load, Guide);
+            => new DungeonGemSpec(DungeonId, Level, Tier, Family, Seed, Modifiers, RunId, OwnerGuid, Presses, locks, Load, Guide, Lure);
 
         /// <summary>Throws ArgumentException when the new list breaks the load rule (see Load).</summary>
         public DungeonGemSpec WithLoad(IEnumerable<(uint Wcid, int Doses)> load)
-            => new DungeonGemSpec(DungeonId, Level, Tier, Family, Seed, Modifiers, RunId, OwnerGuid, Presses, Locks, load, Guide);
+            => new DungeonGemSpec(DungeonId, Level, Tier, Family, Seed, Modifiers, RunId, OwnerGuid, Presses, Locks, load, Guide, Lure);
 
         /// <summary>Sets or (with null) clears the Thread-Guide tag. Every other field is carried unchanged.</summary>
         public DungeonGemSpec WithGuide(GuideTag guide)
-            => new DungeonGemSpec(DungeonId, Level, Tier, Family, Seed, Modifiers, RunId, OwnerGuid, Presses, Locks, Load, guide);
+            => new DungeonGemSpec(DungeonId, Level, Tier, Family, Seed, Modifiers, RunId, OwnerGuid, Presses, Locks, Load, guide, Lure);
+
+        /// <summary>Sets or (with null) clears the Encounter Lure tag. Every other field is carried unchanged.</summary>
+        public DungeonGemSpec WithLure(LureTag lure)
+            => new DungeonGemSpec(DungeonId, Level, Tier, Family, Seed, Modifiers, RunId, OwnerGuid, Presses, Locks, Load, Guide, lure);
 
         /// <summary>
         /// Internal so callers that build a spec (DungeonGemRoller.Roll) can reject a malformed id/family
@@ -321,8 +343,9 @@ namespace ACE.Server.ThreadDungeons
             // "inst" is the compatibility shim described in the class header: it is ACCEPTED so that gems and
             // fragments written before the instability mechanic was removed still parse, and it is never read
             // afterwards. Removing it from this set would make every such live item unreadable. "guide" is
-            // optional and carries the reverse hazard (an older build refuses it) - see the class header.
-            var allowed = new HashSet<string> { "dg", "lvl", "tier", "fam", "seed", "mods", "run", "owner", "inst", "press", "lock", "load", "guide" };
+            // optional and carries the reverse hazard (an older build refuses it) - see the class header. "lure" is
+            // optional with the same reverse hazard, and once shipped must stay in this set forever.
+            var allowed = new HashSet<string> { "dg", "lvl", "tier", "fam", "seed", "mods", "run", "owner", "inst", "press", "lock", "load", "guide", "lure" };
             foreach (var key in kv.Keys)
                 if (!allowed.Contains(key)) { error = $"unknown field '{key}'"; return false; }
 
@@ -398,7 +421,11 @@ namespace ACE.Server.ThreadDungeons
             if (kv.TryGetValue("guide", out var guideText) && !GuideTag.TryParse(guideText, out guide, out error))
                 return false;
 
-            spec = new DungeonGemSpec(dg, level, tier, fam, seed, mods, runId, owner, presses, locks, load, guide);
+            LureTag lure = null;
+            if (kv.TryGetValue("lure", out var lureText) && !LureTag.TryParse(lureText, out lure, out error))
+                return false;
+
+            spec = new DungeonGemSpec(dg, level, tier, fam, seed, mods, runId, owner, presses, locks, load, guide, lure);
             return true;
         }
 
@@ -407,6 +434,8 @@ namespace ACE.Server.ThreadDungeons
         /// field is written any more (the instability mechanic was removed, owner ruling 2026-09-07); TryParse
         /// still accepts one so already-persisted items keep reading. guide= is written ONLY when the spec
         /// carries a tag, between load= and run=, so a spec without one is byte-identical to the pre-guide form.
+        /// lure= follows the same rule, after guide= and before run=: an unlured spec is byte-identical to the
+        /// pre-lure form.
         /// </summary>
         public string Serialize()
         {
@@ -423,6 +452,8 @@ namespace ACE.Server.ThreadDungeons
             sb.Append("|load=").Append(SerializeLoad(Load));
             if (Guide != null)
                 sb.Append("|guide=").Append(Guide.Format());
+            if (Lure != null)
+                sb.Append("|lure=").Append(Lure.Format());
             if (IsBound)
             {
                 sb.Append("|run=").Append(RunId.ToString(CultureInfo.InvariantCulture));

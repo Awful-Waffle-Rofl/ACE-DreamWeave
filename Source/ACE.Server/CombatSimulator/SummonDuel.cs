@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
+using ACE.Entity.Enum;
 using ACE.Server.ClassAbilities;
 using ACE.Server.ClassAbilities.Abilities;
 
@@ -58,6 +59,9 @@ namespace ACE.Server.CombatSimulator
 
         /// <summary>Unscaled seconds before the scaled part starts, which the strikes follow (a missile's aim: the arrow leaves when it ends).</summary>
         public double LeadSeconds;
+
+        /// <summary>The motion this swing plays, when the cycle came from a melee combat table (MeleeCycles); null otherwise. The engine reads the damage type of a multi-type weapon from it.</summary>
+        public MotionCommand? Command;
     }
 
     /// <summary>
@@ -95,8 +99,60 @@ namespace ACE.Server.CombatSimulator
         /// </summary>
         public double CastMagicDelay;
 
+        /// <summary>
+        /// An ORDINARY monster's cast (Monster_Combat.AttackReady: a cast attack waits for NextMagicAttackTime = PrevAttackTime + AiUseMagicDelay)
+        /// when above 0, the gate in seconds. Used by SymmetricDuel only: a drawn cast starts no earlier than this long after the side's last
+        /// attack began (a cast counts from its landing, every other attack from its start), whichever mode that last attack was. Physical
+        /// modes never wait on it. 0 = no gate.
+        /// </summary>
+        public double MagicGateSeconds;
+
         /// <summary>The post-cast seconds of a gated cast (CastMagicDelay above 0), at cast speed 1.0.</summary>
         public double CastPostSeconds;
+
+        /// <summary>
+        /// The element this mode's damage is of, when it is one of the seven a Vulnerability multiplies (a single DamageType flag), else
+        /// DamageType.Undef. SymmetricDuel only: a landed strike is multiplied by the foe's standing Vulnerability of this element.
+        /// </summary>
+        public DamageType DamageElement;
+
+        /// <summary>
+        /// SymmetricDuel only: when set (with <see cref="VulnerabilityMultiplier"/> above 1), this mode is a Vulnerability cast. A landed
+        /// strike (the hit roll is the spell's resist roll against the foe's magic defense) deals no damage; it makes the foe take
+        /// <see cref="VulnerabilityMultiplier"/> times the damage of this element for <see cref="VulnerabilitySeconds"/>, the same multiplicative
+        /// resistance mod the engine applies (Creature.GetResistanceMod: protection times vulnerability).
+        /// </summary>
+        public DamageType VulnerabilityElement;
+
+        /// <summary>The stat value of the Vulnerability (2.5 for Fire Vulnerability Other VI).</summary>
+        public double VulnerabilityMultiplier;
+
+        /// <summary>How long a landed Vulnerability lasts, in seconds, before it is wanted again.</summary>
+        public double VulnerabilitySeconds;
+
+        /// <summary>True for a Vulnerability cast (see <see cref="VulnerabilityElement"/>).</summary>
+        public bool IsVulnerabilityCast => VulnerabilityElement != DamageType.Undef && VulnerabilityMultiplier > 1.0;
+
+        /// <summary>
+        /// SymmetricDuel only: when below 0, this mode is an Imperil cast. A landed strike (the hit roll is the spell's resist roll) deals no damage;
+        /// it lowers the foe's armor level by this much (the spell's additive body armor stat value, negative) for <see cref="ImperilSeconds"/>,
+        /// which only the PHYSICAL hits of the caster read (a spell takes no armor term): while it stands each of this side's strikes deals
+        /// <see cref="ImperiledNormalDamage"/> or <see cref="ImperiledCritDamage"/> instead of its plain numbers.
+        /// </summary>
+        public double ImperilArmorDelta;
+
+        /// <summary>How long a landed Imperil lasts, in seconds, before it is wanted again.</summary>
+        public double ImperilSeconds;
+
+        /// <summary>True for an Imperil cast (see <see cref="ImperilArmorDelta"/>).</summary>
+        public bool IsImperilCast => ImperilArmorDelta < 0.0;
+
+        /// <summary>SymmetricDuel only: the damage of a normal and of a critical landed hit while the foe carries this side's Imperil; 0 on a mode that does not read the armor (a spell, an Imperil cast itself).</summary>
+        public double ImperiledNormalDamage;
+        public double ImperiledCritDamage;
+
+        /// <summary>True when this mode's damage moves with the foe's armor (it carries imperiled numbers).</summary>
+        public bool HasImperiledDamage => ImperiledNormalDamage > 0.0 || ImperiledCritDamage > 0.0;
 
         /// <summary>True for a gated pet cast: the mode a cast-speed ramp shortens (and the cast an on=cast ramp counts).</summary>
         public bool IsGatedCast => CastMagicDelay > 0.0;
@@ -186,6 +242,14 @@ namespace ACE.Server.CombatSimulator
         public double LeechFraction;
 
         public DuelAttackMode[] Modes = Array.Empty<DuelAttackMode>();
+
+        /// <summary>
+        /// SymmetricDuel only: the combatant chooses by the caster brain (PetCasterBrain step 4) instead of drawing a mode by Mix: its
+        /// Vulnerability mode while the foe lacks that element's Vulnerability (a Preferred pick), otherwise its first other mode (the best
+        /// damage spell, ties to book order). A combatant with no Vulnerability mode just takes its first mode.
+        /// </summary>
+        public bool CasterBrain;
+
         public DuelRamp Ramp;
         public DuelMultishot Multishot;
 
@@ -194,6 +258,13 @@ namespace ACE.Server.CombatSimulator
 
         /// <summary>The seconds the combatant stays out (a summon's Lifespan). Infinity = no expiry.</summary>
         public double LifespanSeconds = double.PositiveInfinity;
+
+        /// <summary>
+        /// SymmetricDuel only: seconds into the fight before the ordinary-monster magic gate (<see cref="DuelAttackMode.MagicGateSeconds"/>) first
+        /// opens, for a creature whose gate opens with its first shot (a missile hybrid: Monster_Combat.DoAttackStance seeds PrevAttackTime so the
+        /// gate opens one MissileDelay in). 0 = open from the start.
+        /// </summary>
+        public double MagicGateOpensAt;
     }
 
     /// <summary>The totals of one set of duels (one pet against N copies of one monster).</summary>

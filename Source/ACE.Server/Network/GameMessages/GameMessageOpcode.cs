@@ -84,5 +84,56 @@ namespace ACE.Server.Network.GameMessages
         DDD_BeginPullDDD                = 0xF7E8,
         DDD_IterationData               = 0xF7E9,
         DDD_EndDDD                      = 0xF7EA,
+
+        // DreamWeave web client extensions (Docs/WebClient/character-summaries-v1.md). 0x4457 is "DW"; the retail
+        // client never sends or expects these, so the unmodified retail client is unaffected.
+        DreamWeaveCharacterSummariesRequest  = 0x44570001,
+        DreamWeaveCharacterSummariesResponse = 0x44570002,
+
+        // DreamWeave quest-status feed (Docs/WebClient/quest-status-v1.md). The update is sent only to sessions
+        // that subscribed, which only the web client does.
+        QuestStatusSubscribe                 = 0x44570003,
+        QuestStatusUpdate                    = 0x44570004,
+
+        // DreamWeave autoplay zone feed (Docs/WebClient/autoplay-zone-v1.md): tells the web client when the player is
+        // inside a Thread, where automation is banned. The update is sent only to sessions that subscribed.
+        AutoPlayZoneSubscribe                = 0x44570005,
+        AutoPlayZoneUpdate                   = 0x44570006,
+
+        // DreamWeave command list (Docs/WebClient/command-list-v1.md): the slash/@ commands the session may use, for the
+        // web client's autocomplete. The response is sent only in reply to a request, which only the web client makes.
+        DreamWeaveCommandListRequest         = 0x44570007,
+        DreamWeaveCommandListResponse        = 0x44570008,
+
+        // DreamWeave world pins (Docs/WebClient/pins-v1.md): up to 5 pins per player and the quest pins, pushed to subscribed sessions.
+        PinSubscribe                         = 0x44570009,
+        PinUpdate                            = 0x4457000A,
+        PinRequest                           = 0x4457000B,
+
+        // DreamWeave quest tracker (Docs/WebClient/quest-tracker-v1.md): the primary quest, its steps and its pin, pushed to subscribed sessions.
+        QuestTrackerSubscribe                = 0x4457000C,
+        QuestTrackerUpdate                   = 0x4457000D,
+        QuestTrackerRequest                  = 0x4457000E,
+
+        // DreamWeave web UI layout (Docs/WebClient/ui-layout-v1.md): per-character window snap intent; the retail client never sends these.
+        UiLayoutRequest                      = 0x4457000F,
+        UiLayoutUpdate                       = 0x44570010,
+        UiLayoutSave                         = 0x44570011,
+
+        // DreamWeave debuff feed (Docs/WebClient/debuff-feed-v1.md): the debuffs on every creature a subscribed session can see; the retail client never subscribes.
+        DebuffSubscribe                      = 0x44570012,
+        DebuffUpdate                         = 0x44570013,
+
+        // DreamWeave Nav-to route feed (Docs/WebClient/nav-route-v1.md): the server-planned route to a Quests & Pins indicator; the retail client never sends the request.
+        NavRequest                           = 0x44570014,
+        NavRoute                             = 0x44570015,
+
+        // DreamWeave Rynth policy feed (Docs/WebClient/rynth-policy-v1.md): whether the web client's "Connect Rynth" link is allowed; the retail client never subscribes.
+        RynthPolicySubscribe                 = 0x44570016,
+        RynthPolicyUpdate                    = 0x44570017,
+
+        // DreamWeave health feed (Docs/WebClient/health-feed-v1.md): the health percent of every hurt monster and pet a subscribed session can see; the retail client never subscribes.
+        HealthSubscribe                      = 0x44570018,
+        HealthUpdate                         = 0x44570019,
     }
 }

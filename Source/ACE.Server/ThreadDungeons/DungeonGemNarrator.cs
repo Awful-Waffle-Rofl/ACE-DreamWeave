@@ -50,6 +50,20 @@ namespace ACE.Server.ThreadDungeons
         /// </summary>
         private const string UncategorisedModifier = "a modifier";
 
+        /// <summary>
+        /// Encounter Lures: the load line's noun phrase for a "lure" op. {0} is
+        /// ThreadEncounterLure.DisplayName(kind). The intent sentence frames it as "It is {phrase}." - a Lure
+        /// is copied into the gem as written rather than drawn, so it is the one op that takes "is" rather
+        /// than "may": nothing about it is left to chance.
+        /// </summary>
+        public const string LurePlainPhraseFormat = "a Lure calling the {0} into the thread";
+
+        /// <summary>The Taut form of <see cref="LurePlainPhraseFormat"/>. {0} is the kind's display name.</summary>
+        public const string LureTautPhraseFormat = "a Taut Lure calling a harder {0} into the thread";
+
+        /// <summary>The Wayward form of <see cref="LurePlainPhraseFormat"/>: no kind, so no display name.</summary>
+        public const string LureWaywardPhrase = "a Lure calling one more trial, of any kind, into the thread";
+
         /// <summary>The no-op wording, kept verbatim from before the vague-feedback ruling.</summary>
         private static readonly (string Single, string ListForm) NothingPhrase = ("does nothing", "do nothing");
 
@@ -208,11 +222,33 @@ namespace ACE.Server.ThreadDungeons
                 case AttunementOps.SetDifficulty:
                     return May("set the dungeon's level and entry count");
 
+                case AttunementOps.Lure:
+                {
+                    // Not behind "may": the press copies a Lure into the gem with no draw, so this is a fact
+                    // about the component rather than an intent. Lint rule 25 makes a lure's only op this one,
+                    // so the list form is reached only by a hand-built component; it reads "may be ...".
+                    var phrase = LurePhrase(op);
+                    return ("is " + phrase, "be " + phrase);
+                }
+
                 default:
                     // AttunementOps.Nothing, a null op, and anything the loader let through that this build
                     // does not know.
                     return NothingPhrase;
             }
+        }
+
+        /// <summary>The noun phrase for a "lure" op: Wayward, plain or Taut, named through ThreadEncounterLure.DisplayName.</summary>
+        private static string LurePhrase(OpDef op)
+        {
+            var name = op.Kind == null ? null : ThreadEncounterLure.DisplayName(op.Kind);
+
+            // A kind the lint would have refused (rule 27) falls back to the Wayward wording rather than
+            // printing a blank name; only a hand-built component can reach it.
+            if (name == null)
+                return LureWaywardPhrase;
+
+            return string.Format(CultureInfo.InvariantCulture, op.Taut ? LureTautPhraseFormat : LurePlainPhraseFormat, name);
         }
 
         /// <summary>Wraps a bare verb phrase into the two forms: "may {phrase}" alone, "{phrase}" in a list.</summary>

@@ -203,6 +203,9 @@ namespace ACE.Server.Command.Handlers
             // entries were resolved against the rules being replaced
             var rules = DatabaseManager.World.CacheAllRealmLandblockRules();
 
+            // the quest tracker's portal graph applies the same strip rules and realm defaults
+            ACE.Server.QuestTracker.Portals.PortalGraphCaches.InvalidateAll();
+
             var msg = $"Realm registry reloaded: {added} added, {updated} updated, {RealmManager.GetAllRealms().Count - 1} realm(s) total, {rules} landblock rule(s) cached.";
 
             if (missing.Count > 0)

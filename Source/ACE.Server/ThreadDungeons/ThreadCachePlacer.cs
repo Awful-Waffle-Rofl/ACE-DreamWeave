@@ -531,7 +531,9 @@ namespace ACE.Server.ThreadDungeons
         /// cache (on the run's landblocks, in the member's sight), then the member's own spot as the last resort (the peddler is
         /// ethereal). <paramref name="createAt"/> builds and enters a FRESH NPC per attempt (a failed AddPhysicsObj leaves a used
         /// PhysicsObj behind) and returns null on failure; at most <see cref="MaxPeddlerAttempts"/> attempts. Null when none
-        /// entered. Runs on the delivery chain.
+        /// entered. Candidates are ordered by <see cref="ThreadCachePlacement.OrderPeddlerCandidates"/>: the peddler forms at
+        /// least <see cref="ThreadCachePlacement.PeddlerExitClearance"/> from the Thread Exit when the space allows, so players
+        /// do not walk into the exit on the way to it. Runs on the delivery chain.
         /// </summary>
         internal static ThreadPeddlerVendor PlacePeddlerAtMember(ThreadDungeonRun run, Landblock landblock, Player member, Func<Position, ThreadPeddlerVendor> createAt)
         {
@@ -539,7 +541,23 @@ namespace ACE.Server.ThreadDungeons
                 return null;
 
             var scan = new ExclusionScan(run, landblock);
-            var candidates = BuildCandidatesAt(run, scan, member, out _);
+            var at = member.Location;
+            var exclusions = scan.Collect(at);
+            var exits = new List<(float X, float Y, float Z)>(scan.Exits(at));
+
+            // landblock.GetObject sees an exit still in pendingAdditions, which the diagnostics scan misses (RelocateExit's form).
+            if (run.SummonedExitGuid != 0 && landblock != null
+                && landblock.GetObject(new ObjectGuid(run.SummonedExitGuid), searchAdjacents: false) is Portal summoned
+                && summoned.WeenieClassId == ThreadDungeonRewardSpawner.SummonedExitWcid && summoned.Location != null)
+            {
+                var pos = InFrame(summoned.Location, at.LandblockId.Landblock);
+
+                if (!exits.Contains(pos))
+                    exits.Add(pos);
+            }
+
+            var candidates = ThreadCachePlacement.OrderPeddlerCandidates(at.Cell, at.PositionX, at.PositionY, at.PositionZ, at.RotationZ, at.RotationW,
+                run.Dungeon?.Points, exclusions, exits);
             var attempts = 0;
 
             foreach (var candidate in candidates)
@@ -552,7 +570,7 @@ namespace ACE.Server.ThreadDungeons
                 if (candidate.RecomputeCell)
                     position.LandblockId = new LandblockId(position.GetCell());
 
-                if (!ThreadRunGeometry.IsOnRunLandblock(run, position) || !member.IsDirectVisible(position))
+                if (!ThreadRunGeometry.IsOnRunLandblock(run, position) || !PeddlerCellValid(position) || !member.IsDirectVisible(position))
                     continue;
 
                 attempts++;
@@ -566,8 +584,21 @@ namespace ACE.Server.ThreadDungeons
             return createAt(new Position(member.Location));
         }
 
+        /// <summary>
+        /// The peddler's far rings can leave the landblock or the dungeon's cells. Outdoor: local X/Y must be inside
+        /// [0, 192) (GetOutdoorCell does no landblock translation). Indoor: the point must resolve to an EnvCell
+        /// (GetIndoorCell otherwise falls back to the owner's cell, which may be rock).
+        /// </summary>
+        private static bool PeddlerCellValid(Position position)
+        {
+            if (!position.Indoors)
+                return ThreadCachePlacement.IsWithinLandblock(position.PositionX, position.PositionY);
+
+            return ACE.Server.Physics.Util.AdjustCell.Get(position.LandblockShort, position.Instance).GetCell(position.Pos) != null;
+        }
+
         /// <summary>How many fresh NPCs <see cref="PlacePeddlerAtMember"/> may build before it gives up (the last is at the member).</summary>
-        internal const int MaxPeddlerAttempts = 4;
+        internal const int MaxPeddlerAttempts = 6;
 
         /// <summary>
         /// Does this request move the requester's already-placed caches to them? Move always (when inside); Summon too,
@@ -888,6 +919,14 @@ namespace ACE.Server.ThreadDungeons
                 this.landblock = landblock;
             }
 
+            /// <summary>The cached exit list (scanned once per instance), in <paramref name="frame"/>'s landblock frame.</summary>
+            public IReadOnlyList<(float X, float Y, float Z)> Exits(Position frame)
+            {
+                var frameLandblock = frame?.LandblockId.Landblock ?? landblock.Id.Landblock;
+
+                return portals ??= CollectExitPortals(run, landblock, frameLandblock);
+            }
+
             /// <summary>
             /// Placed caches and this run's summoned exit portal(s): nothing forms within 1.5 m of them. Every position is in
             /// the landblock-local frame of <paramref name="frame"/> (the player the candidates are built around), so an exit
@@ -897,7 +936,7 @@ namespace ACE.Server.ThreadDungeons
             {
                 var frameLandblock = frame?.LandblockId.Landblock ?? landblock.Id.Landblock;
 
-                portals ??= CollectExitPortals(run, landblock, frameLandblock);
+                Exits(frame);
 
                 var list = new List<(float X, float Y, float Z)>();
 

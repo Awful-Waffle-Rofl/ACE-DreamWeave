@@ -88,6 +88,9 @@ namespace ACE.Server.Tests
 
         private static readonly int Granite = (int)MaterialType.Granite;
 
+        /// <summary>A bag material with no Hammer (Granite gained one with the retail tinker Hammers).</summary>
+        private static readonly int Pine = (int)MaterialType.Pine;
+
         private FakeMarketRepository repo;
         private FakeMarketItemStore store;
         private FakeMarketWallet wallet;
@@ -471,24 +474,24 @@ namespace ACE.Server.Tests
         /// Accepting it would park the buyer's escrow on the Wanted page until it expired, because
         /// nothing in the world could ever match it.
         ///
-        /// Granite discriminates: it is a real, orderable BAG material, so the refusal cannot be the
+        /// Pine discriminates: it is a real, orderable BAG material, so the refusal cannot be the
         /// generic invalid_material path - a bag order for the same material succeeds immediately after.
         /// </summary>
         [TestMethod]
         public void Place_HammerOrderForAMaterialWithNoHammer_IsRefused_AndTakesNothing()
         {
-            var result = MarketManager.PlaceOrder(Buyer, Granite, MarketBuyOrderKind.SalvageHammer, 2, 10, MarketChannel.Web);
+            var result = MarketManager.PlaceOrder(Buyer, Pine, MarketBuyOrderKind.SalvageHammer, 2, 10, MarketChannel.Web);
 
             Assert.IsFalse(result.Ok);
             Assert.AreEqual(MarketError.NoHammerForMaterial, result.Error,
-                "not invalid_material: Granite salvage exists, only a Granite Hammer does not");
+                "not invalid_material: Pine salvage exists, only a Pine Hammer does not");
             Assert.AreEqual(0, repo.AddBuyOrderCalls, "no Pending row");
             Assert.AreEqual(0, wallet.DebitCalls, "and no debit");
             Assert.AreEqual(1000, wallet.GetBalanceMmd(BuyerCharacter));
 
             // Same material, bag kind: accepted. This is what makes the refusal above about the KIND.
-            var asBags = MarketManager.PlaceOrder(Buyer, Granite, MarketBuyOrderKind.SalvageBag, 2, 10, MarketChannel.Web);
-            Assert.IsTrue(asBags.Ok, $"a Granite BAG order must still be accepted, got {asBags.Error}");
+            var asBags = MarketManager.PlaceOrder(Buyer, Pine, MarketBuyOrderKind.SalvageBag, 2, 10, MarketChannel.Web);
+            Assert.IsTrue(asBags.Ok, $"a Pine BAG order must still be accepted, got {asBags.Error}");
 
             // And a material with no salvage at all is still invalid_material, not no_hammer.
             var nonsense = MarketManager.PlaceOrder(Buyer, 999, MarketBuyOrderKind.SalvageHammer, 2, 10, MarketChannel.Web);

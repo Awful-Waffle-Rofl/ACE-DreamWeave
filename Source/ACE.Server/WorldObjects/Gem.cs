@@ -124,6 +124,9 @@ namespace ACE.Server.WorldObjects
                 UseGem(player);
         }
 
+        /// <summary>True for gems that act only on a target item and must never be consumed by a target-less use.</summary>
+        public static bool IsTargetOnlyGem(WorldObject wo) => DriftLock.IsDriftLockItem(wo) || JewelryAspectApplicator.IsAspectGem(wo);
+
         public void UseGem(Player player)
         {
             if (player.IsDead) return;
@@ -160,6 +163,21 @@ namespace ACE.Server.WorldObjects
             // The token is NEVER consumed, on any branch. This returns before every consumption branch
             // below, the same way the summoning contract does.
             if (MuleFormToken.IsToken(this) && TryHandleMuleFormTokenUse(player))
+                return;
+
+            // Mule's Gem of Knowledge: used with NO target, keyed on the presence of PropertyInt64.MuleXpGemAmount rather than on a
+            // wcid. The handler consumes the gem only when the XP will land, and every branch returns here, so the fall-through
+            // consumption at the bottom of this method never reaches it.
+            if (MuleXpGem.IsGem(this))
+            {
+                player.UseMuleXpGem(this);
+                return;
+            }
+
+            // Target-only gems (Drift Lock, Jewelers Aspect Gem): they only work ON an item (HandleActionUseOnTarget). A target-less
+            // use must end here, BEFORE the fall-through consumption at the bottom of this method, or the gem is destroyed unapplied.
+            // No UseDone here: the double-click path (Player.TryUseItem) sends it after this returns.
+            if (IsTargetOnlyGem(this))
                 return;
 
             // Fragment Mold: it only works ON a Raw Fragment (HandleActionUseOnTarget). A target-less use must
@@ -742,6 +760,14 @@ namespace ACE.Server.WorldObjects
                 return;
             }
 
+            // Drift Lock: permanently locks the strongest modifier on a weapon, armor piece or aspected jewelry and is consumed. Keyed on the
+            // PropertyBool the gem carries, not on a wcid. UseObjectOnTarget sends the use-done event on every exit.
+            if (DriftLock.IsDriftLockItem(this))
+            {
+                DriftLockApplicator.UseObjectOnTarget(player, this, target);
+                return;
+            }
+
             // Mule Form Token: used ON a creature to attune it. Keyed on the PropertyBool, not on the
             // wcid the two neighbours above key on, so a second token weenie is pure content.
             //
@@ -883,7 +909,11 @@ namespace ACE.Server.WorldObjects
                 return true;
             }
 
-            if (!MuleSummonHandler.TrySummon(player, accountId, out var summonFailure, player.Name))
+            // The summon is what a bare /mule would do from here (Player.TrySummonMuleRouted): the FIGHTING mule outside the peaceful
+            // areas, the vault vendor inside them, an already-summoned combat mule replaced. It used to call MuleSummonHandler.TrySummon
+            // directly, which is the vault vendor's summon, so outside a peaceful area it saved the look and summoned nothing. The
+            // throttle and cooldown stamps are TrySummonMuleRouted's own; nothing here takes them first.
+            if (!player.TrySummonMuleRouted(null, out var summonFailure))
             {
                 var reason = summonFailure ?? AccountVaultStore.UnavailableMessage;
 

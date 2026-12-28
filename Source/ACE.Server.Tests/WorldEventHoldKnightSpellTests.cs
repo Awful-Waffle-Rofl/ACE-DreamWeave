@@ -210,7 +210,7 @@ namespace ACE.Server.Tests
         {
             const string path = "Source/ACE.Server/WorldObjects/Player_Magic.cs";
             const string sig = "protected bool IsInvalidTarget(Spell spell, WorldObject target)";
-            const string held = "GauntletHooks.RefusesHeldSupport(this, target, spell.IsBeneficial)";
+            const string held = "GauntletHooks.RefusesHeldSupport(this, target, ACE.Server.Avatars.Gauntlet.GauntletHooks.IsSupportSpellOn(target, spell))";
             const string hold = "WorldEventHooks.IsInvalidHoldSpellTarget(targetCreature, spell, out var holdInvalid)";
 
             var body = PooledLootSourceText.MethodBody(PooledLootSourceText.Read(path), sig);

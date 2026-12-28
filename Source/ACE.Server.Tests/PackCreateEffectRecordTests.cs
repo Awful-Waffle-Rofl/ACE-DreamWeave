@@ -194,10 +194,10 @@ namespace ACE.Server.Tests
                 { "Entity/DuoSummonGem.cs", 1 },                 // CommitAdd: forgets
                 { "ThreadDungeons/ThreadCachePlacer.cs", 1 },    // Deliver: forgets (recycled-guid guard)
                 { "WorldObjects/Container.cs", 2 },              // SendInventory: forgets
-                { "WorldObjects/Player_Facets.cs", 1 },          // equip-on-withdraw: SendTo rebuilt:true
+                { "WorldObjects/Player_Facets.cs", 2 },          // equip-on-withdraw and facet-switch resync: SendTo rebuilt:true
                 { "WorldObjects/Player_Inventory.cs", 5 },       // pack create x2 and pack pickup: forget; split stack: new guid; landscape merge ghost: ground object
                 { "WorldObjects/Player_Networking.cs", 4 },      // login: VisualEffectsSent is new with the Player
-                { "WorldObjects/Player_Tracking.cs", 4 },        // drawn objects: SendTo(resend)
+                { "WorldObjects/Player_Tracking.cs", 7 },        // drawn objects: SendTo(resend); 3 lead a create/delete pair that clears a culled copy before the real create
                 { "WorldObjects/WorldObject_Networking.cs", 1 }, // shared create for TrackObject
             };
 

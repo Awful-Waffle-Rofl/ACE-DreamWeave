@@ -832,6 +832,12 @@ namespace ACE.Server.Managers.Market
         /// Ability requirement text on an equipment-mod row only (EquipmentModDisplay.AbilityRequirement): "Works without the ability" or "Requires &lt;Ability&gt; trained". Null (omitted from the JSON) on weapon, cloak and jewelry rows. Serialized as "requirement".
         /// </summary>
         public string Requirement { get; set; }
+
+        /// <summary>
+        /// True on the one modifier a Drift Lock holds (DriftLock.LockedWeaponSpecial / LockedArmorMod / LockedAspect); null
+        /// (omitted from the JSON) on every other row. Serialized as "locked".
+        /// </summary>
+        public bool? Locked { get; set; }
     }
 
     /// <summary>

@@ -464,9 +464,9 @@ namespace ACE.Server.Tests
         public void Retune_SpecialChanceTunablesMovedToTheNewDefaults()
         {
             Assert.AreEqual(1.00, PropertyManager.GetDouble("weapon_mod_special_chance_1").Item, 1e-12);
-            Assert.AreEqual(0.60, PropertyManager.GetDouble("weapon_mod_special_chance_2").Item, 1e-12);
-            Assert.AreEqual(0.30, PropertyManager.GetDouble("weapon_mod_special_chance_3").Item, 1e-12);
-            Assert.AreEqual(0.10, PropertyManager.GetDouble("weapon_mod_special_chance_4").Item, 1e-12);
+            Assert.AreEqual(0.35, PropertyManager.GetDouble("weapon_mod_special_chance_2").Item, 1e-12);
+            Assert.AreEqual(0.15, PropertyManager.GetDouble("weapon_mod_special_chance_3").Item, 1e-12);
+            Assert.AreEqual(0.05, PropertyManager.GetDouble("weapon_mod_special_chance_4").Item, 1e-12);
         }
 
         [TestMethod]

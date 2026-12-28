@@ -231,6 +231,53 @@ namespace ACE.Server.Tests.ThreadDungeons
             Assert.AreEqual(accepted.Goal, seams.Created.Skip(before).Last().Location.Pos, "and its goal");
         }
 
+        private static long? SecondsTheTimerStartedWith(string configJson, long runSeconds)
+        {
+            using var seams = new Seams();
+            var saved = JumpEncounterType.TimerStarted;
+            long? started = null;
+
+            try
+            {
+                JumpEncounterType.TimerStarted = seconds => started = seconds;
+
+                var point = Point(OutdoorCell(0x5456, 96, 96), 96, 96, 40f, kind: "outdoor");
+                var run = OutdoorRun(new[] { point }, max: 1);
+                run.JumpTimeSeconds = runSeconds;
+                var def = Type("jump", kind: JumpEncounterType.KindName);
+                using (var doc = JsonDocument.Parse(configJson))
+                    def.Config = doc.RootElement.Clone();
+
+                var placed = ThreadEncounterPass.PlaceOne(run, null, new ThreadEncounterPick(1, def, Candidate(point, outdoor: true), PickSeed), new JumpEncounterType());
+                Assert.IsNotNull(placed, string.Join("\n", run.EncounterOutcomes));
+
+                var state = (JumpState)placed.State;
+                state.Npc = null;
+                Assert.AreEqual(JumpStartOutcome.Claimed, state.TryClaim(false, true, out var gen));
+                JumpEncounterType.Form(placed, state, gen, null);
+                Assert.AreEqual(JumpPhase.Running, state.Phase, string.Join("\n", run.EncounterOutcomes));
+                return started;
+            }
+            finally
+            {
+                JumpEncounterType.TimerStarted = saved;
+            }
+        }
+
+        [TestMethod]
+        public void A_row_timeSeconds_overrides_the_run_timer()
+        {
+            Assert.AreEqual(90L, SecondsTheTimerStartedWith("{\"timeSeconds\": 90}", 45), "the row's 90, not the run's 45");
+            Assert.AreEqual(15L, SecondsTheTimerStartedWith("{\"timeSeconds\": 15}", 200));
+        }
+
+        [TestMethod]
+        public void An_absent_timeSeconds_uses_the_run_timer()
+        {
+            Assert.AreEqual(45L, SecondsTheTimerStartedWith("{}", 45));
+            Assert.AreEqual(300L, SecondsTheTimerStartedWith("{}", 9999), "the run value is still clamped");
+        }
+
         [TestMethod]
         public void No_room_on_three_layouts_in_a_row_stops_early_with_the_no_room_reason()
         {

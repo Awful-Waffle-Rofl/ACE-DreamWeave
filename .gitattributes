@@ -41,3 +41,4 @@ tools/loot-catalog/loot-palettes.json text eol=lf
 
 # Vendored Dereth.Network mod: LF on every platform so Windows working trees match upstream bytes
 third_party/dereth/** text eol=lf
+tools/quest-guides/tierb/OWNED.txt merge=union

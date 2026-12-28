@@ -132,6 +132,8 @@ namespace ACE.Server.Tests
 
             for (var t = 0; t <= 6; t++)
                 Assert.IsTrue(store.Rewards.ContainsKey($"gauntlet_t{t}"), $"rewards.json ships the Allegiance Gauntlet tier profile gauntlet_t{t}");
+
+            Assert.IsTrue(store.Rewards.ContainsKey("christmas"), "rewards.json ships the Christmas World Event profile");
         }
 
         [TestMethod]
@@ -141,11 +143,11 @@ namespace ACE.Server.Tests
 
             var store = WorldEventAxisStore.Parse(sources, families, goals, rewards, anchors, ReadShippedBosses());
 
-            Assert.AreEqual(10, store.Sources.Count,
-                "sources.json should ship ambush + envoy_muster + rift + sky_rift + weave_spiral + the five element_portal_* themes (WP-21)");
-            Assert.AreEqual(11, store.Families.Count, "families.json should ship the testclone smoke family plus the ten boss species");
-            Assert.AreEqual(12, store.Bosses.Count, "the two built-in entries plus the ten named bosses from bosses.json");
-            Assert.AreEqual(4, store.Goals.Count, "goals.json should ship kill_count, destroy_source, kill_boss, defend_envoys");
+            Assert.AreEqual(11, store.Sources.Count,
+                "sources.json should ship ambush + envoy_muster + battlefield + rift + sky_rift + weave_spiral + the five element_portal_* themes (WP-21)");
+            Assert.AreEqual(14, store.Families.Count, "families.json should ship the testclone smoke family, the ten boss species and the Christmas snowman, winter snowman and snow tusker families");
+            Assert.AreEqual(14, store.Bosses.Count, "the two built-in entries plus the ten named bosses and the two manual-only Christmas bosses from bosses.json");
+            Assert.AreEqual(5, store.Goals.Count, "goals.json should ship kill_count, destroy_source, kill_boss, defend_envoys, battle");
             AssertShippedRewardIds(store);
             Assert.AreEqual(20, store.Anchors.Count, "anchors.json ships the 20 market city anchors (the daily scheduler list)");
             CollectionAssert.AreEqual(Array.Empty<string>(), store.Diagnostics.ToArray(), "shipped files should validate clean");
@@ -456,7 +458,10 @@ namespace ACE.Server.Tests
             // envoy_muster offers only defend_envoys, whose Hold run places its own knights, portals and waves.
             Assert.AreEqual(0f, store.Sources["envoy_muster"].ClearanceRadius);
 
-            foreach (var s in store.Sources.Values.Where(s => s.Id != "sky_rift" && s.Id != "envoy_muster"))
+            // battlefield offers only the Battle, whose own start-spot rule checks the portals' ground (World Events Battle P4).
+            Assert.AreEqual(0f, store.Sources["battlefield"].ClearanceRadius);
+
+            foreach (var s in store.Sources.Values.Where(s => s.Id != "sky_rift" && s.Id != "envoy_muster" && s.Id != "battlefield"))
                 Assert.AreEqual(s.GeometryRadius, s.ClearanceRadius, s.Id);
         }
 
@@ -1061,9 +1066,9 @@ namespace ACE.Server.Tests
             var store = WorldEventAxisStore.Parse(brokenSources, families, goals, rewards, anchors);
 
             Assert.AreEqual(0, store.Sources.Count, "the malformed axis loads empty");
-            Assert.AreEqual(4, store.Goals.Count, "the other axes still load");
+            Assert.AreEqual(5, store.Goals.Count, "the other axes still load");
             AssertShippedRewardIds(store);
-            Assert.AreEqual(11, store.Families.Count);
+            Assert.AreEqual(14, store.Families.Count);
             Assert.IsTrue(store.Diagnostics.Any(d => d.Contains("sources.json") && d.Contains("malformed")));
         }
 

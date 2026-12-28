@@ -25,7 +25,7 @@ namespace ACE.Server.Tests
     public class SummonerFocusDisplayTests
     {
         private const string PetLine = "- Summoner Focus: your summons deal +70% damage and take 35% less damage while this is wielded";
-        private const string WielderLine = "- Your own damage is 75% lower while this is wielded";
+        private const string WielderLine = "- Your own damage, except Drain Health, is 75% lower while this is wielded";
         private const string ImbuePrefix = "- Your summons share this focus's ";
 
         private static readonly string[] DoubleKeys =
@@ -87,7 +87,7 @@ namespace ACE.Server.Tests
             var lines = SummonerFocusDisplay.GetAppraisalLines(SummonerFocusTests.Wand(true, 1.14)).ToList();
 
             Assert.AreEqual("- Summoner Focus: your summons deal +140% damage and take 14% less damage while this is wielded", lines[0]);
-            Assert.AreEqual("- Your own damage is 50% lower while this is wielded", lines[1]);
+            Assert.AreEqual("- Your own damage, except Drain Health, is 50% lower while this is wielded", lines[1]);
         }
 
         [TestMethod]

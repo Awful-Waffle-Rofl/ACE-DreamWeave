@@ -184,7 +184,7 @@ namespace ACE.Server.Entity.AccountVault
         /// How tall the finished body must stand: the mule's own model height at the mule's own
         /// DefaultScale. 0 when either is unavailable, which MuleFormBody.TryComputeScale then refuses.
         /// </summary>
-        private static float MuleTargetHeight(Weenie mule, Func<uint, float> setupHeight)
+        internal static float MuleTargetHeight(Weenie mule, Func<uint, float> setupHeight)
         {
             if (setupHeight == null || mule?.PropertiesDID == null)
                 return 0f;
@@ -1007,7 +1007,7 @@ namespace ACE.Server.Entity.AccountVault
 
         private static LandblockRealmList ParseLandblockList(string configKey)
         {
-            return LandblockRealmList.Parse(PropertyManager.GetString(configKey).Item, configKey, BareMatchesEphemeral);
+            return ParsedLandblockListCache.Get(configKey, PropertyManager.GetString(configKey).Item, BareMatchesEphemeral);
         }
     }
 }

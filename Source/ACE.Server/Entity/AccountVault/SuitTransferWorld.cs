@@ -206,10 +206,13 @@ namespace ACE.Server.Entity.AccountVault
         AccountVaultStore GetStore(uint accountId);
 
         /// <summary>
-        /// AccountVaultManager.GetGrantsForGrantee: every grant naming this character as grantee. NULL means the
+        /// AccountVaultManager.GetGrantsForGrantee: every grant naming any character on this account. NULL means the
         /// read FAILED, never "nothing is shared". Its own short-lived DbContext, so safe on any thread.
         /// </summary>
-        List<ACE.Database.Models.Shard.AccountVaultGrant> GetGrantsForGrantee(uint granteeCharacterGuid);
+        List<ACE.Database.Models.Shard.AccountVaultGrant> GetGrantsForGrantee(uint accountId, uint granteeCharacterGuid);
+
+        /// <summary>AccountVaultManager.ResolveCharacterAccountId: from memory, 0 when not known.</summary>
+        uint ResolveCharacterAccountId(uint characterGuid);
 
         /// <summary>VaultGranterName.Resolve: the granter character's name, or null for the fallback wording.</summary>
         string GranterName(ACE.Database.Models.Shard.AccountVaultGrant grant);
@@ -472,7 +475,9 @@ namespace ACE.Server.Entity.AccountVault
 
         public AccountVaultStore GetStore(uint accountId) => AccountVaultManager.GetStore(accountId);
 
-        public List<ACE.Database.Models.Shard.AccountVaultGrant> GetGrantsForGrantee(uint granteeCharacterGuid) => AccountVaultManager.GetGrantsForGrantee(granteeCharacterGuid);
+        public List<ACE.Database.Models.Shard.AccountVaultGrant> GetGrantsForGrantee(uint accountId, uint granteeCharacterGuid) => AccountVaultManager.GetGrantsForGrantee(accountId, granteeCharacterGuid);
+
+        public uint ResolveCharacterAccountId(uint characterGuid) => AccountVaultManager.ResolveCharacterAccountId(characterGuid);
 
         public string GranterName(ACE.Database.Models.Shard.AccountVaultGrant grant) => VaultGranterName.Resolve(grant);
 

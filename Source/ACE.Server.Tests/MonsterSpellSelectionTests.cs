@@ -660,6 +660,31 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
+        public void TrySelect_AnAllRedundantBook_CastsNothingWhenTheFlatFallbackIsOff()
+        {
+            // a fighting mule's roll (Monster_Magic.TryRollSpell passes flatFallback false for it): a debuff that is still up is never recast
+            var onlyFire = new Dictionary<int, float> { { FireVulnOtherVI, 2.20f } };
+
+            Assert.IsTrue(MonsterSpellSelector.TrySelect(onlyFire, Shapes, WithFireVuln(2.5f), () => 0.0, out var flat), "the default: every other monster recasts it");
+            Assert.AreEqual(FireVulnOtherVI, flat);
+
+            Assert.IsFalse(MonsterSpellSelector.TrySelect(onlyFire, Shapes, WithFireVuln(2.5f), () => 0.0, out var none, flatFallback: false));
+            Assert.AreEqual(0, none);
+
+            // an entry that is NOT up survives and is still rolled
+            var both = new Dictionary<int, float> { { FireVulnOtherVI, 2.20f }, { ImperilOther, 2.20f } };
+
+            Assert.IsTrue(MonsterSpellSelector.TrySelect(both, Shapes, WithFireVuln(2.5f), () => 0.0, out var survivor, flatFallback: false));
+            Assert.AreEqual(ImperilOther, survivor);
+
+            // survivors with no cast chance at all are the selector's other flat-pass entry: also switched off
+            var zeroSurvivor = new Dictionary<int, float> { { FireVulnOtherVI, 2.05f }, { HarmOtherVI, 0.0f } };
+
+            Assert.IsTrue(MonsterSpellSelector.TrySelect(zeroSurvivor, Shapes, WithFireVuln(2.5f), () => 0.0, out _));
+            Assert.IsFalse(MonsterSpellSelector.TrySelect(zeroSurvivor, Shapes, WithFireVuln(2.5f), () => 0.0, out _, flatFallback: false));
+        }
+
+        [TestMethod]
         public void TrySelect_WithAnRngThatAlwaysFails_SelectsNothing()
         {
             Assert.IsFalse(MonsterSpellSelector.TrySelect(FullBook(), Shapes, FullyDebuffed, AlwaysFails, out var spellId));

@@ -167,6 +167,11 @@ namespace ACE.Server.WorldObjects
                 if (creature is CombatPet && (player != null || this is CombatPet))
                     continue;
 
+                // Fighting Mules (owner ruling 2026-12-17): a player's cleave never spends a swing on a combat mule. Named on its own so it
+                // holds if the combat-pet rule above is ever relaxed.
+                if (FightingMule.RefusesPlayerHarm(this, creature))
+                    continue;
+
                 // no objects in cleave range
                 var cylDist = GetCylinderDistance(creature);
                 if (cylDist > CleaveCylRange)

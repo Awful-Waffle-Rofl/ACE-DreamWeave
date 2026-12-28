@@ -844,7 +844,16 @@ namespace ACE.Server.WorldObjects
             if (trophy_drop_rate != 1.0)
                 return CreateListSelect(createList, (float)trophy_drop_rate);
 
-            var rng = ThreadSafeRandom.Next(0.0f, 1.0f);
+            return CreateListSelect(createList, () => ThreadSafeRandom.Next(0.0f, 1.0f));
+        }
+
+        /// <summary>
+        /// The unmodified create-list selection (no drop rate modifier) with the random source injected:
+        /// <paramref name="nextUnit"/> answers a number in [0, 1). The fighting mule's outfit passes a seeded one, and reads no tunable.
+        /// </summary>
+        internal static List<PropertiesCreateList> CreateListSelect(List<PropertiesCreateList> createList, Func<double> nextUnit)
+        {
+            var rng = nextUnit();
             var totalProbability = 0.0f;
             var rngSelected = false;
 
@@ -863,7 +872,7 @@ namespace ACE.Server.WorldObjects
                     if (totalProbability >= 1.0f)
                     {
                         totalProbability = 0.0f;
-                        rng = ThreadSafeRandom.Next(0.0f, 1.0f);
+                        rng = nextUnit();
                         rngSelected = false;
                     }
 

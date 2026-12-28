@@ -483,7 +483,8 @@ namespace ACE.Server.Tests.ThreadDungeons
         public void Every_With_preserves_the_guide_tag()
         {
             var tag = new GuideTag(200, 4, 1342177281u);
-            var spec = BoundFull(tag);
+            var lure = new LureTag("golem", true, 1008713u);
+            var spec = BoundFull(tag).WithLure(lure);
 
             var rebuilt = new (string Name, DungeonGemSpec Spec)[]
             {
@@ -494,6 +495,7 @@ namespace ACE.Server.Tests.ThreadDungeons
                 ("WithPresses", spec.WithPresses(2)),
                 ("WithLocks", spec.WithLocks(new[] { "precise" })),
                 ("WithLoad", spec.WithLoad(new[] { (626u, 1) })),
+                ("WithLure", spec.WithLure(new LureTag(null, false, 1008700u))),
             };
 
             foreach (var (name, result) in rebuilt)
@@ -502,10 +504,80 @@ namespace ACE.Server.Tests.ThreadDungeons
                 StringAssert.Contains(result.Serialize(), "|guide=200:4:1342177281", name);
             }
 
+            // Every With* other than WithLure also carries the lure tag (WithGuide included).
+            foreach (var (name, result) in rebuilt)
+            {
+                if (name == "WithLure") continue;
+                Assert.AreEqual(lure, result.Lure, $"{name} dropped or altered the lure tag");
+                StringAssert.Contains(result.Serialize(), "|lure=golem:taut:1008713", name);
+            }
+            Assert.AreEqual(lure, spec.WithGuide(new GuideTag(375, 1, 5u)).Lure, "WithGuide dropped the lure tag");
+            Assert.AreEqual(lure, spec.WithGuide(null).Lure, "WithGuide(null) dropped the lure tag");
+
             // WithGuide itself: replaces, and null clears back to the byte-identical untagged form.
             Assert.AreEqual(new GuideTag(375, 1, 5u), spec.WithGuide(new GuideTag(375, 1, 5u)).Guide);
             Assert.IsNull(spec.WithGuide(null).Guide);
-            Assert.AreEqual(BoundNoGuide, spec.WithGuide(null).Serialize());
+            Assert.AreEqual(BoundNoGuide, spec.WithGuide(null).WithLure(null).Serialize());
+
+            // WithLure itself: replaces, and null clears the lure while keeping the guide.
+            Assert.AreEqual(new LureTag(null, false, 1008700u), spec.WithLure(new LureTag(null, false, 1008700u)).Lure);
+            Assert.IsNull(spec.WithLure(null).Lure);
+            Assert.AreEqual(tag, spec.WithLure(null).Guide);
+        }
+
+        // ---- lure= (Encounter Lure tag) --------------------------------------------------------------------
+
+        /// <summary>
+        /// THE BYTE-IDENTITY PIN FOR lure=. The literals are copied from origin/master's
+        /// DungeonGemSpecTests (FullV2, BoundNoGuide and A_guide_tag_round_trips' expected string) as they
+        /// stood before the lure field existed, not produced by the new code.
+        /// </summary>
+        [TestMethod]
+        public void An_unlured_spec_serializes_byte_identically()
+        {
+            var golden = new[]
+            {
+                "v2|dg=filos_doom|lvl=195|tier=7|fam=any|seed=0|mods=savage:17.5,precise:10|press=1|lock=savage|load=1650:2,1643:1",
+                "v2|dg=filos_doom|lvl=195|tier=7|fam=any|seed=0|mods=savage:17.5,precise:10|press=1|lock=savage|load=1650:2,1643:1|run=2147488052|owner=1342177281",
+                "v2|dg=filos_doom|lvl=195|tier=7|fam=any|seed=0|mods=savage:17.5,precise:10|press=1|lock=savage|load=1650:2,1643:1|guide=125:3:1342177281|run=2147488052|owner=1342177281",
+            };
+
+            foreach (var text in golden)
+            {
+                Assert.IsTrue(DungeonGemSpec.TryParse(text, out var spec, out var error), error);
+                Assert.IsNull(spec.Lure, text);
+                Assert.AreEqual(text, spec.Serialize());
+            }
+
+            Assert.AreEqual(golden[1], BoundFull().Serialize());
+            Assert.AreEqual(golden[2], BoundFull(new GuideTag(125, 3, 1342177281u)).Serialize());
+        }
+
+        private const string LureBase = "v2|dg=any|lvl=50|tier=3|fam=any|seed=0|mods=|press=0|lock=|load=";
+
+        [TestMethod]
+        public void Lure_sits_after_guide_and_before_run_owner()
+        {
+            var spec = new DungeonGemSpec("any", 50, 3, "any", 0, null, 9u, 7u,
+                guide: new GuideTag(150, 1, 7u), lure: new LureTag("jump", true, 1008710u));
+            Assert.AreEqual(LureBase + "|guide=150:1:7|lure=jump:taut:1008710|run=9|owner=7", spec.Serialize());
+
+            // Position-independent on input, and the round trip is exact.
+            Assert.IsTrue(DungeonGemSpec.TryParse("v2|lure=jump:taut:1008710|owner=7|dg=any|run=9|lvl=50|guide=150:1:7|tier=3|fam=any|seed=0|mods=", out var back, out var error), error);
+            Assert.AreEqual(new LureTag("jump", true, 1008710u), back.Lure);
+            Assert.AreEqual(spec.Serialize(), back.Serialize());
+
+            // A lure without a guide or binding is written last.
+            Assert.AreEqual(LureBase + "|lure=any:plain:1008700",
+                new DungeonGemSpec("any", 50, 3, "any", 0, null, 0, 0, lure: new LureTag(null, false, 1008700u)).Serialize());
+        }
+
+        [TestMethod]
+        public void A_duplicate_lure_field_is_refused()
+        {
+            Assert.IsFalse(DungeonGemSpec.TryParse(LureBase + "|lure=jump:taut:1008710|lure=any:plain:1008700", out var spec, out var error));
+            Assert.IsNull(spec);
+            StringAssert.Contains(error, "duplicate field 'lure'");
         }
     }
 }

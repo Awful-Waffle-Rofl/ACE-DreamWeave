@@ -369,6 +369,12 @@ namespace ACE.Server.WorldObjects
         /// </summary>
         public void ApplyWeaponModCreatureDeath(Creature victim)
         {
+            // A dead killer takes nothing, matching ApplyWeaponModPetKill. A kill landed by a dead player's damage-over-time
+            // reaches here from Creature.OnDeath; without this, Second Wind healed them back above zero mid death sequence
+            // and the next hit ran Player.Die a second time (Discord bug-reports post 1574892157284651028).
+            if (IsDead)
+                return;
+
             if (victim == null || victim == this || PvpClassifier.IsPvp(this, victim) || victim is Pet)
                 return;
 

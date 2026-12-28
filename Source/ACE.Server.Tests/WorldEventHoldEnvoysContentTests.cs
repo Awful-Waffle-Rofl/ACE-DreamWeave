@@ -169,7 +169,7 @@ namespace ACE.Server.Tests
             var catalog = WorldEventHoldComposerGateTests.CatalogFor(family);
 
             Assert.IsFalse(store.Sources["envoy_muster"].InGameRandom);
-            Assert.IsTrue(store.Sources.Values.Where(s => s.Id != "envoy_muster").All(s => s.InGameRandom), "only envoy_muster opts out");
+            Assert.IsTrue(store.Sources.Values.Where(s => s.Id != "envoy_muster").All(s => s.InGameRandom), "only envoy_muster opts out (the Battle's source rolls like every other option)");
 
             var saved = WorldEventComposer.HoldEnabledReader;
             try

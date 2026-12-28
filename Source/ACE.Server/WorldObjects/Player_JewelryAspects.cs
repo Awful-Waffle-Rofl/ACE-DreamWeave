@@ -48,6 +48,31 @@ namespace ACE.Server.WorldObjects
                 false);
         }
 
+        /// <summary>
+        /// Whose worn Attack aspects supply Penetration for a hit by <paramref name="hitter"/> on <paramref name="target"/>: the hitter
+        /// itself when it is a Player, or a player's combat pet's owner (a pet uses its owner's worn jewelry). PvE only, with the same
+        /// guards as SummonerFocus: the pet must be a non-Echo CombatPet with an owner who is not in a PvP match, and the target must not
+        /// be player-side (a Player or an owned CombatPet). A Hunter's Echo is excluded because its arrows already resolve through the
+        /// owner's own Player.DamageTarget, so routing it here would double-count. Null when no one supplies Penetration.
+        /// </summary>
+        public static Player GetPenetrationSource(WorldObject hitter, WorldObject target)
+        {
+            if (hitter is Player player)
+                return player;
+
+            if (hitter is not CombatPet pet || pet.IsHuntersEcho || pet is FightingMule)
+                return null;
+
+            var owner = pet.P_PetOwner;
+            if (owner == null || owner.IsInPvpMatch)
+                return null;
+
+            if (target is Player || target is CombatPet { P_PetOwner: not null })
+                return null;
+
+            return owner;
+        }
+
         /// <summary>Penetration p: the fraction of a target's elemental resistance ignored by worn Attack aspects (never armor), which also scales damage up against a target that does not resist (see GetPenetrationAmplify). 0.0 when off or against a player.</summary>
         public double GetPenetrationAgainst(WorldObject target)
         {

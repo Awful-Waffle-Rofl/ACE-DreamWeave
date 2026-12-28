@@ -446,6 +446,12 @@ namespace ACE.Server.WorldObjects
             if (chance <= 0.0 || ThreadSafeRandom.Next(0.0f, 1.0f) > chance)
                 return false;
 
+            // Drift Tier level gate: an attacker this monster's gate refuses (a player below its level, a low owner's pet)
+            // still sees the avoid, but no reactor answers it - no riposte, no reflect on=avoid, no debuff on=avoid. Reflect
+            // on=hit and every damage reactor are also stopped at TakeDamage (TargetLevelGate.RefusesHit).
+            if (RefusesTarget(attacker))
+                return true;
+
             // every carried handler, granter and reactor alike - see the doc comment above for why this is
             // not a weighted pick
             for (var i = 0; i < indexes.Count; i++)

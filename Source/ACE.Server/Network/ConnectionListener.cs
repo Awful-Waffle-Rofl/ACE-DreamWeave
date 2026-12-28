@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -24,7 +25,11 @@ namespace ACE.Server.Network
 
         private readonly uint listeningPort;
 
-        private readonly byte[] buffer = new byte[ClientPacket.MaxPacketSize];
+        /// <summary>The TrustedProxyAddresses set, parsed once and shared by both listeners. Empty = SPP off.</summary>
+        private readonly IReadOnlySet<IPAddress> trustedProxies;
+
+        /// <summary>ClientPacket.MaxPacketSize, plus room for a proxy header only when a trusted proxy is configured.</summary>
+        private readonly byte[] buffer;
 
         private readonly IPAddress listeningHost;
 
@@ -34,7 +39,14 @@ namespace ACE.Server.Network
 
             listeningHost = host;
             listeningPort = port;
+
+            trustedProxies = SimpleProxyProtocolHeader.Configured;
+            buffer = new byte[ReceiveBufferSize(trustedProxies.Count > 0)];
         }
+
+        /// <summary>The receive buffer size: 1024, or 1024 + 38 when any proxy is trusted.</summary>
+        internal static int ReceiveBufferSize(bool trustConfigured)
+            => ClientPacket.MaxPacketSize + (trustConfigured ? SimpleProxyProtocolHeader.HeaderSize : 0);
 
         public void Start()
         {
@@ -118,12 +130,26 @@ namespace ACE.Server.Network
                     packetLog.DebugFormat("{0}", sb);
                 }
 
-                var packet = new ClientPacket();
+                // Simple Proxy Protocol: from a trusted proxy every datagram must carry the header (dropped here, before
+                // Unpack, if not); from any other address the bytes are never inspected for one.
+                var verdict = SimpleProxyProtocolHeader.TryUnwrap(buffer, dataSize, ipEndpoint.Address, trustedProxies, out var proxyHeader);
 
-                if (packet.Unpack(buffer, dataSize))
-                    NetworkManager.ProcessPacket(this, packet, ipEndpoint, dataSize);
+                if (SimpleProxyProtocolHeader.IsAccepted(verdict))
+                {
+                    var offset = proxyHeader != null ? SimpleProxyProtocolHeader.HeaderSize : 0;
+                    var packetSize = dataSize - offset;
 
-                packet.ReleaseBuffer();
+                    var packet = new ClientPacket();
+
+                    // packetSize, the AC packet without the proxy header, is what the session sees; the wire size was
+                    // recorded in the metrics above.
+                    if (packet.Unpack(buffer, packetSize, offset))
+                        NetworkManager.ProcessPacket(this, packet, ipEndpoint, packetSize, proxyHeader);
+
+                    packet.ReleaseBuffer();
+                }
+                else
+                    SimpleProxyProtocolDrops.Note(verdict, ipEndpoint, dataSize);
             }
             catch (SocketException socketException)
             {

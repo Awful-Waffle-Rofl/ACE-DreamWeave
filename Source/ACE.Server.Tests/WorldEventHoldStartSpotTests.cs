@@ -290,6 +290,46 @@ namespace ACE.Server.Tests
             Assert.AreEqual("here", composition.Anchor.DisplayName);
         }
 
+        // ---- house barriers: neither search may move a start onto ground that would be refused ------------------------
+
+        /// <summary>A composition whose arena is 12 m, so one house cell under the spot is well over the share.</summary>
+        private static WorldEventComposition SmallArena(GoalDef goal, Position anchor)
+        {
+            var whole = Compose(goal, anchor);
+            var source = new SourceThemeDef { Id = "ambush", DisplayName = "Ambush", RewardRadius = 12f, CompatibleGoals = new List<string> { goal.Id } };
+
+            return new WorldEventComposition(source, whole.Families, BossDef.None, goal, new RewardDef { Id = "standard", DisplayName = "Crate" },
+                whole.Anchor, anchor, WorldEventAxisStore.Empty);
+        }
+
+        private static uint CellOf(Position p) => (p.LandblockId.Raw & 0xFFFF0000) | (p.LandblockId.Raw & 0xFFFF);
+
+        [TestMethod]
+        [DataRow(3.0, 200.0, DisplayName = "the clear-area search")]
+        [DataRow(120.0, 200.0, DisplayName = "the re-roll near a town")]
+        public void Rule_TheNearestOpenSpotIsAHouseCell_TheRuleTakesAnother(double closedWithin, double townEast)
+        {
+            var goal = Envoys();
+            var ax = GX(Anchor());
+            var ay = GY(Anchor());
+            var town = new WorldEventTown("Near", (float)(ax + townEast), (float)ay);
+            var land = new FakeLand { Ok = (x, y) => Math.Sqrt((x - ax) * (x - ax) + (y - ay) * (y - ay)) > closedWithin };
+
+            WorldEventHoldStartSpotRule HouseRule(Func<uint, bool> houses) => new WorldEventHoldStartSpotRule(() => land, () => new[] { town },
+                new Random(5), g => WorldEventHoldSettingsResolver.Resolve(g, _ => null), houses);
+
+            var free = Anchor();
+            Assert.IsTrue(HouseRule(_ => false).TryResolve(SmallArena(goal, free), Asked(free), out var error), error);
+            Assert.IsTrue(Math.Abs(GX(free) - ax) + Math.Abs(GY(free) - ay) > 1, "control: with no house the rule moves to a first spot");
+
+            var house = CellOf(free);
+            var anchor = Anchor();
+            Assert.IsTrue(HouseRule(cell => cell == house).TryResolve(SmallArena(goal, anchor), Asked(anchor), out error), error);
+
+            Assert.IsTrue(Math.Abs(GX(anchor) - ax) + Math.Abs(GY(anchor) - ay) > 1, "still moved off the closed spot");
+            Assert.IsNull(WorldEventHouseBarrier.StartRefusal(anchor, 12f, cell => cell == house), $"{anchor.ToLOCString()} is behind the house");
+        }
+
         [TestMethod]
         public void Renamed_CopiesEveryField_AndTheBiomeList()
         {

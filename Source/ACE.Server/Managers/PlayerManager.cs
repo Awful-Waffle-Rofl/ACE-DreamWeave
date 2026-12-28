@@ -14,6 +14,7 @@ using ACE.Entity;
 using ACE.Entity.Enum;
 using ACE.Entity.Enum.Properties;
 using ACE.Server.Entity;
+using ACE.Server.Entity.AccountVault;
 using ACE.Server.Network.Enum;
 using ACE.Server.Network.GameEvent.Events;
 using ACE.Server.Network.GameMessages;
@@ -455,6 +456,43 @@ namespace ACE.Server.Managers
             return results;
         }
 
+        /// <summary>
+        /// Online players connected through the DreamWeave web client: a subset of <see cref="GetOnlineCount"/>.
+        /// Web-client sessions arrive through a trusted relay, so Session.ViaProxy is the signal. Runs on the
+        /// metrics scrape thread, so it takes only the read lock and never throws.
+        /// </summary>
+        public static int GetOnlineWebClientCount()
+        {
+            try
+            {
+                playersLock.EnterReadLock();
+                try
+                {
+                    return CountWebClients(onlinePlayers.Values.Select(p => p.Session));
+                }
+                finally
+                {
+                    playersLock.ExitReadLock();
+                }
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        /// <summary>Counting rule for GetOnlineWebClientCount: a session counts when it came through the proxy; a null session does not.</summary>
+        internal static int CountWebClients(IEnumerable<ACE.Server.Network.Session> sessions)
+        {
+            var count = 0;
+            foreach (var session in sessions)
+            {
+                if (session?.ViaProxy == true)
+                    count++;
+            }
+            return count;
+        }
+
         public static int GetOnlineCount()
         {
             playersLock.EnterReadLock();
@@ -544,6 +582,8 @@ namespace ACE.Server.Managers
         /// </summary>
         public static bool SwitchPlayerFromOfflineToOnline(Player player)
         {
+            MuleLevelStore.InvalidateCap(player.Account?.AccountId ?? 0);
+
             playersLock.EnterWriteLock();
             try
             {
@@ -580,6 +620,39 @@ namespace ACE.Server.Managers
         /// It will return false if the player was not found in the OnlinePlayers dictionary (which should never happen), or player already exists in the OfflinePlayers dictionary (which should never happen).
         /// </summary>
         public static bool SwitchPlayerFromOnlineToOffline(Player player)
+        {
+            try
+            {
+                return SwitchPlayerFromOnlineToOfflineCore(player);
+            }
+            finally
+            {
+                // the account's cached mule level cap is stale now; inside the finally and guarded so it can neither be skipped nor break the logout
+                try
+                {
+                    MuleLevelStore.InvalidateCap(player.Account?.AccountId ?? 0);
+                }
+                catch (Exception ex)
+                {
+                    log.Error($"PlayerManager.SwitchPlayerFromOnlineToOffline: invalidating the mule level cap for {player.Name} (0x{player.Guid}) threw", ex);
+                }
+
+                // Encounter Lure refunds queued on this player's action queue are discarded with it: credit any still pending
+                // through the offline bank path now (exactly once; ThreadLureRefund.PendingCredit). On every return path,
+                // including the "should never happen" ones; a credit that finds no offline record stays pending. Never
+                // blocks the logout.
+                try
+                {
+                    ACE.Server.ThreadDungeons.ThreadLureRefund.OnOwnerWentOffline(player.Guid.Full);
+                }
+                catch (Exception ex)
+                {
+                    log.Error($"PlayerManager.SwitchPlayerFromOnlineToOffline: settling pending Lure refunds for {player.Name} (0x{player.Guid}) threw", ex);
+                }
+            }
+        }
+
+        private static bool SwitchPlayerFromOnlineToOfflineCore(Player player)
         {
             playersLock.EnterWriteLock();
             try
@@ -618,6 +691,9 @@ namespace ACE.Server.Managers
         /// </summary>
         public static void HandlePlayerDelete(uint characterGuid)
         {
+            // the account's mule level cap follows its best counting character, which this delete may have been
+            Player.MuleCapRosterChanged(FindByGuid(characterGuid)?.Account?.AccountId ?? 0);
+
             AllegianceManager.HandlePlayerDelete(characterGuid);
 
             HouseManager.HandlePlayerDelete(characterGuid);

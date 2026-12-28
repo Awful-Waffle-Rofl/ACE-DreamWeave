@@ -14,15 +14,15 @@ namespace ACE.Server.Tests
     public class AllegiancePassupTests
     {
         [TestMethod]
-        public void PatronPassupRate_DefaultsToTenPercent()
+        public void PatronPassupRate_DefaultsToTwentyPercent()
         {
-            Assert.AreEqual(0.10, AllegianceManager.PatronPassupRate, 1e-9);
+            Assert.AreEqual(0.20, AllegianceManager.PatronPassupRate, 1e-9);
         }
 
         [TestMethod]
-        public void GrandPatronPassupRate_DefaultsToTwoPercent()
+        public void GrandPatronPassupRate_DefaultsToFourPercent()
         {
-            Assert.AreEqual(0.02, AllegianceManager.GrandPatronPassupRate, 1e-9);
+            Assert.AreEqual(0.04, AllegianceManager.GrandPatronPassupRate, 1e-9);
         }
 
         [TestMethod]
@@ -96,7 +96,7 @@ namespace ACE.Server.Tests
             var second = AllegianceManager.GetPatronPassupRate();
 
             Assert.AreEqual(first, second, 1e-12);
-            Assert.AreEqual(0.10, first, 1e-9);
+            Assert.AreEqual(0.20, first, 1e-9);
         }
     }
 }

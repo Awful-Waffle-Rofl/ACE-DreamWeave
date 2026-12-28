@@ -5,12 +5,14 @@ using System.Threading.Tasks;
 
 using ACE.Database;
 using ACE.Database.Models.Shard;
+using ACE.Entity.Enum;
 using ACE.Server.Avatars.Gauntlet;
 using ACE.Server.Managers;
 using ACE.Server.Tests;
 using ACE.Server.Tests.ThreadDungeons;
 using ACE.Server.ThreadDungeons;
 using ACE.Server.ThreadDungeons.Defs;
+using ACE.Server.WorldEvents;
 using ACE.Server.WorldObjects;
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -67,22 +69,50 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             }
 
             public IReadOnlyList<GauntletOccupant> Occupants(GauntletRun run) => Inside.ToList();
-            public void TellInside(GauntletRun run, string text) => Lines.Add(text);
+            /// <summary>Every send of every kind, in order, with the character it was for (0 for the arena or the allegiance).</summary>
+            public readonly List<(string To, uint Guid, string Line)> Sends = new List<(string, uint, string)>();
+            public readonly Dictionary<uint, string> Names = new Dictionary<uint, string>();
+            public bool ThrowOnName;
+            /// <summary>Makes a send throw: (character or 0 for the arena, line).</summary>
+            public Func<uint, string, bool> SendFault = (_, _) => false;
+            public string CharacterName(uint characterGuid)
+            {
+                if (ThrowOnName)
+                    throw new InvalidOperationException("fake name fault");
+
+                return Names.TryGetValue(characterGuid, out var name) ? name : null;
+            }
+            public void TellInside(GauntletRun run, string text)
+            {
+                if (SendFault(0, text))
+                    throw new InvalidOperationException("fake send fault");
+
+                Lines.Add(text);
+                Sends.Add(("inside", 0, text));
+            }
             /// <summary>The guids an allegiance send reaches (the online members it found).</summary>
             public HashSet<uint> AllegianceReach = new HashSet<uint>();
-            public ICollection<uint> ToAllegiance(uint monarchGuid, string text) { AllegianceLines.Add((monarchGuid, text)); return new HashSet<uint>(AllegianceReach); }
+            public ICollection<uint> ToAllegiance(uint monarchGuid, string text) { AllegianceLines.Add((monarchGuid, text)); Sends.Add(("allegiance", 0, text)); return new HashSet<uint>(AllegianceReach); }
 
             /// <summary>Lines told inside, per occupant, minus the excepted ones (the per-member view of TellInsideExcept).</summary>
             public readonly List<(uint Guid, string Line)> InsideLinesByMember = new List<(uint, string)>();
             public void TellInsideExcept(GauntletRun run, string text, ICollection<uint> except)
             {
                 Lines.Add(text);
+                Sends.Add(("insideExcept", 0, text));
                 foreach (var o in Inside)
                     if (except == null || !except.Contains(o.Guid))
                         InsideLinesByMember.Add((o.Guid, text));
             }
             public readonly List<(uint Guid, string Line)> CharacterLines = new List<(uint, string)>();
-            public void TellCharacter(uint characterGuid, string text) => CharacterLines.Add((characterGuid, text));
+            public void TellCharacter(uint characterGuid, string text)
+            {
+                if (SendFault(characterGuid, text))
+                    throw new InvalidOperationException("fake send fault");
+
+                CharacterLines.Add((characterGuid, text));
+                Sends.Add(("character", characterGuid, text));
+            }
             public void EvictAndRelease(GauntletRun run, string line) => Evictions.Add((run.RunKey, line));
 
             public void Drain()
@@ -243,8 +273,7 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             public int Window = NoGauntletHooks.DefaultClaimWindowSeconds;
 
             public void Spawn(GauntletRun run) => Calls.Add("fighter.spawn");
-            public readonly List<bool> RestampClears = new List<bool>();
-            public void Restamp(GauntletRun run, GauntletWavePlan wave, bool clearBuffs) { Calls.Add("fighter.restamp"); Restamps.Add(wave); RestampClears.Add(clearBuffs); }
+            public void Restamp(GauntletRun run, GauntletWavePlan wave) { Calls.Add("fighter.restamp"); Restamps.Add(wave); }
             public void Respawn(GauntletRun run) => Calls.Add("fighter.respawn");
             void IGauntletFighterHooks.Remove(GauntletRun run) => Calls.Add("fighter.remove");
             public void Ensure(GauntletRun run) { }
@@ -529,15 +558,15 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             h.Advance(0.5);
             Assert.AreEqual(GauntletState.Intermission, run.State, "fixture");
             Assert.AreEqual(2, h.PlanCalls.Last().Headcount, "fixture: pre-planned at the break's start for the 2 inside");
-            Assert.IsTrue(h.Hooks.RestampClears.Last(), "fixture: the break-start restamp cleared buffs");
-            var restamps = h.Hooks.RestampClears.Count;
+            var restamps = h.Hooks.Restamps.Count;
+            Assert.IsTrue(restamps >= 1, "fixture: the break-start restamp happened");
 
             h.Inside(0x50003201, 0x50003202, 0x50003203, 0x50003204, 0x50003205, 0x50003206, 0x50003207, 0x50003208);
             h.Advance(21);
             Assert.AreEqual(2, run.CurrentWave, "fixture: wave 2 started");
             Assert.AreEqual(8, h.PlanCalls.Last().Headcount, "the 6 who joined in the break count: re-planned for 8");
             Assert.AreEqual(8, h.Manager.ListRuns().Single().Headcount, "the wave runs with 8");
-            CollectionAssert.AreEqual(new[] { false }, h.Hooks.RestampClears.Skip(restamps).ToArray(), "the re-plan's stats arrive without a second buff clear");
+            Assert.AreEqual(1, h.Hooks.Restamps.Count - restamps, "the re-plan's stats arrive in one more restamp");
         }
 
         [TestMethod]
@@ -1397,8 +1426,222 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
                 (Earned, "You have earned a Gauntlet crate."),
                 (Short, "You fought or helped others in 1 of the 2 waves needed for a crate."),
                 (Idle, "You fought or helped others in 0 of the 2 waves needed for a crate."),
+                (Earned, "You dealt no damage this run."),
+                (Short, "You dealt no damage this run."),
+                (Idle, "You dealt no damage this run."),
             }, h.World.CharacterLines.ToArray(), "each fought member hears where they stand");
             Assert.AreEqual((1, 2), run.WaveCredit(Short));
+        }
+
+        // ---- damage totals --------------------------------------------------------------------------------------------------
+
+        private static long DamageOf(GauntletRun run, WorldObject who)
+            => run.DamageTotals().TryGetValue(who.Guid.Full, out var total) ? total : 0L;
+
+        [TestMethod]
+        public void Damage_DirectPetAndMuleHits_ReachTheOwnersTotal()
+        {
+            var h = new Harness();
+            var run = h.StartActive();
+            var creature = GauntletContactTests.MakeCreature(run, 1);
+            var member = GauntletContactTests.MakeBare<Player>("Hitter");
+            var pet = GauntletContactTests.MakeBare<CombatPet>("Pet");
+            pet.P_PetOwner = member;
+            var mule = GauntletContactTests.MakeBare<FightingMule>("Mule");
+            mule.P_PetOwner = member;
+            var fighter = GauntletContactTests.MakeBare<CombatPet>("Avatar");
+
+            creature.DamageHistory.Add(member, DamageType.Slash, 25);
+            Assert.AreEqual(25L, DamageOf(run, member), "a direct hit");
+
+            creature.DamageHistory.Add(pet, DamageType.Slash, 1000);
+            creature.DamageHistory.Add(mule, DamageType.Slash, 3);
+            creature.DamageHistory.Add(fighter, DamageType.Slash, 9999);
+            WorldEventHooks.OnDamageRecorded(member, creature, 500);   // the creature hits back
+
+            Assert.AreEqual(1028L, DamageOf(run, member), "the pet's and the mule's hits are the owner's; a hit taken is not");
+            Assert.AreEqual(1, run.DamageTotals().Count, "the ownerless fighter's damage is credited to nobody");
+        }
+
+        [TestMethod]
+        public void Damage_ZeroHit_IsContactWithNoDamage()
+        {
+            var h = new Harness();
+            var run = h.StartActive();
+            var creature = GauntletContactTests.MakeCreature(run, 1);
+            var member = GauntletContactTests.MakeBare<Player>("Warded");
+
+            creature.DamageHistory.Add(member, DamageType.Slash, 0);
+
+            CollectionAssert.AreEqual(new[] { 1 }, run.ActiveWaves(member.Guid.Full).ToArray(), "still active contact");
+            Assert.AreEqual(0, run.DamageTotals().Count, "and nothing added");
+        }
+
+        [TestMethod]
+        public void Damage_HeldMember_AddsNothing()
+        {
+            var h = new Harness();
+            var run = h.StartActive();
+            var creature = GauntletContactTests.MakeCreature(run, 1);
+            var held = GauntletContactTests.MakeBare<Player>("Held");
+            var free = GauntletContactTests.MakeBare<Player>("Free");
+            h.Hooks.Held.Add(held.Guid.Full);
+
+            creature.DamageHistory.Add(held, DamageType.Slash, 40);
+            creature.DamageHistory.Add(free, DamageType.Slash, 40);
+
+            Assert.AreEqual(0L, DamageOf(run, held));
+            Assert.AreEqual(40L, DamageOf(run, free), "control: a member who is not held is counted");
+        }
+
+        [TestMethod]
+        public void Rewarding_DamageLines_FollowTheCachesLine_AndPrecedeEachCrateLine()
+        {
+            const uint Alice = 0x50009001, Bob = 0x50009002, Gone = 0x50009003, Idle = 0x50009004;
+            var h = new Harness { Plans = (w, hc) => TrashPlan(w, 2) };
+            h.Hooks.Window = 300;
+            h.World.AllegianceReach = new HashSet<uint> { Alice };
+            h.World.Names[Alice] = "Alice";
+            h.World.Names[Bob] = "Bob";
+            h.World.Names[Gone] = "Cara";
+            var run = h.StartActive();
+            h.Inside(Alice, Bob, Idle);   // Cara has logged out
+
+            run.RecordContact(Alice, 1, active: true, damage: 900_000);
+            run.RecordContact(Bob, 1, active: true, damage: 1_234_567);
+            run.RecordContact(Gone, 1, active: true, damage: 12_000);
+            run.RecordContact(Gone, 1, active: true, damage: 345);
+            run.RecordContact(Idle, 1, active: false);
+
+            h.Advance(245);
+            Assert.AreEqual(GauntletState.Rewarding, run.State, "fixture: the timer ended wave 1 with its creatures alive");
+
+            var caches = GauntletRun.CachesLine(1, 300);
+            var sends = h.World.Sends.SkipWhile(s => s.Line != caches).ToArray();
+
+            CollectionAssert.AreEqual(new[]
+            {
+                ("allegiance", 0u, caches),
+                ("insideExcept", 0u, caches),
+                ("inside", 0u, "Top damage: Bob 1,234,567, Alice 900,000, Cara 12,345."),
+                ("character", Alice, "You dealt 900,000 damage this run, rank 2 of 3."),
+                ("character", Alice, GauntletRun.EarnedLine),
+                ("character", Bob, "You dealt 1,234,567 damage this run, rank 1 of 3."),
+                ("character", Bob, GauntletRun.EarnedLine),
+                ("character", Gone, "You dealt 12,345 damage this run, rank 3 of 3."),
+                ("character", Gone, GauntletRun.EarnedLine),
+                ("character", Idle, "You dealt no damage this run."),
+                ("character", Idle, GauntletRun.ShortLine(0, 1)),
+            }, sends);
+        }
+
+        [TestMethod]
+        public void Rewarding_NobodyDealtDamage_SendsNoTopLine()
+        {
+            var h = new Harness { Plans = (w, hc) => TrashPlan(w, 2) };
+            var run = h.StartActive();
+            run.RecordContact(MemberGuid, 1, active: false);
+
+            h.Advance(245);
+            Assert.AreEqual(GauntletState.Rewarding, run.State, "fixture");
+
+            Assert.IsFalse(h.World.Lines.Any(l => l.StartsWith("Top damage")));
+            CollectionAssert.Contains(h.World.CharacterLines, (MemberGuid, "You dealt no damage this run."));
+        }
+
+        [TestMethod]
+        public void LostInstance_SendsNoDamageLines()
+        {
+            var h = new Harness();
+            var run = h.StartActive();
+            run.RecordContact(MemberGuid, 1, active: true, damage: 500);
+
+            h.World.Loaded = false;
+            h.Advance(1);
+            Assert.IsTrue(run.IsTerminal, "fixture: the run closed on the lost copy");
+
+            Assert.IsFalse(h.World.Sends.Any(s => s.Line.StartsWith("Top damage") || s.Line.StartsWith("You dealt")));
+        }
+
+        // ---- a fault in the damage lines ------------------------------------------------------------------------------------
+
+        private const uint FaultA = 0x50009101, FaultB = 0x50009102;
+
+        /// <summary>A run that ends with two dealers, under <paramref name="world"/>'s faults.</summary>
+        private static Harness EndWithTwoDealers(Action<FakeWorld> world)
+        {
+            var h = new Harness { Plans = (w, hc) => TrashPlan(w, 2) };
+            h.World.Names[FaultA] = "Alice";
+            h.World.Names[FaultB] = "Bob";
+            world(h.World);
+            var run = h.StartActive();
+            run.RecordContact(FaultA, 1, active: true, damage: 20);
+            run.RecordContact(FaultB, 1, active: true, damage: 10);
+
+            h.Advance(245);
+            Assert.AreEqual(GauntletState.Rewarding, run.State, "fixture");
+            return h;
+        }
+
+        [TestMethod]
+        public void TopLineSendThrows_EveryMemberStillGetsBothLines()
+        {
+            var h = EndWithTwoDealers(w => w.SendFault = (_, line) => line.StartsWith("Top damage"));
+
+            CollectionAssert.AreEqual(new[]
+            {
+                (FaultA, "You dealt 20 damage this run, rank 1 of 2."),
+                (FaultA, GauntletRun.EarnedLine),
+                (FaultB, "You dealt 10 damage this run, rank 2 of 2."),
+                (FaultB, GauntletRun.EarnedLine),
+            }, h.World.CharacterLines.ToArray());
+        }
+
+        [TestMethod]
+        public void OwnLineSendThrows_EveryCrateLineStillArrives()
+        {
+            var h = EndWithTwoDealers(w => w.SendFault = (_, line) => line.StartsWith("Top damage") || line.StartsWith("You dealt"));
+
+            CollectionAssert.AreEqual(new[] { (FaultA, GauntletRun.EarnedLine), (FaultB, GauntletRun.EarnedLine) },
+                h.World.CharacterLines.ToArray());
+        }
+
+        [TestMethod]
+        public void RankingFails_CrateLinesArrive_AndNobodyIsToldTheyDealtNothing()
+        {
+            var sent = new List<(uint, string)>();
+            var warned = new List<string>();
+
+            GauntletDamageLines.Send(() => throw new InvalidOperationException("fake ranking fault"), new[] { FaultA, FaultB },
+                text => sent.Add((0u, text)), (guid, text) => sent.Add((guid, text)), _ => GauntletRun.EarnedLine,
+                (what, _) => warned.Add(what));
+
+            CollectionAssert.AreEqual(new[] { (FaultA, GauntletRun.EarnedLine), (FaultB, GauntletRun.EarnedLine) }, sent);
+            CollectionAssert.AreEqual(new[] { "the top damage line" }, warned);
+        }
+
+        [TestMethod]
+        public void NameLookupThrows_DealersShowAsUnknown_AndEveryLineStillArrives()
+        {
+            var h = EndWithTwoDealers(w => w.ThrowOnName = true);
+
+            CollectionAssert.Contains(h.World.Lines, "Top damage: Unknown 20, Unknown 10.");
+            CollectionAssert.AreEqual(new[]
+            {
+                (FaultA, "You dealt 20 damage this run, rank 1 of 2."),
+                (FaultA, GauntletRun.EarnedLine),
+                (FaultB, "You dealt 10 damage this run, rank 2 of 2."),
+                (FaultB, GauntletRun.EarnedLine),
+            }, h.World.CharacterLines.ToArray());
+        }
+
+        [TestMethod]
+        public void LiveWorld_NamesACharacterThroughThePlayerManager()
+        {
+            var source = PooledLootSourceText.Read("Source/ACE.Server/AllegianceAvatar/Gauntlet/LiveGauntletWorld.cs");
+
+            StringAssert.Matches(source, new System.Text.RegularExpressions.Regex(
+                @"public\s+string\s+CharacterName\(uint\s+characterGuid\)\s*=>\s*PlayerManager\.FindByGuid\(characterGuid\)\?\.Name\s*;"));
         }
 
         [TestMethod]
@@ -1577,9 +1820,9 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             // The start gate reads it back through LastRunAt.
             var fresh = new Harness { Records = new FakeRecords() };
             ((FakeRecords)fresh.Records).Last[AvatarId] = commit.At;
-            fresh.Now = commit.At.AddHours(23);
+            fresh.Now = commit.At.AddHours(19);
             StringAssert.Contains(fresh.Manager.CheckCanStart(AvatarId, fresh.Now), "must rest");
-            fresh.Now = commit.At.AddHours(24);
+            fresh.Now = commit.At.AddHours(20);
             Assert.IsNull(fresh.Manager.CheckCanStart(AvatarId, fresh.Now));
         }
 
@@ -1612,9 +1855,9 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
 
                 var after = new Harness { Records = new LiveGauntletRecords(), Now = committedAt.AddHours(1) };
                 StringAssert.Contains(after.Manager.CheckCanStart(AvatarId, after.Now), "must rest", "the cooldown survives the reload");
-                StringAssert.Contains(after.Manager.CheckCanStart(AvatarId, after.Now), "23h 0m");
+                StringAssert.Contains(after.Manager.CheckCanStart(AvatarId, after.Now), "19h 0m");
 
-                after.Now = committedAt.AddHours(24).AddSeconds(1);
+                after.Now = committedAt.AddHours(20).AddSeconds(1);
                 Assert.IsNull(after.Manager.CheckCanStart(AvatarId, after.Now));
             }
             finally

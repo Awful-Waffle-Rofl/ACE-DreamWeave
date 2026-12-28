@@ -20,6 +20,18 @@ namespace ACE.Server.Entity
 
         public readonly bool IsOlthoiPlayer;
 
+        /// <summary>The attacker was a Creature with <see cref="Creature.NoKillCredit"/> set when it first damaged the victim.</summary>
+        public readonly bool NoKillCredit;
+
+        /// <summary>The attacker was a <see cref="FightingMule"/> (the type, never the wcid or the name). Its XP slice goes to the mule, not its owner.</summary>
+        public readonly bool IsFightingMule;
+
+        /// <summary>For a fighting mule: whether its form can fight, as stamped at spawn. A mule that cannot fight earns no XP. False for every other attacker.</summary>
+        public readonly bool MuleCanFight;
+
+        /// <summary>For a fighting mule: the form wcid its progress is stored under (account_mule_level), as stamped at spawn. 0 for every other attacker.</summary>
+        public readonly uint MuleFormWcid;
+
         public DamageHistoryInfo(WorldObject attacker, float totalDamage = 0.0f)
         {
             Attacker = new WeakReference<WorldObject>(attacker);
@@ -28,6 +40,15 @@ namespace ACE.Server.Entity
             Name = attacker.Name;
 
             IsOlthoiPlayer = attacker is Player player && player.IsOlthoiPlayer;
+
+            NoKillCredit = attacker is Creature creature && creature.NoKillCredit;
+
+            if (attacker is FightingMule mule)
+            {
+                IsFightingMule = true;
+                MuleCanFight = mule.CanFight;
+                MuleFormWcid = mule.FormWcid;
+            }
 
             TotalDamage = totalDamage;
 

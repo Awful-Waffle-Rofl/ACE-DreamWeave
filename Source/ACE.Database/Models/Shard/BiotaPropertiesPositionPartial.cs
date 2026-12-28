@@ -40,6 +40,7 @@ namespace ACE.Database.Models.Shard
             ConfigureAccountBankFold(modelBuilder);
 
             ConfigureAccountMuleForm(modelBuilder);
+            ConfigureAccountMuleLevel(modelBuilder);
 
             ConfigureAccountVaultSetting(modelBuilder);
 

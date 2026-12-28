@@ -23,7 +23,11 @@ namespace ACE.Server.Entity
 
             var counts = JewelryAspectMath.ReadCounts(wo);
 
-            lines.Add($"Aspects: Attack {counts.Attack} / Defense {counts.Defense} / Utility {counts.Utility}{(counts.Total < JewelryAspectMath.SlotCount ? $" ({counts.Total} of {JewelryAspectMath.SlotCount})" : string.Empty)}");
+            var locked = DriftLock.LockedAspect(wo);
+
+            string Tag(AspectType t) => locked == t ? DriftLock.LockedSuffix : string.Empty;
+
+            lines.Add($"Aspects: Attack {counts.Attack}{Tag(AspectType.Attack)} / Defense {counts.Defense}{Tag(AspectType.Defense)} / Utility {counts.Utility}{Tag(AspectType.Utility)}{(counts.Total < JewelryAspectMath.SlotCount ? $" ({counts.Total} of {JewelryAspectMath.SlotCount})" : string.Empty)}");
 
             // a switched-off system contributes nothing, so it advertises nothing
             if (!PropertyManager.GetBool("jewelry_aspects_enabled").Item)

@@ -169,13 +169,20 @@ namespace ACE.Server.WorldEvents
         /// Rounded down, so a bid made from it never exceeds the room. 0 for anything unusable.
         /// </summary>
         public static uint RawPointsForHealth(int health, uint maxHealth, double playerHealMult, double afterHitFactor)
+            => (uint)Math.Min(KnightTransfusionDemandMax, RawPointsForHealthUncapped(health, maxHealth, playerHealMult, afterHitFactor));
+
+        /// <summary>
+        /// <see cref="RawPointsForHealth"/> without the <see cref="KnightTransfusionDemandMax"/> ceiling (pure): the Avatar fighter's
+        /// heal-transfer cap, where the ten-second bucket alone bounds a cast. Rounded down; 0 for anything unusable.
+        /// </summary>
+        public static uint RawPointsForHealthUncapped(int health, uint maxHealth, double playerHealMult, double afterHitFactor)
         {
             if (health <= 0 || maxHealth == 0 || !(playerHealMult > 0) || !double.IsFinite(playerHealMult) || !(afterHitFactor > 0) || !double.IsFinite(afterHitFactor))
                 return 0;
 
             var raw = Math.Floor(health / (maxHealth * HealShareOfTypicalHeal) * TypicalPlayerHeal / (playerHealMult * afterHitFactor));
 
-            return (uint)Math.Min(KnightTransfusionDemandMax, raw);
+            return (uint)Math.Min(uint.MaxValue, raw);
         }
 
         /// <summary>Whether a knight is a Transfusion recipient (pure): accepts player heals, alive, on the caster's landblock and within reach.</summary>

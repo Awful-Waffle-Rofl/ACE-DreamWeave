@@ -22,13 +22,13 @@ namespace ACE.Server.Avatars.Gauntlet;
 /// The production <see cref="IGauntletFighterHooks"/> (plan Task 8), installed on GauntletRunHooks.Live by
 /// LiveGauntletEnvironment.Build. One slot per run holds its fighter and the last stamp:
 /// <list type="bullet">
-/// <item>Spawn (Staging): build the fighter from wcid 1008504, dress it, and place it at the centre; it follows the highest-level living member.</item>
+/// <item>Spawn (Staging): build the fighter from wcid 1008504, dress it, and place it at the centre, which it holds (owner ruling 2026-12-03): it fights monsters within GauntletAvatarFighter.EngageRadius of the centre and walks back when none is left.</item>
 /// <item>Restamp: the fighter's power is fixed ONCE, at the run's start (owner ruling 2026-11-25): the first restamp that
 /// carries a plan (wave 1, at the end of Staging) reads the Avatar's live level A (AvatarState.Level), computes the stamp
 /// from that plan (GauntletFighterStats) and keeps it as the slot's start stamp. Later restamps never recompute health,
-/// skills, attributes, damage or the intake cap; they only clear the members' buffs when asked, and the level SHOWN is the
+/// skills, attributes, damage or the intake cap; they never touch the members' buffs, and the level SHOWN is the
 /// Avatar's own level A as read then (never the wave level), so it follows A while the stats stay put.</item>
-/// <item>Respawn (after the respawn timer): a fresh fighter at the centre at full health with the start stamp.</item>
+/// <item>Respawn (after the respawn timer): a fresh fighter at the centre at full health with the start stamp, carrying the members' buffs the fallen one held (<see cref="GauntletFighterBuffs"/>).</item>
 /// <item>Remove (Ending or close): take it out of the world, unbound first so the removal is never read as a death.</item>
 /// </list>
 /// A fighter's death reaches GauntletRun.OnFighterDied through its slot. Every hook is called on the world thread and does
@@ -56,8 +56,8 @@ internal sealed class LiveGauntletFighterHooks : IGauntletFighterHooks
     internal Func<uint, int> AvatarLevel { get; init; } = LiveAvatarLevel;
 
     /// <summary>
-    /// The members the fighter may follow: the run's members inside (its published snapshot), the ones held in the death
-    /// pen included. A held member is a candidate who is DOWN (<see cref="IsHeld"/>, through the fighter's IsDown), so
+    /// The members the fighter fights beside (its voice's leader, its taunt's side and its audience): the run's members inside
+    /// (its published snapshot), the ones held in the death pen included. A held member is a candidate who is DOWN (<see cref="IsHeld"/>, through the fighter's IsDown), so
     /// everyone dead or held is the all-down line, not an empty field. Read on the arena landblock's thread.
     /// </summary>
     internal Func<GauntletRun, IEnumerable<Player>> Participants { get; init; } = LiveParticipants;
@@ -74,13 +74,23 @@ internal sealed class LiveGauntletFighterHooks : IGauntletFighterHooks
     /// <summary>Takes a fighter out of the world.</summary>
     internal Action<GauntletAvatarFighter> Destroy { get; init; } = f => f.Destroy();
 
+    /// <summary>The clock (unix seconds) the carried member buffs run against (tests replace it).</summary>
+    internal Func<double> Clock { get; init; } = ACE.Common.Time.GetUnixTime;
+
     private readonly ConcurrentDictionary<uint, Slot> slots = new ConcurrentDictionary<uint, Slot>();
 
     /// <summary>One run's fighter. The fighter field is written only on the arena landblock's thread.</summary>
     internal sealed class Slot : IGauntletFighterOwner
     {
         public readonly GauntletRun Run;
+        public readonly LiveGauntletFighterHooks Hooks;
         public volatile GauntletAvatarFighter Fighter;
+
+        /// <summary>
+        /// The members' buffs read off a fighter that fell (or was lost) and not yet written onto its replacement
+        /// (<see cref="GauntletFighterBuffs"/>). Taken once per body, consumed by the placement that succeeds. Its landblock thread.
+        /// </summary>
+        public volatile List<FighterBuff> CarriedBuffs;
 
         /// <summary>The stamp placements and restamps apply: the start snapshot once <see cref="StatsFrozen"/>, with only its shown level following A.</summary>
         public volatile GauntletFighterStamp LastStamp;
@@ -98,7 +108,7 @@ internal sealed class LiveGauntletFighterHooks : IGauntletFighterHooks
         /// <summary>Placements failed in a row since the last success. Its landblock thread.</summary>
         public int PlaceFailures;
 
-        public Slot(GauntletRun run) { Run = run; }
+        public Slot(GauntletRun run, LiveGauntletFighterHooks hooks = null) { Run = run; Hooks = hooks; }
 
         public bool IsLiveCopy
         {
@@ -112,11 +122,25 @@ internal sealed class LiveGauntletFighterHooks : IGauntletFighterHooks
             }
         }
 
+        /// <summary>Reads the members' buffs off a body that is about to be replaced; once, so a retry never re-reads against a later clock.</summary>
+        public void CarryBuffsFrom(GauntletAvatarFighter fighter)
+        {
+            try
+            {
+                CarriedBuffs ??= GauntletFighterBuffs.Capture(fighter, Hooks?.Clock() ?? ACE.Common.Time.GetUnixTime());
+            }
+            catch (Exception ex)
+            {
+                log.Error($"[GAUNTLET] {Run} fighter 0x{fighter?.Guid}: reading its buffs threw; the replacement starts unbuffed", ex);
+            }
+        }
+
         public void OnFighterDied(GauntletAvatarFighter fighter)
         {
             if (Removed || !ReferenceEquals(Fighter, fighter))
                 return;
 
+            CarryBuffsFrom(fighter);
             Fighter = null;
             Run.OnFighterDied();
         }
@@ -131,7 +155,7 @@ internal sealed class LiveGauntletFighterHooks : IGauntletFighterHooks
         if (run == null)
             return;
 
-        var slot = slots.GetOrAdd(run.RunKey, _ => new Slot(run));
+        var slot = slots.GetOrAdd(run.RunKey, _ => new Slot(run, this));
 
         // Before the first wave the fighter shows the Avatar's level A and keeps its weenie's health, with the cap on from the start.
         var t = run.Tuning ?? GauntletTuning.Defaults;
@@ -145,10 +169,29 @@ internal sealed class LiveGauntletFighterHooks : IGauntletFighterHooks
         };
 
         slot.PlacePending = true;
-        SafeEnqueue(run, "spawn", () => PlaceNew(slot));
+
+        // The landblock thread re-checks, as Ensure's placement does: a spawn that finds the slot already holding a fighter in
+        // the world (an earlier spawn or a retry placed it first) places nothing, so a repeated Spawn never adds a second one.
+        // It also settles the pending flag, as Respawn does, so a later death waits for the respawn timer instead of being
+        // read by Ensure as a pending placement.
+        SafeEnqueue(run, "spawn", () =>
+        {
+            var now = slot.Fighter;
+
+            if (now != null && !now.IsDead && !now.IsDestroyed)
+            {
+                slot.PlacePending = false;
+                return;
+            }
+
+            if (!slot.PlacePending)
+                return;
+
+            PlaceNew(slot);
+        });
     }
 
-    public void Restamp(GauntletRun run, GauntletWavePlan wave, bool clearBuffs)
+    public void Restamp(GauntletRun run, GauntletWavePlan wave)
     {
         var slot = SlotFor(run);
 
@@ -198,7 +241,7 @@ internal sealed class LiveGauntletFighterHooks : IGauntletFighterHooks
             if (f == null || f.IsDead || f.IsDestroyed || slot.Removed)
                 return;
 
-            f.ApplyStamp(stamp, clearBuffs: clearBuffs);
+            f.ApplyStamp(stamp);
 
             if (stamp != null)
                 log.Info($"[GAUNTLET] {run} fighter restamp at wave {wave?.Wave} (stats frozen: {slot.StatsFrozen}): L{stamp.Level} A{stamp.AvatarLevel} health {f.Health.Current}/{f.Health.MaxValue}, hit {stamp.DamageTarget}, {stamp.Skills.Count} skill(s)");
@@ -276,6 +319,7 @@ internal sealed class LiveGauntletFighterHooks : IGauntletFighterHooks
         log.Warn($"[GAUNTLET] {slot.Run} fighter 0x{f.Guid} left the world without dying; placing a new one");
         f.Owner = null;
         GauntletAura.ClearFrom(f);
+        slot.CarryBuffsFrom(f);
 
         // The lost fighter stays in the slot until a new one is placed, so a failed placement is tried again at the next Ensure.
         return PlaceNew(slot) != null;
@@ -314,6 +358,25 @@ internal sealed class LiveGauntletFighterHooks : IGauntletFighterHooks
 
     // ---- placement -----------------------------------------------------------------------------------------------------------
 
+    /// <summary>Writes the slot's carried member buffs onto a new body, with what is left of each. Never throws into the placement.</summary>
+    private void RestoreBuffs(Slot slot, GauntletAvatarFighter fighter)
+    {
+        var carried = slot.CarriedBuffs;
+
+        if (carried == null || carried.Count == 0)
+            return;
+
+        try
+        {
+            var n = GauntletFighterBuffs.Restore(fighter, carried, Clock());
+            log.Info($"[GAUNTLET] {slot.Run} fighter returns with {n} of {carried.Count} carried member buff(s)");
+        }
+        catch (Exception ex)
+        {
+            log.Error($"[GAUNTLET] {slot.Run} restoring the fighter's carried buffs threw; it returns without them", ex);
+        }
+    }
+
     /// <summary>Builds, stamps and places a fighter for <paramref name="slot"/> (its landblock thread).</summary>
     internal GauntletAvatarFighter PlaceNew(Slot slot)
     {
@@ -348,12 +411,19 @@ internal sealed class LiveGauntletFighterHooks : IGauntletFighterHooks
 
         fighter.Location = new Position(centre);
 
-        // No leash in the Gauntlet (owner ruling 2026-11-23): it follows the highest-level living member inside the copy.
-        fighter.Anchor = null;
+        // It holds the arena's centre (owner ruling 2026-12-03, replacing 2026-11-23's follow-the-highest-level-member): it
+        // fights monsters within GauntletAvatarFighter.EngageRadius of the centre and walks back to it when none is left.
+        fighter.Anchor = new Position(centre);
+        fighter.LeashRadius = GauntletAvatarFighter.DefaultLeashRadius;
         fighter.Participants = () => Participants(run);
         fighter.IsDown = p => IsHeld(p.Guid.Full) || IsDead(p);
         fighter.Audience = () => Audience(run);
         fighter.Owner = slot;
+
+        // The members' buffs from the body this one replaces, BEFORE the stamp: ApplyStamp sets the new maximum health on top of
+        // the enchantments' bonus, so a health buff counts and the fighter returns at full (buffed) health.
+        RestoreBuffs(slot, fighter);
+
         fighter.ApplyStamp(slot.LastStamp, fullHealth: true);
 
         var tuning = run.Tuning ?? GauntletTuning.Defaults;
@@ -394,6 +464,7 @@ internal sealed class LiveGauntletFighterHooks : IGauntletFighterHooks
             log.Info($"[GAUNTLET] {run} fighter placed after {slot.PlaceFailures} failed attempt(s)");
 
         slot.Fighter = fighter;
+        slot.CarriedBuffs = null;
         slot.PlacePending = false;
         slot.PlaceFailures = 0;
 

@@ -129,6 +129,9 @@ namespace ACE.Server.Managers.Market
         /// <summary>Per-IP cap on POST /v1/session/launch per minute. Its OWN bucket: redeeming a code must never spend the password-login one.</summary>
         public int LaunchRatePerMinutePerIp { get; set; } = 120;
 
+        /// <summary>GET /v1/webclient/chargen: returns the catalog's JSON body (WebClientChargenCatalog.GetJson with the live olthoi_play_disabled value). Null, or a null return, makes the route answer server_error.</summary>
+        public Func<string> ChargenCatalogJson { get; set; }
+
         /// <summary>The class ability web panel routes (.../class-abilities/panel). Null makes both answer server_error.</summary>
         public IClassAbilityPanelService ClassAbilityPanel { get; set; }
 
@@ -738,6 +741,7 @@ namespace ACE.Server.Managers.Market
             MapClassAbilityRoutes(a);
             MapClassAbilityPanelRoutes(a);
             MapCharacterDetailsRoutes(a);
+            MapChargenRoutes(a);
 
             MapSuitTransferRoutes(a);
 

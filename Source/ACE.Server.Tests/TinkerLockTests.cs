@@ -109,7 +109,7 @@ namespace ACE.Server.Tests
         public void DriftRefusalText_IsTheSpecifiedMessageAndDoesNotNameSiraluun()
         {
             Assert.AreEqual(
-                "The Drift's power in this weapon rejects that material. Only Tourmaline, Amethyst, mana stones and Atlan Drift infusions can be used on it.",
+                "The Drift's power in this weapon rejects that material. Only Tourmaline, Amethyst, mana stones, Paragon gems and any Drift infusion made for this weapon can be used on it.",
                 TinkerLock.DriftRefusalText);
             Assert.IsFalse(TinkerLock.DriftRefusalText.Contains("Siraluun"));
         }
@@ -167,6 +167,68 @@ namespace ACE.Server.Tests
             Assert.AreEqual("The Foo is bound by Siraluun craft and cannot be altered by that.", TinkerLock.RefusalMessage(5u, false, "Foo"));
             Assert.AreEqual("The Foo is bound by Siraluun craft and cannot be altered by that.", TinkerLock.RefusalMessage(1007400u, false, "Foo"));
             Assert.AreEqual("The Foo is bound by Siraluun craft and cannot be altered by that.", TinkerLock.RefusalMessage(null, false, "Foo"));
+        }
+
+        // ---- Ivory exception (owner ask 2026-12-06) ----
+
+        [TestMethod]
+        public void IsIvorySource_IsExactlyIvoryAndRareEternalIvory()
+        {
+            Assert.IsTrue(TinkerLock.IsIvorySource(21055));
+            Assert.IsTrue(TinkerLock.IsIvorySource(30092));
+            foreach (uint wcid in new uint[] { 0, 21054, 21056, 30091, 1007400 })
+                Assert.IsFalse(TinkerLock.IsIvorySource(wcid));
+        }
+
+        [TestMethod]
+        public void IvoryAdmits_NeedsBothAnIvorySourceAndAnIvoryableTarget()
+        {
+            Assert.IsTrue(TinkerLock.IvoryAdmits(sourceIsIvory: true, targetIvoryable: true));
+            Assert.IsFalse(TinkerLock.IvoryAdmits(sourceIsIvory: true, targetIvoryable: false));
+            Assert.IsFalse(TinkerLock.IvoryAdmits(sourceIsIvory: false, targetIvoryable: true));
+            Assert.IsFalse(TinkerLock.IvoryAdmits(sourceIsIvory: false, targetIvoryable: false));
+        }
+
+        private static bool Eight(bool locked, bool drift, bool ivoryAdmits) =>
+            TinkerLock.IsRefused(locked, lockExceptionAdmits: false, drift, sourceIsManaStone: false, hasCookbookRow: false,
+                sourceIsWeaponModMaterial: false, weaponModsEnabled: true, sourceIsParagonModSource: false, ivoryAdmits: ivoryAdmits);
+
+        [TestMethod]
+        public void Ivory_AdmittedByTheLockRule_OnlyWhenIvoryable()
+        {
+            Assert.IsFalse(Eight(locked: true, drift: false, ivoryAdmits: true));
+            Assert.IsTrue(Eight(locked: true, drift: false, ivoryAdmits: false));
+        }
+
+        [TestMethod]
+        public void Ivory_AdmittedByTheDriftAtlanRule_OnlyWhenIvoryable()
+        {
+            Assert.IsFalse(Eight(locked: false, drift: true, ivoryAdmits: true));
+            Assert.IsTrue(Eight(locked: false, drift: true, ivoryAdmits: false));
+        }
+
+        [TestMethod]
+        public void Ivory_AdmittedByBothRulesTogether_OnlyWhenIvoryable()
+        {
+            Assert.IsFalse(Eight(locked: true, drift: true, ivoryAdmits: true));
+            Assert.IsTrue(Eight(locked: true, drift: true, ivoryAdmits: false));
+        }
+
+        [TestMethod]
+        public void Ivory_AdmittedByTheMaskRule_OnlyWhenIvoryable()
+        {
+            var kind = TinkerLock.ModSalvageKind.Other;
+            Assert.IsFalse(TinkerLock.ModSalvageMaskRefuses(11, false, false, kind, true, true, false, ivoryAdmits: true));
+            Assert.IsTrue(TinkerLock.ModSalvageMaskRefuses(11, false, false, kind, true, true, false, ivoryAdmits: false));
+            Assert.IsTrue(TinkerLock.ModSalvageMaskRefuses(0, false, false, kind, true, true, false, false));
+        }
+
+        [TestMethod]
+        public void NonIvorySource_BehaviourUnchanged_AcrossAllRules()
+        {
+            Assert.IsTrue(Eight(true, false, false));
+            Assert.IsTrue(Eight(false, true, false));
+            Assert.IsFalse(Eight(false, false, false));
         }
     }
 }

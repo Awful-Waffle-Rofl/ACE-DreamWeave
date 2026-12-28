@@ -29,12 +29,20 @@ namespace ACE.Server.Network.GameAction.Actions
             // vault access with to everyone in range. Intercepted here, before the "@" branch, and
             // rewritten onto the same @-command path /mule already uses - this closes both failure modes
             // at once (the command works no matter what the client recognises, and the mistyped form can
-            // never reach chat) without needing anything from the client. Only /mule and /salvageroller get
-            // this treatment; IsMuleSlashCommand's own remarks explain why /mule earned it, and
-            // /salvageroller earned it for the same reason (its "search <pattern>" text must never reach chat).
+            // never reach chat) without needing anything from the client. Only /mule, /mk, /salvageroller, /forge and /reportissue
+            // get this treatment; IsMuleSlashCommand's own remarks explain why /mule earned it,
+            // /salvageroller earned it for the same reason (its "search <pattern>" text must never reach chat),
+            // and /forge because it is documented with a slash and a typed "/forge tiger eye all" must forge,
+            // not land in local chat. /reportissue gets it too: a typed report must never reach local chat.
             if (MuleCommands.IsMuleSlashCommand(message))
                 message = "@" + message.Substring(1);
+            else if (MuleCommands.IsMkSlashCommand(message))
+                message = "@" + message.Substring(1);
             else if (SalvageRollerCommands.IsSalvageRollerSlashCommand(message))
+                message = "@" + message.Substring(1);
+            else if (ForgeCommands.IsForgeSlashCommand(message))
+                message = "@" + message.Substring(1);
+            else if (ReportIssueCommands.IsReportIssueSlashCommand(message))
                 message = "@" + message.Substring(1);
 
             // The blink plugin's own command is unknown to acclient, so the client sends it on as ordinary

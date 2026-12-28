@@ -47,7 +47,8 @@ Behaviour worth knowing:
 Vendored files changed:
 
 - `Dereth.Network/Ace/Mod.cs` - `Start` first logs `build <version>+<commit sha>` (`Mod.Build.cs`); `Runtime.StartLinkOnce` starts no link once the mod is stopping; `Mod` made partial; the link gets the traffic log as its tap (`StartControl`); the `/derethnetwork verify` HttpClient wrapped in `TrafficHttpHandler`; `namesGuarded` set once the names patch is on; `Dispose` stops the switch and flushes the traffic log; `Stop` also saves and flushes a parked (switched-off) runtime.
-- `Dereth.Network/Ace/Patches.cs` - `TickPostfix` calls `Mod.Poll()` before its null check, so a switched-off network can come back; the `@` name guards (`CharacterCreatePrefix`, `RenamePrefix`) gated on `Mod.NamesGuarded` instead of the running network, so they hold while it is switched off.
+- `Dereth.Network/Ace/Patches.cs` - `TickPostfix` calls `Mod.Poll()` before its null check, so a switched-off network can come back; the `@` name guards (`CharacterCreatePrefix`, `RenamePrefix`) gated on `Mod.NamesGuarded` instead of the running network, so they hold while it is switched off; `ChallengePrefix` takes the `int offset` ACE #2412 gave `ClientPacket.Unpack` (`__2`) and reads the datagram there (identical when the offset is 0).
+- `Dereth.Network/Core/PatchTargets.cs` - the `verify` target is `ClientPacket.Unpack(Byte[], Int32, Int32)`, following ACE #2412's new `offset` parameter.
 - `Dereth.Network/Core/HubLink.cs` - optional `TrafficLog? tap` constructor parameter, tapped on the link's own tasks (up, down, refused, each frame in, each frame sent, each frame dropped unsent: for a gone connection, too long, a failed send, or still queued when the link stopped); header comment describes the tap.
 - `Dereth.Network/Core/NetworkWorld.cs` - `WorldConfig` made partial, for the veto flag.
 - `Dereth.Network/Core/NetworkWorld.Rooms.cs` - `CarriedRoom` skips the world's own rooms while the veto is on (outbound).

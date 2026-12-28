@@ -76,6 +76,33 @@ namespace ACE.Server.WorldEvents
             return Merge(output);
         }
 
+        /// <summary>
+        /// The fixed bundle of a crate profile: every entry paid once at its full qty, in order (a "bags" entry
+        /// pays its own wcid, like a full pool roll). An entry with a wcids list resolves to one uniform member
+        /// with <paramref name="rng"/>; an itemMaxLevel or knotItem rides along on the row. Draws from rng ONLY for
+        /// wcids entries, so a bundle without them leaves the stream untouched. Pure.
+        /// </summary>
+        public static List<RolledReward> Bundle(IReadOnlyList<RewardPoolEntryDef> bundle, Random rng)
+        {
+            var output = new List<RolledReward>();
+
+            if (bundle == null || bundle.Count == 0)
+                return output;
+
+            rng = rng ?? new Random();
+
+            foreach (var e in bundle)
+            {
+                if (e != null)
+                    Give(output, e, e.Qty, rng);
+            }
+
+            return Merge(output);
+        }
+
+        /// <summary>Merges rows with the same (wcid, itemMaxLevel, knotItem) by summing quantity, keeping first-seen order. Draws no rng.</summary>
+        public static List<RolledReward> MergeRows(IEnumerable<RolledReward> rows) => Merge(rows.ToList());
+
         /// <summary>Applies a non-chance entry's scale at fraction f, with the minimum-1 rule for a lone roll.</summary>
         private static void Scaled(List<RolledReward> output, RewardPoolEntryDef e, double f, bool onlyRoll, Random rng)
         {

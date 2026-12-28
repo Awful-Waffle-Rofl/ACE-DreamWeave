@@ -34,6 +34,19 @@ namespace ACE.Server.Entity
         public const string LedgerPrefix = "QuestStampSeen_";
 
         /// <summary>
+        /// The chat line for a quest stamp just earned. <paramref name="displayName"/> is what the player sees for the quest (null or empty
+        /// reads as the raw <paramref name="questName"/>); the stored name is never changed.
+        /// </summary>
+        public static string EarnedMessage(string questName, string displayName, bool accountFirst, long accountTotal)
+        {
+            var shown = string.IsNullOrEmpty(displayName) ? questName : displayName;
+
+            return accountFirst
+                ? $"You've earned a quest stamp: {shown}. (Account total: {accountTotal})"
+                : $"You've earned a quest stamp: {shown}. Another character on your account already claimed this quest, so the account total is unchanged. (Account total: {accountTotal})";
+        }
+
+        /// <summary>
         /// Registry row marking that this character's stamp ledger has been seeded from the quests it already
         /// held (a one-time login pass - see Player_QuestStamps.SeedQuestStampLedger).
         /// </summary>
@@ -77,7 +90,15 @@ namespace ACE.Server.Entity
         /// hunt is ABANDONED, so without this each fresh hunt would announce and stamp a counter that is not a quest and abandoning would pay
         /// out. The one row that is NOT excluded is MaraeHunt&lt;Zone&gt;&lt;Category&gt;Cleared, stamped only by the reward set: one stamp per
         /// hunter is the intended reward for first completing that hunter.
-        public static readonly string[] ExcludedPrefixes = { "ClassAbility_", "QuestStamp", "ContractAccepted_", "DynDungeonSurvey", "PvpDaily", "HuntCount_" };
+        ///
+        /// "QuestTracker:" covers the Quest Tracker's detector rows (QuestTracker:&lt;guideId&gt;:&lt;stepId&gt;, QuestGuide.DetectorStamp): the
+        /// server writes one per detected enter, kill counter or hand-in step of the player's tracked guide. They are progress marks for a
+        /// checklist, not quests, so without this each first row would announce and pay a quest stamp.
+        ///
+        /// "DriftTier_" covers the Drift Tier bookkeeping rows (Content/drift-tiers/*.json "stamps"): DriftTier_&lt;tier&gt;_RewardOwed, stamped on
+        /// everyone present at a won defense and erased by the claim, and DriftTier_&lt;tier&gt;_Pending, the tome escrow on the starter
+        /// (DriftTierRefund). Neither is a quest; the claim's own timer row (DriftSummoningReward) is, and stays eligible.
+        public static readonly string[] ExcludedPrefixes = { "ClassAbility_", "QuestStamp", "ContractAccepted_", "DynDungeonSurvey", "PvpDaily", "HuntCount_", "DriftTier_", "QuestTracker:" };
 
         /// <summary>
         /// TRUE when a quest registry row by this name is worth a stamp: a non-empty name that does not carry
@@ -103,6 +124,23 @@ namespace ACE.Server.Entity
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// TRUE when stamping this quest NOW would pay this character a stamp: the name is <see cref="IsEligible"/> and the character's
+        /// ledger row for it is not held (<paramref name="ledgerHeld"/> says whether <see cref="LedgerName"/> is in its registry). The name
+        /// check runs FIRST and the ledger is read LAST, with <paramref name="beforeLedgerRead"/> in between: the payout path passes
+        /// Player.EnsureAccountStampState there, which must run after the eligibility check and before the ledger is read (see that method).
+        /// The caller, Player.CanEarnQuestStamp, adds the live-state half (feature gate, mule, PvP template, "no registry row yet").
+        /// </summary>
+        public static bool WouldPay(string questName, Func<bool> ledgerHeld, Action beforeLedgerRead = null)
+        {
+            if (!IsEligible(questName))
+                return false;
+
+            beforeLedgerRead?.Invoke();
+
+            return !ledgerHeld();
         }
 
         /// <summary>
@@ -229,27 +267,6 @@ namespace ACE.Server.Entity
                 CollectAccountStamps(rowNames, stamped);
 
             return stamped.Count;
-        }
-
-        /// <summary>
-        /// Account-wide stamp totals at which a reward tier unlocks, ascending.
-        /// </summary>
-        public static readonly long[] Thresholds = { 100, 250, 500, 750, 1000 };
-
-        /// <summary>
-        /// The next reward threshold this account has NOT yet reached, i.e. the smallest threshold strictly
-        /// greater than <paramref name="accountTotal"/>. NULL once every tier has been reached (an account
-        /// sitting exactly on the top threshold has reached it, so it has no next one).
-        /// </summary>
-        public static long? NextThreshold(long accountTotal)
-        {
-            foreach (var threshold in Thresholds)
-            {
-                if (accountTotal < threshold)
-                    return threshold;
-            }
-
-            return null;
         }
     }
 }

@@ -16,7 +16,7 @@ namespace ACE.Server.Tests
     public class TinkerLockModSalvageMaskTests
     {
         private static bool Refuses(int? mask, bool mana, bool pair, Kind kind, bool weaponOn, bool equipOn)
-            => TinkerLock.ModSalvageMaskRefuses(mask, mana, pair, kind, weaponOn, equipOn, sourceIsTether: false);
+            => TinkerLock.ModSalvageMaskRefuses(mask, mana, pair, kind, weaponOn, equipOn, sourceIsTether: false, ivoryAdmits: false);
 
         [TestMethod]
         public void AbsentMask_NeverRefuses()
@@ -71,7 +71,7 @@ namespace ACE.Server.Tests
             foreach (var pair in new[] { false, true })
             foreach (var w in new[] { false, true })
             foreach (var e in new[] { false, true })
-                Assert.IsFalse(TinkerLock.ModSalvageMaskRefuses(mask, mana, pair, kind, w, e, TinkerLock.IsTetherSource(wcid)),
+                Assert.IsFalse(TinkerLock.ModSalvageMaskRefuses(mask, mana, pair, kind, w, e, TinkerLock.IsTetherSource(wcid), false),
                     $"wcid={wcid} mask={mask} {kind} mana={mana} pair={pair} w={w} e={e}");
         }
 
@@ -83,7 +83,7 @@ namespace ACE.Server.Tests
             for (var mask = 0; mask <= 7; mask++)
             foreach (var w in new[] { false, true })
             foreach (var e in new[] { false, true })
-                Assert.IsTrue(TinkerLock.ModSalvageMaskRefuses(mask, false, false, Kind.Other, w, e, TinkerLock.IsTetherSource(wcid)),
+                Assert.IsTrue(TinkerLock.ModSalvageMaskRefuses(mask, false, false, Kind.Other, w, e, TinkerLock.IsTetherSource(wcid), false),
                     $"wcid={wcid} mask={mask} w={w} e={e}");
         }
 
@@ -91,7 +91,7 @@ namespace ACE.Server.Tests
         public void NullMask_NeverRefuses_ForTetherOrNot()
         {
             foreach (var tether in new[] { false, true })
-                Assert.IsFalse(TinkerLock.ModSalvageMaskRefuses(null, false, false, Kind.Other, true, true, tether));
+                Assert.IsFalse(TinkerLock.ModSalvageMaskRefuses(null, false, false, Kind.Other, true, true, tether, false));
         }
 
         [TestMethod]
@@ -102,9 +102,10 @@ namespace ACE.Server.Tests
             var textBody = CodeOnly(PooledLootSourceText.MethodBody(src, "private static bool ModSalvageMaskRefusesProduction(int? mask, WorldObject source, WorldObject target)"));
 
             // The tether flag is the LAST argument of each ModSalvageMaskRefuses call, so a bool moved into another slot fails.
-            const string trailing = "GetBool(\"equipment_mods_enabled\").Item, IsTetherSource(source.WeenieClassId));";
-            StringAssert.Contains(refusesBody, trailing);
-            StringAssert.Contains(textBody, trailing);
+            // The Ivory admission (owner ask 2026-12-06) follows the tether flag: the local in IsRefused, the derivation in the text path.
+            const string head = "GetBool(\"equipment_mods_enabled\").Item, IsTetherSource(source.WeenieClassId), ";
+            StringAssert.Contains(refusesBody, head + "ivoryAdmits);");
+            StringAssert.Contains(textBody, head + "IvoryAdmits(source, target));");
         }
 
         // Method body with // comment lines removed and whitespace runs collapsed, so a commented-out argument cannot satisfy a pin.

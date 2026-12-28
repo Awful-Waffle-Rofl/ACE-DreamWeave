@@ -28,8 +28,8 @@ namespace ACE.Server.WeaponMods
         /// decrease monotonically. A bad set is CLAMPED rather than thrown, so a typo in a live tunable cannot
         /// produce a negative probability band mid-craft; the first time it trips is logged once.
         ///
-        /// weapon_mod_special_chance_4 arrived on 2026-08-06 with the cap raise from 3 to 4 and DEFAULTS TO 0,
-        /// so the fourth band is empty until the magnitude pass sets it. A zero fourth chance is a perfectly
+        /// weapon_mod_special_chance_4 arrived on 2026-08-06 with the cap raise from 3 to 4 (default 0.05
+        /// since 2026-12-24). A zero fourth chance is a perfectly
         /// well formed monotone set and must never be reported as bad.
         /// </summary>
         public static (double One, double Two, double Three, double Four) SanitizeChances(double c1, double c2, double c3, double c4)
@@ -61,7 +61,7 @@ namespace ACE.Server.WeaponMods
 
         /// <summary>
         /// How many specials a roll of <paramref name="roll"/> in [0, 1) buys, given the four cumulative odds.
-        /// Pure. At the defaults (0.35, 0.10, 0.02, 0.00) this is none 65%, one 25%, two 8%, three 2%, four 0%.
+        /// Pure. At the defaults (1.00, 0.35, 0.15, 0.05) this is none 0%, one 65%, two 20%, three 10%, four 5%.
         /// </summary>
         public static int ResolveSpecialCount(double roll, double c1, double c2, double c3, double c4)
         {

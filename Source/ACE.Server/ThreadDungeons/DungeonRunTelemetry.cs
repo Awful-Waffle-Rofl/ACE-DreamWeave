@@ -4,6 +4,8 @@ using System.Linq;
 
 using ACE.Server.Managers.Analytics;
 
+using log4net;
+
 namespace ACE.Server.ThreadDungeons
 {
     /// <summary>
@@ -431,6 +433,53 @@ namespace ACE.Server.ThreadDungeons
             return EndStates.Abandoned;
         }
 
+        private static readonly ILog LureLog = LogManager.GetLogger(typeof(DungeonRunTelemetry));
+
+        /// <summary>
+        /// The dungeon_run_lure row for a run: the honoured Lure when there is one, else the returned one, else null.
+        /// The outcome comes from the run's locked Lure record; a still-pending outcome (not expected after EndRun
+        /// settles it) is written as lost. The placed row's kind and Taut are read off the encounter store.
+        /// </summary>
+        internal static AnalyticsDatabase.DungeonRunLureRow BuildLureRow(ThreadDungeonRun run)
+        {
+            try
+            {
+                var tag = run.Lure ?? run.LureReturned;
+                var rec = run.LureRecord;
+
+                if (tag == null || rec == null)
+                    return null;
+
+                var outcome = rec.Outcome == ThreadLureRecord.Pending ? ThreadLureRecord.Lost : rec.Outcome;
+
+                // The record keeps the PLANNED row after a lost or returned Lure, so the placed_* columns are written
+                // only for a Lure whose slot instance actually placed.
+                var placed = rec.Placed && !string.IsNullOrEmpty(rec.Row)
+                    && (outcome == ThreadLureRecord.PlacedOutcome || outcome == ThreadLureRecord.Converted || outcome == ThreadLureRecord.FellBack);
+                var def = placed ? (ThreadEncounterPass.StoreSource() ?? ThreadEncounterStore.Empty).FindType(rec.Row) : null;
+
+                return new AnalyticsDatabase.DungeonRunLureRow
+                {
+                    LureWcid = tag.Wcid,
+                    LureKind = tag.Kind ?? LureTag.AnyKind,
+                    Taut = tag.Taut,
+                    Outcome = outcome,
+                    PlacedRow = placed ? Clip(rec.Row, 32) : null,
+                    PlacedKind = def?.Kind == null ? null : Clip(def.Kind, 16),
+                    PlacedTaut = def?.Taut,
+                    Reason = string.IsNullOrEmpty(rec.Why) ? null : Clip(rec.Why, 160),
+                    PrizeRollsPaid = rec.PrizeRollsPaid,
+                    RefundedNotes = rec.RefundedNotes,
+                };
+            }
+            catch (Exception ex)
+            {
+                // A Lure projection bug must not cost the run its whole analytics row.
+                LureLog.Warn($"dungeon_run_lure projection failed, row omitted: {ex.Message}");
+                return null;
+            }
+        }
+
         /// <summary>
         /// Trims a value to its column width. Every string column in dungeon_run is fixed-width and MySQL in
         /// strict mode ERRORS on an overlong value rather than truncating it, which would roll back the whole
@@ -543,6 +592,8 @@ namespace ACE.Server.ThreadDungeons
                     KeyGranted = m.KeyGranted,
                 })
                 .ToList();
+
+            var lure = BuildLureRow(run);
 
             var group = run.IsGroup
                 ? new AnalyticsDatabase.DungeonRunGroupRow
@@ -663,6 +714,7 @@ namespace ACE.Server.ThreadDungeons
                 Placements = placements,
                 Participants = participants,
                 Group = group,
+                Lure = lure,
                 Detail = detail,
             };
         }

@@ -103,6 +103,92 @@ namespace ACE.Server.Tests
 
         private static Position Asked() => new Position(ZaikhalCell, 96, 96, 124, 0, 0, 0, 1, 0);
 
+        /// <summary>The middle of the four yard cells of the mansion in landblock 0x3ED0 (HouseCell.MansionCells).</summary>
+        private static Position InAMansionYard() => new Position(0x3ED0002C, 120, 96, 10, 0, 0, 0, 1, 0);
+
+        [TestMethod]
+        [DataRow(true)]
+        [DataRow(false)]
+        public void A_start_with_a_mansion_in_its_arena_is_refused_with_the_reason(bool random)
+        {
+            var request = RandomRequest();
+            request.Random = random;
+
+            if (!random)
+            {
+                request.SourceId = SourceIds[0];
+                request.FamilyIds = new List<string> { "emberwrought" };
+                request.GoalId = "kill_count";
+            }
+
+            request.AnchorPosition = InAMansionYard();
+
+            Assert.IsFalse(WorldEventManager.TryStart(request, out var evt, out var error, out var refusal));
+            Assert.IsNull(evt);
+            Assert.AreEqual(WorldEventStartRefusal.CompositionFailed, refusal);
+            StringAssert.Contains(error, "behind house barriers");
+            Assert.IsNull(WorldEventManager.Current);
+
+            // control: the same request at a spot with no houses starts
+            request.AnchorPosition = Asked();
+            Assert.IsTrue(WorldEventManager.TryStart(request, out evt, out error, out _), error);
+            Assert.IsNotNull(evt);
+        }
+
+        /// <summary>Moves the composed anchor to <paramref name="target"/> the way the Hold rule does, and lets the start go.</summary>
+        private sealed class MovingRule : IWorldEventStartSpotRule
+        {
+            private readonly Position target;
+
+            public int Asked;
+
+            public MovingRule(Position target) => this.target = target;
+
+            public bool TryResolve(WorldEventComposition composition, WorldEventRequest request, out string error)
+            {
+                error = null;
+                Asked++;
+
+                var g = target.ToGlobal();
+                Assert.IsTrue(WorldEventHoldStartSpotRule.AnchorAt(composition.AnchorPosition, g.X, g.Y, target.PositionZ), "the test move must apply");
+
+                return true;
+            }
+        }
+
+        [TestMethod]
+        public void A_named_spot_behind_barriers_is_refused_even_when_the_start_rule_would_move_it()
+        {
+            var rule = new MovingRule(Asked());
+            WorldEventObjectiveFactory.StartSpotRuleOverride = _ => rule;
+
+            var request = RandomRequest();
+            request.AnchorPosition = InAMansionYard();
+
+            Assert.IsFalse(WorldEventManager.TryStart(request, out var evt, out var error, out var refusal));
+            Assert.IsNull(evt);
+            Assert.AreEqual(WorldEventStartRefusal.CompositionFailed, refusal);
+            StringAssert.Contains(error, "behind house barriers");
+            Assert.AreEqual(0, rule.Asked, "no candidate is tried, so no rule can move the start");
+
+            // control: from an open spot the same rule is asked and the run starts
+            Assert.IsTrue(WorldEventManager.TryStart(RandomRequest(), out evt, out error, out _), error);
+            Assert.AreEqual(1, rule.Asked);
+        }
+
+        [TestMethod]
+        public void A_start_rule_that_moves_the_anchor_behind_barriers_is_still_refused()
+        {
+            var rule = new MovingRule(InAMansionYard());
+            WorldEventObjectiveFactory.StartSpotRuleOverride = _ => rule;
+
+            Assert.IsFalse(WorldEventManager.TryStart(RandomRequest(), out var evt, out var error, out var refusal));
+            Assert.IsNull(evt);
+            Assert.AreEqual(WorldEventStartRefusal.CompositionFailed, refusal);
+            StringAssert.Contains(error, "behind house barriers");
+            Assert.IsTrue(rule.Asked > 0);
+        }
+
         private static WorldEventRequest RandomRequest(bool dryRun = false) => new WorldEventRequest
         {
             Random = true,
@@ -240,6 +326,60 @@ namespace ACE.Server.Tests
             Assert.AreNotSame(rule.Asked[0], rule.Asked[1], "the second candidate is a fresh composition");
             Assert.AreSame(rule.Asked[1], evt.Composition, "the run started is the second candidate");
             Assert.AreSame(evt, WorldEventManager.Current);
+        }
+
+        [TestMethod]
+        public void TryStart_RefusedWhileContestRuns_NamesContest()
+        {
+            var rule = new CountingRule(refuseFirst: 0);
+            WorldEventObjectiveFactory.StartSpotRuleOverride = _ => rule;
+            var savedContest = ACE.Server.TestYourMight.TestYourMightManager.ContestRunningOverride;
+
+            try
+            {
+                ACE.Server.TestYourMight.TestYourMightManager.ContestRunningOverride = () => true;
+
+                Assert.IsFalse(WorldEventManager.TryStart(RandomRequest(), out var evt, out var error, out var refusal));
+
+                Assert.AreEqual(WorldEventStartRefusal.ContestRunning, refusal);
+                StringAssert.Contains(error, "Test Your Might");
+                StringAssert.Contains(error, "try again when it ends");
+                Assert.IsNull(evt);
+                Assert.IsNull(WorldEventManager.Current, "nothing is registered");
+                Assert.AreEqual(0, rule.Asked.Count, "refused before any composition is tried");
+
+                // Control: with no contest the same request starts, so the refusal above is the contest's doing.
+                ACE.Server.TestYourMight.TestYourMightManager.ContestRunningOverride = () => false;
+
+                Assert.IsTrue(WorldEventManager.TryStart(RandomRequest(), out _, out var okError, out var okRefusal), okError);
+                Assert.AreEqual(WorldEventStartRefusal.None, okRefusal);
+            }
+            finally
+            {
+                ACE.Server.TestYourMight.TestYourMightManager.ContestRunningOverride = savedContest;
+            }
+        }
+
+        [TestMethod]
+        public void TryStart_AlreadyRunning_StillWinsOverTheContestRefusal()
+        {
+            var rule = new CountingRule(refuseFirst: 0);
+            WorldEventObjectiveFactory.StartSpotRuleOverride = _ => rule;
+            var savedContest = ACE.Server.TestYourMight.TestYourMightManager.ContestRunningOverride;
+
+            try
+            {
+                Assert.IsTrue(WorldEventManager.TryStart(RandomRequest(), out _, out var error, out _), error);
+
+                ACE.Server.TestYourMight.TestYourMightManager.ContestRunningOverride = () => true;
+
+                Assert.IsFalse(WorldEventManager.TryStart(RandomRequest(), out _, out _, out var refusal));
+                Assert.AreEqual(WorldEventStartRefusal.AlreadyRunning, refusal, "the existing refusal order is unchanged: AlreadyRunning first");
+            }
+            finally
+            {
+                ACE.Server.TestYourMight.TestYourMightManager.ContestRunningOverride = savedContest;
+            }
         }
 
         [TestMethod]

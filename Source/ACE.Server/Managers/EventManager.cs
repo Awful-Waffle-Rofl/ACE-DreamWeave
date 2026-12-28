@@ -17,6 +17,15 @@ namespace ACE.Server.Managers
 
         public static bool Debug = false;
 
+        private static int stateEpoch;
+
+        /// <summary>
+        /// Bumped every time <see cref="StartEvent"/> or <see cref="StopEvent"/> actually changes an event's state (an On event started again, or an Off one stopped
+        /// again, changes nothing and does not bump). Consumers that cache anything derived from event state (the quest tracker feed) compare it on their own
+        /// tick, as they compare the guide reload epoch; nothing registers with this class.
+        /// </summary>
+        public static int StateEpoch => System.Threading.Volatile.Read(ref stateEpoch);
+
         static EventManager()
         {
             Events = new Dictionary<string, Event>(StringComparer.OrdinalIgnoreCase);
@@ -52,9 +61,19 @@ namespace ACE.Server.Managers
             if (state == GameEventState.Disabled)
                 return false;
 
+            // WaffleACE Drift Tiers: a retail event held by an armed or active Drift Tier (its retailLock) may not start, from any
+            // caller - an emote (a retail counter's delayed re-arm), the event time window in IsEventStarted, or an admin command.
+            // The refusal is remembered: the tier's End restarts the event when retail asked for it meanwhile.
+            if (ACE.Server.DriftTiers.DriftTierEventLock.Live.TryRefuseStart(evnt.Name))
+            {
+                log.Info($"[EVENT] {(source == null ? "SYSTEM" : $"{source.Name} (0x{source.Guid}|{source.WeenieClassId})")} could not start {evnt.Name}: held by Drift {string.Join(", ", ACE.Server.DriftTiers.DriftTierEventLock.Live.HoldersOf(evnt.Name))}");
+                return false;
+            }
+
             if (state == GameEventState.Enabled || state == GameEventState.Off)
             {
                 evnt.State = (int)GameEventState.On;
+                System.Threading.Interlocked.Increment(ref stateEpoch);
 
                 if (Debug)
                     Console.WriteLine($"Starting event {evnt.Name}");
@@ -84,6 +103,7 @@ namespace ACE.Server.Managers
             if (state == GameEventState.Enabled || state == GameEventState.On)
             {
                 evnt.State = (int)GameEventState.Off;
+                System.Threading.Interlocked.Increment(ref stateEpoch);
 
                 if (Debug)
                     Console.WriteLine($"Stopping event {evnt.Name}");
@@ -107,6 +127,11 @@ namespace ACE.Server.Managers
             }
 
             if (!Events.TryGetValue(eventName, out Event evnt))
+                return false;
+
+            // WaffleACE Drift Tiers: a held event reads as not started whatever its stored state, so a state-On row re-added
+            // behind the StartEvent guard (@import-sql <event>) still cannot reopen the retail quest.
+            if (ACE.Server.DriftTiers.DriftTierEventLock.Live.IsLocked(evnt.Name))
                 return false;
 
             if (evnt.State != (int)GameEventState.Disabled && (evnt.StartTime != -1 || evnt.EndTime != -1))
@@ -158,6 +183,10 @@ namespace ACE.Server.Managers
 
             if (!Events.TryGetValue(eventName, out Event evnt))
                 return GameEventState.Undef;
+
+            // WaffleACE Drift Tiers: a held event reports Off (see IsEventStarted).
+            if (evnt.State == (int)GameEventState.On && ACE.Server.DriftTiers.DriftTierEventLock.Live.IsLocked(evnt.Name))
+                return GameEventState.Off;
 
             return (GameEventState)evnt.State;
         }

@@ -153,7 +153,11 @@ namespace ACE.Server.WorldObjects
             player.TryConsumeFromInventoryWithNetworking(this, 1);
 
             // send network messages
-            var updateProp = new GameMessagePrivateUpdatePropertyInt(player, augProp, newVal);
+            // MuleSpace is stored per character but the client is shown the account-wide sum.
+            var clientVal = type == AugmentationType.MuleSpace
+                ? CustomAugBroker.MuleSpaceClientValue(player.Account?.AccountId ?? 0)
+                : newVal;
+            var updateProp = new GameMessagePrivateUpdatePropertyInt(player, augProp, clientVal);
             var updateXP = new GameMessagePrivateUpdatePropertyInt64(player, PropertyInt64.AvailableExperience, player.AvailableExperience ?? 0);
 
             player.Session.Network.EnqueueSend(updateProp, updateXP);

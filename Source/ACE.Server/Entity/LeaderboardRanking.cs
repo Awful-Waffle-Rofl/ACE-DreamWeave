@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
+using ACE.Database;
+using ACE.Database.Models.Shard;
 using ACE.Entity.Enum;
+using ACE.Entity.Models;
 using ACE.Entity.Enum.Properties;
 using ACE.Server.Knots;
 using ACE.Server.WorldObjects;
@@ -194,6 +197,103 @@ namespace ACE.Server.Entity
                 return CharacterOption.AllowOthersToSeeYourNumberOfDeaths.IsSet(offline.CharacterOptions1, offline.CharacterOptions2);
 
             return null;
+        }
+
+        /// <summary>One /top board ranked per (account, form) mule rather than per character.</summary>
+        public sealed class MuleLeaderboard
+        {
+            public string Key { get; init; }
+            public string Title { get; init; }
+            public MuleBoard Board { get; init; }
+            public bool ExcludeFromSheet { get; init; }
+            /// <summary>How a score renders in the /top list.</summary>
+            public Func<long, string> Format { get; init; } = score => score.ToString("N0");
+        }
+
+        public sealed record MuleBoardEntry(string Name, long Score);
+
+        /// <summary>The mule boards. Not in <see cref="Boards"/>: their score is per (account, form), not per IPlayer.</summary>
+        public static IReadOnlyList<MuleLeaderboard> MuleBoards { get; } = new List<MuleLeaderboard>
+        {
+            new MuleLeaderboard { Key = "mule", Title = "Top Mule Level", Board = MuleBoard.Level, ExcludeFromSheet = true, Format = score => $"Level {score:N0}" },
+            new MuleLeaderboard { Key = "mulepvp", Title = "Mule Duel Kills", Board = MuleBoard.DuelKills, ExcludeFromSheet = true },
+        };
+
+        // Test seams: the database read and the donor weenie name lookup.
+        internal static Func<MuleBoard, int, (bool Ok, List<AccountMuleLevel> Rows)> MuleRowsSource =
+            (board, limit) => ACE.Database.DatabaseManager.Shard.BaseDatabase.GetTopAccountMuleLevels(board, limit);
+
+        /// <summary>Test seam: the per-account level cap (reaches PlayerManager's lock in production).</summary>
+        internal static Func<uint, int> MuleCapSource = ACE.Server.Entity.AccountVault.MuleLevelStore.CapFor;
+
+        internal static Func<uint, string> MuleFormNameSource =
+            wcid => ACE.Database.DatabaseManager.World.GetCachedWeenie(wcid)?.GetProperty(PropertyString.Name);
+
+        /// <summary>The donor weenie's name, or "Lugian" for the default form or a missing weenie.</summary>
+        internal static string MuleFormName(uint formWcid, Func<uint, string> lookup)
+        {
+            if (formWcid == ACE.Server.WorldObjects.FightingMule.DefaultFormWcid)
+                return "Lugian";
+
+            var name = lookup(formWcid);
+            return string.IsNullOrWhiteSpace(name) ? "Lugian" : name;
+        }
+
+        /// <summary>
+        /// Reads and renders one mule board: zero rows dropped, score descending (the database order
+        /// breaks ties), at most LeaderboardSize entries. Ok=false when the read failed.
+        /// </summary>
+        public static (bool Ok, List<MuleBoardEntry> Entries) BuildMuleBoard(MuleLeaderboard board)
+        {
+            // The level board ranks on the level readers see (floor, then the account's cap), which can reorder rows the database ordered
+            // on the stored level, so fetch extra and re-sort here.
+            var isLevel = board.Board == MuleBoard.Level;
+            // twice as many again: one form can be two stored rows (MuleFormKey), folded below before anything is ranked
+            var (ok, stored) = MuleRowsSource(board.Board, isLevel ? LeaderboardSize * 6 : LeaderboardSize * 2);
+            if (!ok || stored == null)
+                return (false, null);
+
+            var rows = ACE.Server.Entity.AccountVault.MuleLevelStore.MergeForms(stored);
+
+            if (isLevel)
+            {
+                var caps = new Dictionary<uint, int>();
+
+                int CapOf(uint account)
+                {
+                    if (!caps.TryGetValue(account, out var c))
+                        caps[account] = c = MuleCapSource(account);
+                    return c;
+                }
+
+                var shown = rows
+                    .Where(r => r.Level > 0)
+                    .Select(r => (Row: r, Read: ACE.Server.Entity.AccountVault.MuleLevelStore.ReadAs(r, CapOf(r.AccountId))))
+                    .OrderByDescending(x => x.Read.Level)
+                    .ThenByDescending(x => x.Read.TotalXp)
+                    .ThenBy(x => x.Row.AccountId)
+                    .ThenBy(x => x.Row.FormWcid)
+                    .Take(LeaderboardSize)
+                    .Select(x => new MuleBoardEntry($"{x.Row.LastCharacterName}'s {MuleFormName(x.Row.FormWcid, MuleFormNameSource)}", x.Read.Level))
+                    .ToList();
+
+                return (true, shown);
+            }
+
+            long ScoreOf(AccountMuleLevel r) => board.Board switch
+            {
+                MuleBoard.MonsterKills => r.MonsterKills,
+                _ => r.DuelKills,
+            };
+
+            var entries = rows
+                .Where(r => ScoreOf(r) > 0)
+                .OrderByDescending(ScoreOf)
+                .Take(LeaderboardSize)
+                .Select(r => new MuleBoardEntry($"{r.LastCharacterName}'s {MuleFormName(r.FormWcid, MuleFormNameSource)}", ScoreOf(r)))
+                .ToList();
+
+            return (true, entries);
         }
 
         /// <summary>

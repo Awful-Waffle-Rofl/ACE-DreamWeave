@@ -62,9 +62,22 @@ namespace ACE.Server.WorldObjects
         /// run up to ten times in one tick for one monster (Monster_Combat's line-of-sight reroll loop),
         /// and a method group or lambda written at the call site would allocate a fresh delegate each time.
         /// </summary>
-        private static readonly Func<int, MonsterSpellShape> spellShapeLookup = MonsterSpellShapeCache.Get;
+        private static readonly Func<int, MonsterSpellShape> spellShapeLookup = id => SpellShapeOf(id);
+
+        /// <summary>
+        /// The shape of a spell for the conditional selector. Production is exactly MonsterSpellShapeCache.Get; a test replaces it because that
+        /// builds a real Spell (the dats and the world database). The cached delegate above stays one allocation-free instance.
+        /// </summary>
+        internal static Func<int, MonsterSpellShape> SpellShapeOf = MonsterSpellShapeCache.Get;
 
         private static readonly Func<double> spellRoll = () => ThreadSafeRandom.Next(0.0f, 1.0f);
+
+        /// <summary>
+        /// Builds the Spell a successful roll picked. Production is exactly <c>new Spell(id)</c>; a test replaces it because that constructor reads
+        /// the portal dat's spell table and the world database's spell cache, neither of which a unit test has. It sits AFTER the roll, so the
+        /// roll itself (the probabilities, their order, the random draws) is the real one.
+        /// </summary>
+        internal static Func<int, Spell> SpellOfRoll = id => new Spell(id);
 
         private bool TryRollSpell()
         {
@@ -104,10 +117,12 @@ namespace ACE.Server.WorldObjects
             // into two tiers (rolled twice) or none (never rolled), and either breaks frequency neutrality.
             var profile = BuildVulnerabilityProfile(target);
 
-            if (!MonsterSpellSelector.TrySelect(Biota.PropertiesSpellBook, spellShapeLookup, profile, spellRoll, out var spellId))
+            // a fighting mule never takes the flat pass an all-Redundant book falls back to: its debuffs are up, so it attacks instead of
+            // spending a cycle refreshing them (every other monster keeps the flat pass)
+            if (!MonsterSpellSelector.TrySelect(Biota.PropertiesSpellBook, spellShapeLookup, profile, spellRoll, out var spellId, flatFallback: !(this is FightingMule)))
                 return false;
 
-            CurrentSpell = new Spell(spellId);
+            CurrentSpell = SpellOfRoll(spellId);
             return true;
         }
 
@@ -172,7 +187,7 @@ namespace ACE.Server.WorldObjects
 
                 if (rng < probability)
                 {
-                    CurrentSpell = new Spell(spell.Key);
+                    CurrentSpell = SpellOfRoll(spell.Key);
                     return true;
                 }
             }
@@ -265,8 +280,18 @@ namespace ACE.Server.WorldObjects
             actionChain.AddDelaySeconds(preCastTime);
             actionChain.AddAction(this, () =>
             {
-                if (IsDead || AttackTarget == null || target.IsDead)
+                // the caster died during the wind-up: the death motion stays
+                if (IsDead)
                     return;
+
+                // the target died or was dropped during the wind-up: the cast is lost, so the creature returns to the ready
+                // stance instead of holding the CastSpell cycle (CastSpell and Ready are both substates, so the client keeps the
+                // wind-up pose until another substate arrives). The cooldown is left as MagicAttack set it.
+                if (AttackTarget == null || target.IsDead)
+                {
+                    AbandonWindUp(WindUpExit.TargetGone, freeCooldown: false);
+                    return;
+                }
 
                 // Elemental Proficiency Bludgeon stun: a cast winding up when the stun landed is lost (the mana
                 // was already spent at the windup). Return to the ready stance instead of casting, so the
@@ -397,13 +422,25 @@ namespace ACE.Server.WorldObjects
             actionChain.AddDelaySeconds(preCastTime);
             actionChain.AddAction(this, () =>
             {
-                if (IsDead || target.IsDestroyed || (target is Creature c && c.IsDead))
+                // the caster died during the wind-up: the death motion stays
+                if (IsDead)
                     return;
 
-                // a pet releases a harmful spell only at a monster engaged with its owner's side; the one exemption is a
-                // by-design never-initiates pet whose owner has turned /summonaggro on (NeverInitiates is then false)
-                if (!friendly && this is CombatPet pet && !(pet.NeverInitiatesByDesign && !pet.NeverInitiates) && !(target is Creature engaged && PetEngagement.IsEngagedWithOwner(engaged, pet.P_PetOwner)))
+                // the target died or was destroyed during the wind-up: nothing to cast at, so release the pose and the cooldown
+                if (target.IsDestroyed || (target is Creature c && c.IsDead))
+                {
+                    AbandonWindUp(WindUpExit.TargetGone, freeCooldown: true);
                     return;
+                }
+
+                // a pet releases a harmful spell only at a monster engaged with its owner's side; the exemptions are a
+                // by-design never-initiates pet whose owner has turned /summonaggro on (NeverInitiates is then false), and the
+                // fighting mule, the one caster that starts its own fights (design rule 16)
+                if (this is CombatPet pet && HarmfulCastNeedsEngagement(friendly, pet is FightingMule, pet.NeverInitiatesByDesign, pet.NeverInitiates) && !(target is Creature engaged && PetEngagement.IsFightingOwnersSide(engaged, pet.P_PetOwner)))
+                {
+                    AbandonWindUp(WindUpExit.HarmfulNotEngaged, freeCooldown: true);
+                    return;
+                }
 
                 // a caster pet's heal whose target was topped up during the pre-cast (a kit, a potion, or the other
                 // caster pet's heal landing first) is not released; the mana it reserved is refunded, and the
@@ -440,6 +477,62 @@ namespace ACE.Server.WorldObjects
             return true;
         }
 
+        /// <summary>Why a wind-up ended without releasing its spell (the cast that completes is not one of these).</summary>
+        internal enum WindUpExit
+        {
+            /// <summary>The caster died: the death motion must stay, so nothing is released.</summary>
+            CasterDead,
+
+            /// <summary>The target died, was destroyed or was dropped during the wind-up.</summary>
+            TargetGone,
+
+            /// <summary>A pet's harmful cast at a monster no longer engaged with its owner's side.</summary>
+            HarmfulNotEngaged,
+        }
+
+        /// <summary>
+        /// Whether a wind-up that ended without a cast returns the creature to the Ready motion. CastSpell and Ready are both
+        /// substates, so only a later substate ends the CastSpell cycle on the client; an idle creature sends no further motion,
+        /// and one that skipped it stood frozen in the wind-up pose. Every exit does except the caster's own death.
+        /// </summary>
+        internal static bool WindUpExitReleasesPose(WindUpExit exit) => exit != WindUpExit.CasterDead;
+
+        /// <summary>
+        /// Whether an abandoned wind-up still sends Ready. Not when the creature has already started a newer motion during the
+        /// wind-up (a MoveTo or a turn toward a new target, or the run home): that motion already ended the CastSpell substate
+        /// on the client, and a Ready sent after it would replace the movement (the monster would slide without its run cycle).
+        /// </summary>
+        internal static bool WindUpReleaseNeedsReady(WindUpExit exit, bool isMoving, bool isTurning, bool returningHome)
+            => WindUpExitReleasesPose(exit) && !(isMoving || isTurning || returningHome);
+
+        /// <summary>
+        /// Whether a pet's harmful explicit cast must still find its target engaged with the owner's side at release. A
+        /// friendly cast never does; a by-design never-initiates pet whose owner has /summonaggro on (NeverInitiates false) is
+        /// exempt; so is the fighting mule, whose caster brain is marked never-initiates false from the start
+        /// (<see cref="CombatPet.MarkCasterPet(bool)"/>), so that exemption never covered it.
+        /// </summary>
+        internal static bool HarmfulCastNeedsEngagement(bool friendly, bool isFightingMule, bool neverInitiatesByDesign, bool neverInitiates)
+            => !friendly && !isFightingMule && !(neverInitiatesByDesign && !neverInitiates);
+
+        /// <summary>
+        /// A wind-up that ends without a cast: return to the ready stance (see <see cref="WindUpExitReleasesPose"/>) and, for an
+        /// explicit pet cast, free the post-cast cooldown so the pet may act again at once (the mana stays spent).
+        /// </summary>
+        private void AbandonWindUp(WindUpExit exit, bool freeCooldown)
+        {
+            // the cooldown is freed whether or not Ready is sent; the caster's own death releases nothing
+            if (!WindUpExitReleasesPose(exit))
+                return;
+
+            if (freeCooldown)
+                NextMoveTime = NextAttackTime = Timers.RunningTime;
+
+            if (!WindUpReleaseNeedsReady(exit, IsMoving, IsTurning, MonsterState == State.Return))
+                return;
+
+            PostCastMotion();
+        }
+
         private const float PreCastSpeed = 2.0f;
         private const float PostCastSpeed = 1.0f;
         private const float PostCastSpeed_Ranged = 1.66f;  // ??
@@ -454,8 +547,11 @@ namespace ACE.Server.WorldObjects
 
             // a motion table with no CastSpell animation for this stance plays nothing and reports length 0, so the
             // caster stands still (lugian table 0x09000006): MonsterCastGesture swaps in a gesture the table does have
+            // and so does a table that has the stance but no CastSpell in it (the Tumerok body in Magic stance):
+            // MonsterCastGesture.Resolve borrows a talisman gesture from the same stance
             var castSpellLength = MotionTable.GetAnimationLength(MotionTableId, CurrentMotionState.Stance, MotionCommand.CastSpell, PreCastSpeed);
-            var castMotion = MonsterCastGesture.Select(MotionTableId, castSpellLength);
+            var castMotion = MonsterCastGesture.Resolve(MotionTableId, castSpellLength,
+                m => MotionTable.GetAnimationLength(MotionTableId, CurrentMotionState.Stance, m, PreCastSpeed));
 
             var motion = new Motion(this, castMotion, PreCastSpeed);
             motion.MotionState.TurnSpeed = 2.25f;
@@ -488,7 +584,11 @@ namespace ACE.Server.WorldObjects
 
             var animTime = 0.0f;
 
-            foreach (var windupGesture in CurrentSpell.Formula.WindupGestures)
+            // a windup the table cannot play in this stance is a no-op motion: do not send it ahead of the cast gesture
+            var windups = MonsterCastGesture.PlayableWindups(CurrentSpell.Formula.WindupGestures,
+                m => MotionTable.GetAnimationLength(MotionTableId, CurrentMotionState.Stance, m, PreCastSpeed));
+
+            foreach (var windupGesture in windups)
             {
                 var motion = new Motion(this, windupGesture, PreCastSpeed);
                 motion.MotionState.TurnSpeed = 2.25f;

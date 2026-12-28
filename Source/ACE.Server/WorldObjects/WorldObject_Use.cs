@@ -93,6 +93,12 @@ namespace ACE.Server.WorldObjects
                 return;
             }
 
+            // Quest Tracker talk detector: a player using a creature (an emote NPC, a vendor, a station NPC) is "talking to" it. Here, once
+            // per successful use and independent of the ActivationResponse dispatch below, because every NPC use reaches this point exactly once
+            // and not every NPC carries ActivationResponse.Use or a Use emote. One HashSet lookup for every other creature.
+            if (player != null && this is Creature)
+                player.QueueQuestTrackerTalk(WeenieClassId);
+
             // speed challenge (WaffleACE): using an object flagged PropertyBool.SpeedChallengeStart REBASES a
             // timed Proving Grounds run's clock to now (Docs/ProvingGroundsSpeed/DESIGN.md; see
             // Player_SpeedChallenge.cs's class doc comment and TryStartSpeedChallengeClock). It sits BEFORE the

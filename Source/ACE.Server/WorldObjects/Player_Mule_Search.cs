@@ -46,8 +46,8 @@ namespace ACE.Server.WorldObjects
         internal const string SearchAllFallbackLabel = VaultGranterName.FallbackLabel;
 
         /// <summary>
-        /// /mule search all &lt;text&gt;: the caller's own mule plus every mule shared with THIS
-        /// character, reported in chat. Nothing is summoned and no panel opens.
+        /// /mule search all &lt;text&gt;: the caller's own mule plus every mule shared with this
+        /// character's account, reported in chat. Nothing is summoned and no panel opens.
         ///
         /// A store that is not already warm is never loaded here - it is queued with
         /// AccountVaultManager.RequestWarm and reported as still loading, so one command cannot put
@@ -80,14 +80,11 @@ namespace ACE.Server.WorldObjects
             mules.Add(own);
 
             // NULL is a read FAILURE, reported as such - never as "nothing is shared with you".
-            var grants = AccountVaultManager.GetGrantsForGrantee(Guid.Full);
+            var grants = AccountVaultManager.GetGrantsForGrantee(ownAccountId, Guid.Full);
             var grantsUnavailable = grants == null;
 
-            var shared = (grants ?? new List<ACE.Database.Models.Shard.AccountVaultGrant>())
-                .Where(g => g.OwnerAccountId != 0 && g.OwnerAccountId != ownAccountId)
-                .GroupBy(g => g.OwnerAccountId)
-                .Select(g => g.First())
-                .ToList();
+            var shared = VaultGrantRules.OnePerOwner((grants ?? new List<ACE.Database.Models.Shard.AccountVaultGrant>())
+                .Where(g => g.OwnerAccountId != 0 && g.OwnerAccountId != ownAccountId));
 
             var muleCapHit = shared.Count > SearchAllMaxSharedMules;
 
@@ -306,8 +303,9 @@ namespace ACE.Server.WorldObjects
         /// (<paramref name="stampCooldown"/> returns the refusal, or null) BEFORE the shard reads that
         /// follow: <paramref name="resolver"/> maps the name to its account, and an account that is the
         /// caller's own is <see cref="MuleSearchTargetKind.Own"/>. Any other account is opened only when
-        /// <paramref name="accessCheck"/> - the per-CHARACTER grant check - answers something other than
-        /// None; a grant to the caller's alt does not count. Everything else is text.
+        /// <paramref name="accessCheck"/> - the grant check, which is account-wide (VaultGrantRules): a grant
+        /// naming any character on the caller's account counts - answers something other than None.
+        /// Everything else is text.
         /// </summary>
         internal static MuleSearchTarget TryResolveSearchTarget(IReadOnlyList<string> tokens, uint callerAccountId,
             Func<string, bool> nameIsKnown, Func<string> stampCooldown, VaultCharacterResolver resolver, MuleSearchAccessCheck accessCheck)

@@ -31,7 +31,14 @@ namespace ACE.Server.ThreadDungeons
         /// <summary>The line a refused strike sends: <see cref="RefusedStrikeText"/> unless the binding's owner gives its own.</summary>
         public string RefusedStrikeLine { get; }
 
-        public OutdoorCreaturePerimeter(double centreGx, double centreGy, double radius, bool interior, OutdoorPerimeterSettings settings, string refusedStrikeLine = null)
+        /// <summary>
+        /// False turns R12 off for this binding: <see cref="ShouldRefuseDamage"/> is always false, so a player past the circle
+        /// can still hurt a creature inside it. True (the default) is the Threads behaviour. Set once at construction.
+        /// </summary>
+        public bool RefusesOutsideDamage { get; }
+
+        public OutdoorCreaturePerimeter(double centreGx, double centreGy, double radius, bool interior, OutdoorPerimeterSettings settings, string refusedStrikeLine = null,
+            bool refusesOutsideDamage = true)
         {
             CentreGx = centreGx;
             CentreGy = centreGy;
@@ -39,6 +46,7 @@ namespace ACE.Server.ThreadDungeons
             Interior = interior;
             Settings = settings;
             RefusedStrikeLine = refusedStrikeLine ?? RefusedStrikeText;
+            RefusesOutsideDamage = refusesOutsideDamage;
         }
 
         /// <summary>Horizontal metres from the circle centre to a landblock-local position.</summary>
@@ -62,7 +70,7 @@ namespace ACE.Server.ThreadDungeons
 
         /// <summary>R12: is a hit from an attacker at <paramref name="position"/> refused?</summary>
         public bool ShouldRefuseDamage(bool attackerIsPlayer, Position position)
-            => attackerIsPlayer && OutdoorPerimeterRules.ShouldRefuseDamage(true, DistanceOf(position), Radius);
+            => RefusesOutsideDamage && attackerIsPlayer && OutdoorPerimeterRules.ShouldRefuseDamage(true, DistanceOf(position), Radius);
 
         /// <summary>R12's per-player rate limit, pure: true when no line was sent in the last <see cref="RefusedStrikeNoticeIntervalS"/>.</summary>
         public static bool RefusedStrikeNoticeDue(double now, double lastSentAt) => now - lastSentAt >= RefusedStrikeNoticeIntervalS;

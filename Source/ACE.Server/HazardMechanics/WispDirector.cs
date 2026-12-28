@@ -268,7 +268,12 @@ namespace ACE.Server.HazardMechanics
                 if (s.FollowTarget == WispFollowTarget.Random)
                     repickTarget = true;
 
-                plan = WispFormations.Plan(region, planSettings, pattern, port.Rng);
+                // scatter_bias: the players' CURRENT points, read once per cycle (no follow, no memory); not asked when the bias is 0
+                var attractors = s.ScatterBias > 0.0
+                    ? port.FollowCandidates().Select(c => new Vector2(c.Position.X, c.Position.Y)).ToList()
+                    : null;
+
+                plan = WispFormations.Plan(region, planSettings, pattern, port.Rng, attractors);
                 CyclePattern = plan.Pattern;
 
                 port.Log(FormattableString.Invariant($"cycle {action.Cycle}/{s.Cycles} pattern={plan.Pattern} steps={plan.Steps.Count}"));

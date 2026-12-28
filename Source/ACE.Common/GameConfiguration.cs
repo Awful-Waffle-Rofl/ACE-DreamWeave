@@ -119,6 +119,25 @@ namespace ACE.Common
         /// </summary>
         public string AnalyticsHostingAsnListPath { get; set; } = "";
 
+        /// <summary>
+        /// Base path of dw-relay's dated NDJSON files (web client first-minute telemetry), for example
+        /// "/telemetry/first-minute.ndjson"; the files are "&lt;base&gt;.yyyy-mm-dd". Read only when EnableAnalytics
+        /// is on. Empty = ingest off.
+        /// </summary>
+        public string WebTelemetryFile { get; set; } = "";
+
+        /// <summary>
+        /// Days to keep web_client_first_minute rows in ace_analytics before the hourly maintenance pass prunes them.
+        /// </summary>
+        public uint AnalyticsWebClientRetentionDays { get; set; } = 180;
+
+        /// <summary>
+        /// Local and sim shards only. One of the three conditions that open the /test command family (the automated playtest
+        /// interface): this flag, the shard bool autotest_commands_enabled, and Developer access. Never set it in a stage or
+        /// prod Config.js; the deploy templates are pinned by a test not to carry the key.
+        /// </summary>
+        public bool AutoTestCommandsAllowed { get; set; } = false;
+
         public ThreadConfiguration Threading { get; set; } = new ThreadConfiguration();
 
         /// <summary>

@@ -8,6 +8,8 @@ using ACE.Entity.Enum;
 using ACE.Entity.Enum.Properties;
 using ACE.Server.Entity;
 using ACE.Server.Managers;
+using ACE.Server.Pvp.Templates;
+using ACE.Server.QuestTracker;
 using ACE.Server.Network.GameMessages.Messages;
 
 namespace ACE.Server.WorldObjects
@@ -61,6 +63,229 @@ namespace ACE.Server.WorldObjects
         }
 
         /// <summary>
+        /// This character's stored account high-water mark (PropertyInt64 9031): the highest account stamp total ever seen while
+        /// this character was written. Persisted. See <see cref="GetAccountQuestStampHighWater"/> for the account level.
+        /// </summary>
+        public long StoredQuestStampHighWater
+        {
+            get => GetProperty(PropertyInt64.AccountQuestStampHighWater) ?? 0;
+            set => SetProperty(PropertyInt64.AccountQuestStampHighWater, value);
+        }
+
+        /// <summary>
+        /// The account's quest stamp milestone level: the max over the account's characters of the stored high-water mark
+        /// (PlayerManager.GetAccountPlayersSnapshot, the pattern of CustomAugBroker.AccountAugCount), also taking this
+        /// character's live account total. Never decreases while a stored mark exists, so effects never shrink when a stamp is lost.
+        /// </summary>
+        public long GetAccountQuestStampHighWater()
+            => QuestStampMilestones.HighWater(StoredQuestStampHighWaterAcrossAccount(), AccountQuestStampCount);
+
+        /// <summary>
+        /// Writes this character's stored mark per <see cref="QuestStampMilestones.PlanRaise"/>. <paramref name="silent"/> (login, mid-session
+        /// enable): write only, then <see cref="OnQuestStampMilestonesRefreshed"/>. Otherwise (an account stamp increment): one Advancement line per
+        /// crossed rung when quest_stamp_milestones_enabled, and <see cref="OnQuestStampMilestoneCrossed"/> per rung regardless of the switch.
+        /// </summary>
+        private void RaiseQuestStampHighWater(bool silent)
+        {
+            var plan = QuestStampMilestones.PlanRaise(QuestStampMilestones.Rows, StoredQuestStampHighWaterAcrossAccount(), StoredQuestStampHighWater,
+                AccountQuestStampCount, QuestStampMilestones.Enabled, silent);
+
+            if (StoredQuestStampHighWater < plan.NewStored)
+                StoredQuestStampHighWater = plan.NewStored;
+
+            if (plan.Refreshed)
+                OnQuestStampMilestonesRefreshed();
+
+            foreach (var row in plan.Crossed)
+            {
+                if (plan.SendChat)
+                    Session?.Network.EnqueueSend(new GameMessageSystemChat(QuestStampMilestones.CrossingLine(row, QuestStampRewardClaims.ClaimsOpen()), ChatMessageType.Advancement));
+
+                OnQuestStampMilestoneCrossed(row);
+            }
+
+            // The web ladder shows the mark and what it reached (a flag write; the feed coalesces and de-duplicates).
+            QuestTracker?.OnStampsChanged();
+        }
+
+        /// <summary>
+        /// The v2 kind 4 Stamps view of this character: its own count, the account total and high-water mark, the on/off flag (the milestone kill
+        /// switch AND quest_stamps_enabled, the parent feature gate) and every ladder rung. GemClaimed is this character's claim quest, the test
+        /// /quests uses. Runs on the player's own tick.
+        /// </summary>
+        internal QuestStampsView BuildQuestStampsView()
+            => QuestStampMilestones.BuildView(QuestStampMilestones.Rows, QuestStampsFeatureOn(), QuestStampCount, AccountQuestStampCount, GetAccountQuestStampHighWater(), QuestManager.HasQuest, QuestStampRewardClaimed, QuestStampRewardClaims.ClaimsOpen());
+
+        /// <summary>
+        /// What a kind 4 depends on besides this character's own events: the ladder instance, the two switches, the account high-water mark and the
+        /// version of the account's claimed crate/pack key set (QuestStampRewardClaimCache) and whether the claim is open (its two switches), so a sibling character's raise or claim reaches this
+        /// session at the next signature check. Cost per check: one PlayerManager read lock and a short list over the account's characters plus one
+        /// dictionary read, no database; the feed checks it at most once per coalescing window.
+        /// </summary>
+        internal object QuestStampsSignature() => (QuestStampMilestones.Rows, QuestStampsFeatureOn(), GetAccountQuestStampHighWater(), QuestStampRewardClaimsVersion, QuestStampRewardClaims.ClaimsOpen());
+
+        private static bool QuestStampsFeatureOn() => QuestStampMilestones.Enabled && PropertyManager.GetBool("quest_stamps_enabled").Item;
+
+        /// <summary>
+        /// This character's stored mark plus every account character's, INCLUDING deleted and pending-deletion ones: a deleted main's
+        /// mark must keep counting for as long as it is readable. After the purge it is gone from the snapshot, which is why
+        /// <see cref="CarryQuestStampHighWaterOnDelete"/> copies it onto the survivors at deletion time.
+        /// </summary>
+        private List<long> StoredQuestStampHighWaterAcrossAccount()
+        {
+            var stored = new List<long> { StoredQuestStampHighWater };
+            var accountId = Account?.AccountId ?? 0;
+
+            if (accountId != 0)
+            {
+                foreach (var character in PlayerManager.GetAccountPlayersSnapshot(accountId))
+                    stored.Add(character.GetProperty(PropertyInt64.AccountQuestStampHighWater) ?? 0);
+            }
+
+            return stored;
+        }
+
+        /// <summary>
+        /// The account's distinct quest stamp count over every character that is not purged (pending-deletion ones included), from the
+        /// same union the 9019 total uses. The floor for <see cref="CarryQuestStampHighWaterOnDelete"/>, so a character whose 9031 was
+        /// never recorded (it has not logged in since the feature shipped) still carries its stamps. Pure over the given characters.
+        /// </summary>
+        public static long AccountStampFloor(IEnumerable<Character> characters)
+        {
+            try
+            {
+                return characters == null
+                    ? 0
+                    : QuestStamps.CountAccountStamps(characters.Where(c => !c.IsDeleted).Select(c => c.CharacterPropertiesQuestRegistry.Select(q => q.QuestName)));
+            }
+            catch (Exception ex)
+            {
+                log.Error("quest stamp high-water floor failed", ex);
+                return 0;
+            }
+        }
+
+        /// <summary>
+        /// Called when a character is deleted: copies the account's mark (the highest stored mark, deleted character's included, but
+        /// never below <paramref name="floor"/>) onto every surviving character that holds less, saving offline ones, so deleting the
+        /// main never takes milestone rewards away. NEVER throws and never blocks the deletion: the whole body and each survivor have
+        /// their own try, and a failure is logged.
+        /// </summary>
+        public static void CarryQuestStampHighWaterOnDelete(uint accountId, uint deletedGuid, long floor = 0)
+        {
+            try
+            {
+                if (accountId == 0)
+                    return;
+
+                var characters = PlayerManager.GetAccountPlayersSnapshot(accountId);
+                var marks = characters.Select(c => (c.Guid.Full, c.GetProperty(PropertyInt64.AccountQuestStampHighWater) ?? 0)).ToList();
+
+                foreach (var (guid, mark) in QuestStampMilestones.CarryOver(marks, deletedGuid, floor))
+                {
+                    try
+                    {
+                        var target = characters.First(c => c.Guid.Full == guid);
+
+                        if (target.IsDeleted)
+                            continue;
+
+                        target.SetProperty(PropertyInt64.AccountQuestStampHighWater, mark);
+
+                        if (target is OfflinePlayer offline)
+                            offline.SaveBiotaToDatabase();
+                    }
+                    catch (Exception ex)
+                    {
+                        log.Error($"quest stamp high-water carry-over failed for survivor 0x{guid:X8} (account {accountId}, deleted 0x{deletedGuid:X8})", ex);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                log.Error($"quest stamp high-water carry-over failed for account {accountId} after deleting 0x{deletedGuid:X8}", ex);
+            }
+        }
+
+        /// <summary>
+        /// Called once per milestone rung crossed during play, after the chat line (and regardless of the kill switch). Drops this
+        /// character's cached totals and refreshes the account's cached vault bonus, so a crossing takes effect without a relog.
+        /// Market, buff duration and pick-up speed read the ladder live (market) or through the dropped cache (the other two).
+        /// </summary>
+        protected virtual void OnQuestStampMilestoneCrossed(MilestoneRow row) => RefreshQuestStampMilestoneEffects();
+
+        /// <summary>
+        /// Called after the stored mark is raised silently (login, or quest_stamps_enabled turned on mid-session): the same refresh as
+        /// a crossing, so an existing player gets every earned effect at login.
+        /// </summary>
+        protected virtual void OnQuestStampMilestonesRefreshed() => RefreshQuestStampMilestoneEffects();
+
+        /// <summary>
+        /// The cached ladder total for this character's account, tagged with the ladder instance it was computed from so an
+        /// @questguides reload (a new row list) is noticed at the next read instead of needing a relog.
+        /// </summary>
+        private sealed record QuestStampTotalsCache(IReadOnlyList<MilestoneRow> Ladder, MilestoneTotals Totals);
+
+        private QuestStampTotalsCache questStampTotalsCache;
+
+        /// <summary>
+        /// Drops the cached totals and refreshes the account's cached vault bonus (QuestStampMilestones.RefreshAccountEffects). Must run
+        /// outside any vault store lock; the two hooks above are called from the player's own thread, never from inside one.
+        /// </summary>
+        private void RefreshQuestStampMilestoneEffects()
+        {
+            questStampTotalsCache = null;
+
+            QuestStampMilestones.RefreshAccountEffects(Account?.AccountId ?? 0);
+        }
+
+        /// <summary>
+        /// What the ladder grants this account at its high-water mark, kill switch NOT applied. Cached (computing it reads
+        /// PlayerManager's snapshot) and recomputed after a hook or when the live ladder instance changed.
+        /// </summary>
+        internal MilestoneTotals RawQuestStampTotals
+        {
+            get
+            {
+                var cache = questStampTotalsCache;
+                var ladder = QuestStampMilestones.Rows;
+
+                if (cache == null || !ReferenceEquals(cache.Ladder, ladder))
+                {
+                    cache = new QuestStampTotalsCache(ladder, QuestStampMilestones.TotalsAt(ladder, GetAccountQuestStampHighWater()));
+                    questStampTotalsCache = cache;
+                }
+
+                return cache.Totals;
+            }
+        }
+
+        /// <summary>
+        /// True when milestone power is withheld from this character: PvP-templated, or the facet / arena pick-up suppression
+        /// (<see cref="PickupBoonSuppressed"/>). Milestone rewards follow the fork-power rule (like pick-up boons and class abilities),
+        /// not the retail-augmentation rule, so buff duration and the pick-up cap share this one predicate. The mule and market caps are
+        /// not power and are unaffected.
+        /// </summary>
+        internal bool QuestStampPowerSuppressed => IsPvpTemplated || PickupBoonSuppressed;
+
+        /// <summary>
+        /// The quest stamp milestone buff duration bonus as a fraction (0.05 = +5%), for the additive term of
+        /// CustomAugmentations.SpellDurationMultiplier, applied to the CASTER at the three duration sites like the retail and custom
+        /// duration augmentations. Zero when the kill switch is off or <see cref="QuestStampPowerSuppressed"/>
+        /// (decided by QuestStampMilestones.BuffBonusFor).
+        /// </summary>
+        public double QuestStampBuffDurationBonus
+        {
+            get
+            {
+                var raw = RawQuestStampTotals;
+
+                // a zero total never reads the kill switch or the suppression predicates
+                return raw == QuestStampMilestones.ZeroTotals ? 0 : QuestStampMilestones.BuffBonusFor(raw, QuestStampMilestones.Enabled, QuestStampPowerSuppressed);
+            }
+        }
+
+        /// <summary>
         /// Every quest name stamped anywhere on this account, case-insensitive. Built once at login from the
         /// union of the account's characters' quest registries and kept live for the session: it is the memory
         /// that stops a quest an alt already completed from raising the account total a second time.
@@ -93,6 +318,9 @@ namespace ACE.Server.WorldObjects
             accountStampedQuests = BuildAccountStampedQuests();
 
             AccountQuestStampCount = accountStampedQuests.Count;
+
+            // enabled mid-session: settle the stored mark silently so the next increment does not announce a burst of old rungs
+            RaiseQuestStampHighWater(silent: true);
         }
 
         /// <summary>
@@ -126,6 +354,8 @@ namespace ACE.Server.WorldObjects
             accountStampedQuests = BuildAccountStampedQuests();
 
             AccountQuestStampCount = accountStampedQuests.Count;
+
+            RaiseQuestStampHighWater(silent: true);
         }
 
         /// <summary>
@@ -178,16 +408,6 @@ namespace ACE.Server.WorldObjects
         /// </summary>
         public void HandleQuestStampRowCreated(string questName, bool notify)
         {
-            if (!PropertyManager.GetBool("quest_stamps_enabled").Item)
-                return;
-
-            if (!QuestStamps.IsEligible(questName))
-                return;
-
-            // Before the ledger write below, never after - see EnsureAccountStampState for why the order is
-            // load-bearing rather than stylistic.
-            EnsureAccountStampState();
-
             // A newly created registry row does NOT mean a first completion. Erasing a quest flag and
             // immediately re-stamping it is retail content's ordinary way of resetting a repeatable: the
             // crafting forges (wcids 30460/30461/30465/30466/30467) run EraseQuest then StampQuest on
@@ -197,7 +417,12 @@ namespace ACE.Server.WorldObjects
             //
             // The ledger row is what survives that: content erases the QUEST, never the QuestStampSeen_ row
             // beside it, so it is a permanent record of "this character has already been paid for this quest".
-            if (HasQuestStampLedgerEntry(questName))
+            //
+            // The whole decision is CanEarnQuestStamp, the same one the Quest Tracker's EarnsStamp icon asks: the feature gate, the mule
+            // and PvP-template guards, an eligible name, then the ledger. Inside it EnsureAccountStampState runs after the name is judged
+            // eligible and before the ledger is read, and so before the ledger write below, never after - see EnsureAccountStampState for
+            // why that order is load-bearing rather than stylistic.
+            if (!CanEarnQuestStamp(questName, rowJustCreated: true))
                 return;
 
             if (!TryWriteQuestStampLedgerEntry(questName))
@@ -206,6 +431,7 @@ namespace ACE.Server.WorldObjects
             // the caller (QuestManager) has already set CharacterChangesDetected for the registry row itself;
             // the count lives on the biota, whose SetProperty flags its own change.
             QuestStampCount++;
+            QuestTracker?.OnStampsChanged();
 
             // The account total counts DISTINCT quest names, not completions: a quest another character on this
             // account has already been stamped for is worth nothing to the account, even though this character
@@ -218,6 +444,8 @@ namespace ACE.Server.WorldObjects
             {
                 accountTotal++;
                 AccountQuestStampCount = accountTotal;
+
+                RaiseQuestStampHighWater(silent: false);
             }
 
             // ChatMessageType.Advancement (0x0D) is user-picked from the /chatcolors palette probe
@@ -231,19 +459,49 @@ namespace ACE.Server.WorldObjects
             // it awards, so saying nothing when the account total does not move would read as a bug.
             if (notify && Session != null)
             {
-                var message = accountFirst
-                    ? $"You've earned a quest stamp: {questName}. (Account total: {accountTotal})"
-                    : $"You've earned a quest stamp: {questName}. Another character on your account already claimed this quest, so the account total is unchanged. (Account total: {accountTotal})";
+                var message = QuestStamps.EarnedMessage(questName, QuestStampDisplayName(questName), accountFirst, accountTotal);
 
                 Session.Network.EnqueueSend(new GameMessageSystemChat(message, ChatMessageType.Advancement));
             }
         }
 
         /// <summary>
+        /// The player-wide half of the payout decision: the feature gate (quest_stamps_enabled) is on and this character is neither a mule
+        /// nor PvP-templated (QuestManager.Update and SetQuestCompletions return before creating a row for either, so this is what the
+        /// callers of <see cref="HandleQuestStampRowCreated"/> already guarantee; it is asked here too so the decision lives in one place).
+        /// Does not depend on the quest name, so a caller that asks about many names asks it once.
+        /// </summary>
+        internal bool QuestStampsActive()
+            => PropertyManager.GetBool("quest_stamps_enabled").Item
+                && !MuleBlocked(MuleAction.AdvanceQuest, notify: false)
+                && PvpTemplateBlocked(PvpTemplateAction.QuestStamp) == null;
+
+        /// <summary>
+        /// The per-name half of the payout decision: eligible name and no ledger row (<see cref="QuestStamps.WouldPay"/>), plus, when the
+        /// registry row has not been created yet (<paramref name="rowJustCreated"/> false, the tracker's question "would stamping this
+        /// pay"), no existing row either, because an existing row takes QuestManager's update path, which pays nothing. When the row was
+        /// just created (the payout path) it settles the account state before the ledger is read; the preview does not, it changes nothing.
+        /// </summary>
+        internal bool QuestStampNamePayable(string questName, bool rowJustCreated)
+        {
+            if (!rowJustCreated && QuestManager.GetQuest(questName) != null)
+                return false;
+
+            return QuestStamps.WouldPay(questName, () => HasQuestStampLedgerEntry(questName), rowJustCreated ? EnsureAccountStampState : null);
+        }
+
+        /// <summary>
+        /// The one payout decision. <see cref="HandleQuestStampRowCreated"/> pays when this is TRUE with <paramref name="rowJustCreated"/>;
+        /// the Quest Tracker's EarnsStamp step flag asks it with FALSE before the stamp exists.
+        /// </summary>
+        internal bool CanEarnQuestStamp(string questName, bool rowJustCreated)
+            => QuestStampsActive() && QuestStampNamePayable(questName, rowJustCreated);
+
+        /// <summary>
         /// TRUE when this character has already been paid a stamp for this quest, whether or not it still holds
         /// the quest itself.
         /// </summary>
-        private bool HasQuestStampLedgerEntry(string questName)
+        internal bool HasQuestStampLedgerEntry(string questName)
         {
             if (Character == null || !QuestStamps.CanLedger(questName))
                 return false;

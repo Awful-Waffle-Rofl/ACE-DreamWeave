@@ -25,10 +25,7 @@ public enum FighterVoiceTrigger
     /// <summary>A Gauntlet wave was cleared.</summary>
     WaveClear,
 
-    /// <summary>Its leader fell or left, and it now follows another ({0} is the new leader's name).</summary>
-    LeaderSwitch,
-
-    /// <summary>Every participant it could follow is down.</summary>
+    /// <summary>Every participant it fights beside is down.</summary>
     AllDown,
 
     /// <summary>The fighter itself fell.</summary>
@@ -49,7 +46,7 @@ internal static class AvatarFighterVoice
 {
     private static readonly ILog log = LogManager.GetLogger(System.Reflection.MethodBase.GetCurrentMethod().DeclaringType);
 
-    /// <summary>The voice table. Each line is under 200 characters, ASCII, with no dashes. LeaderSwitch lines carry {0}, the new leader's name.</summary>
+    /// <summary>The voice table. Each line is under 200 characters, ASCII, with no dashes, and names nobody.</summary>
     internal static readonly IReadOnlyDictionary<FighterVoiceTrigger, string[]> Lines = new Dictionary<FighterVoiceTrigger, string[]>
     {
         [FighterVoiceTrigger.Spawn] = new[]
@@ -76,13 +73,6 @@ internal static class AvatarFighterVoice
             "The Allegiance Avatar lowers its blade: \"That is how a sworn house fights. Ready yourselves.\"",
             "The Allegiance Avatar lowers its blade: \"One more wave behind us. Look to your kin and your kits.\"",
             "The Allegiance Avatar lowers its blade: \"Victory, for now. Rest your arms, but not your eyes.\"",
-        },
-        [FighterVoiceTrigger.LeaderSwitch] = new[]
-        {
-            "The Allegiance Avatar turns: \"{0}, I am with you now. Lead and I will follow.\"",
-            "The Allegiance Avatar turns: \"Our champion has fallen. {0}, take up the charge!\"",
-            "The Allegiance Avatar turns: \"To {0}! The oath does not break while one of us still stands.\"",
-            "The Allegiance Avatar turns: \"{0}, the fight is yours to lead. My blade is at your side.\"",
         },
         [FighterVoiceTrigger.AllDown] = new[]
         {
@@ -127,22 +117,22 @@ internal static class AvatarFighterVoice
         Sink = null;
     }
 
-    /// <summary>One line for <paramref name="trigger"/>, with the leader's name filled in. Null for an empty trigger.</summary>
-    internal static string Line(FighterVoiceTrigger trigger, string leaderName = null)
+    /// <summary>One line for <paramref name="trigger"/>. Null for an empty trigger.</summary>
+    internal static string Line(FighterVoiceTrigger trigger)
     {
         if (!Lines.TryGetValue(trigger, out var options) || options.Length == 0)
             return null;
 
         var i = Math.Clamp(PickIndex(options.Length), 0, options.Length - 1);
 
-        return string.Format(CultureInfo.InvariantCulture, options[i], leaderName ?? "friend");
+        return options[i];
     }
 
     /// <summary>
     /// Says a <paramref name="trigger"/> line to the fighter's audience (its Audience snapshot). Returns how many players it
     /// reached. Never throws.
     /// </summary>
-    public static int Say(GauntletAvatarFighter fighter, FighterVoiceTrigger trigger, string leaderName = null)
+    public static int Say(GauntletAvatarFighter fighter, FighterVoiceTrigger trigger)
     {
         try
         {
@@ -151,7 +141,7 @@ internal static class AvatarFighterVoice
             if (audience == null)
                 return 0;
 
-            return Send(audience, Line(trigger, leaderName));
+            return Send(audience, Line(trigger));
         }
         catch (Exception ex)
         {
@@ -193,7 +183,7 @@ internal static class AvatarFighterVoice
         return reached;
     }
 
-    /// <summary>A hidden or cloaked admin: never present to the fighter (never followed), never named in a line, and left out of a private event's audience.</summary>
+    /// <summary>A hidden or cloaked admin: never present to the fighter (never its leader), and left out of a private event's audience.</summary>
     internal static bool IsHidden(Player p) => p != null && (p.CloakStatus == CloakStatus.On || p.Visibility || p.HiddenAdmin);
 
     /// <summary>The periodic clock (pure): true when a line is due. A period of 0 or less is off.</summary>

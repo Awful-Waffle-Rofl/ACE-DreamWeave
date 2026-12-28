@@ -450,6 +450,19 @@ namespace ACE.Server.WorldObjects
                             return false;
                         }
                     }
+                    else if (SpellProjectileRange.IsPastLimit(
+                        spellProjectile.SpellType,
+                        spellProjectile.ProjectileSource is Player,
+                        spellProjectile.IgnoreCollisions == true,   // set only by ProjectileImpact(), which removes it itself
+                        spellProjectile.SpawnPos?.DistanceTo(Location),
+                        PropertyManager.GetDouble(SpellProjectileRange.MaxDistanceKey).Item,
+                        PropertyManager.GetDouble(SpellProjectileRange.PlayerWallMaxDistanceKey).Item))
+                    {
+                        // quiet removal, as the timeout does: a miss gets no explosion
+                        PhysicsObj.set_active(false);
+                        Destroy();
+                        return false;
+                    }
                 }
 
                 if (cachedVelocityFix)

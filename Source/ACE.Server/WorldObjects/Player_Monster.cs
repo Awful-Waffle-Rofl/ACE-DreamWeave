@@ -39,6 +39,12 @@ namespace ACE.Server.WorldObjects
         {
             if (monster == null) return;
 
+            // WaffleACE fork: a player can never harm a combat pet (CanDamage), so what reaches here for one (a fighting mule and
+            // the Allegiance Gauntlet's Avatar fighter included) is a heal, a buff or a refused cast, never an attack: no
+            // summon-assist record (it would take the player's pets off the monster they are fighting), no retaliation, no wake.
+            // One type test for every other creature.
+            if (monster is CombatPet) return;
+
             // summon assist: remember what this player just hit, for their combat pets to read on their own tick
             // (CombatPet.HandleFindTarget). Recorded ahead of the Attackable gate below, which is about waking the
             // monster, not about what the player meant to attack. Gated on primaryTarget because splash/cleave/
@@ -59,6 +65,14 @@ namespace ACE.Server.WorldObjects
 
             // WaffleACE fork, World Events Hold: a seeker keeps going for its knight even when hit.
             if (ACE.Server.WorldEvents.WorldEventHooks.KeepsHoldSeekerLock(monster, this))
+                return;
+
+            // WaffleACE fork, World Events Battle: a boss in its opening duel stays on its rival, whoever hits it.
+            if (ACE.Server.WorldEvents.WorldEventHooks.KeepsBattleDuelLock(monster, this))
+                return;
+
+            // WaffleACE fork, World Events Battle: an army creature in its opening seconds stays on the other army.
+            if (ACE.Server.WorldEvents.WorldEventHooks.KeepsBattleArmyFirstLock(monster, this))
                 return;
 
             // Balance Trials start grace: the attacked creature (only it) wakes now through the retaliation below.

@@ -334,53 +334,55 @@ namespace ACE.Server.WorldObjects
         /// </summary>
         public MotionStance GetWeaponStance(WorldObject weapon)
         {
-            var combatStance = MotionStance.HandCombat;
+            var combatStance = StanceOfStyle(weapon.DefaultCombatStyle);
 
-            switch (weapon.DefaultCombatStyle)
+            if (combatStance == null)
+            {
+                Console.WriteLine($"{Name}.GetCombatStance() - {weapon.DefaultCombatStyle}");
+                return MotionStance.HandCombat;
+            }
+
+            return combatStance.Value;
+        }
+
+        /// <summary>
+        /// The combat motion stance a weapon whose DefaultCombatStyle is <paramref name="style"/> is swung in, or null for a style this
+        /// table does not name (GetWeaponStance then reports it and falls back to HandCombat). Static so a decision made without a
+        /// creature (the mule's weapon pick) reads the same table the swing does.
+        /// </summary>
+        internal static MotionStance? StanceOfStyle(CombatStyle? style)
+        {
+            switch (style)
             {
                 case CombatStyle.Atlatl:
-                    combatStance = MotionStance.AtlatlCombat;
-                    break;
+                    return MotionStance.AtlatlCombat;
                 case CombatStyle.Bow:
-                    combatStance = MotionStance.BowCombat;
-                    break;
+                    return MotionStance.BowCombat;
                 case CombatStyle.Crossbow:
-                    combatStance = MotionStance.CrossbowCombat;
-                    break;
+                    return MotionStance.CrossbowCombat;
                 case CombatStyle.DualWield:
-                    combatStance = MotionStance.DualWieldCombat;
-                    break;
+                    return MotionStance.DualWieldCombat;
                 case CombatStyle.Magic:
-                    combatStance = MotionStance.Magic;
-                    break;
+                    return MotionStance.Magic;
                 case CombatStyle.OneHanded:
-                    combatStance = MotionStance.SwordCombat;
-                    break;
+                    return MotionStance.SwordCombat;
                 case CombatStyle.OneHandedAndShield:
-                    combatStance = MotionStance.SwordShieldCombat;
-                    break;
+                    return MotionStance.SwordShieldCombat;
                 case CombatStyle.Sling:
-                    combatStance = MotionStance.SlingCombat;
-                    break;
+                    return MotionStance.SlingCombat;
                 case CombatStyle.ThrownShield:
-                    combatStance = MotionStance.ThrownShieldCombat;
-                    break;
+                    return MotionStance.ThrownShieldCombat;
                 case CombatStyle.ThrownWeapon:
-                    combatStance = MotionStance.ThrownWeaponCombat;
-                    break;
+                    return MotionStance.ThrownWeaponCombat;
                 case CombatStyle.TwoHanded:
                     // MotionStance.TwoHandedStaffCombat doesn't appear to do anything
                     // Additionally, PropertyInt.WeaponType isn't always included, and the 2handed weapons that do appear to use WeaponType.TwoHanded
-                    combatStance = MotionStance.TwoHandedSwordCombat;
-                    break;
+                    return MotionStance.TwoHandedSwordCombat;
                 case CombatStyle.Unarmed:
-                    combatStance = MotionStance.HandCombat;
-                    break;
+                    return MotionStance.HandCombat;
                 default:
-                    Console.WriteLine($"{Name}.GetCombatStance() - {weapon.DefaultCombatStyle}");
-                    break;
+                    return null;
             }
-            return combatStance;
         }
 
         /// <summary>
@@ -607,6 +609,20 @@ namespace ACE.Server.WorldObjects
         internal static double MaxAttackSpeed = 2.0;
 
         /// <summary>
+        /// The quickness and weapon-speed term of <see cref="GetAnimSpeed"/>, before any class-ability or monster-effect multiplier:
+        /// clamp(1 / (1 - quickness / 300 + weaponSpeed / 150), 0.5, 2.0). Static so the mule's attack-cycle estimate reads the very
+        /// formula the swing does.
+        /// </summary>
+        internal static float BaseAnimSpeed(uint quickness, uint weaponSpeed)
+        {
+            var divisor = 1.0 - (quickness / 300.0) + (weaponSpeed / 150.0);
+
+            return divisor <= 0
+                ? (float)MaxAttackSpeed
+                : (float)Math.Clamp((1.0 / divisor), MinAttackSpeed, MaxAttackSpeed);
+        }
+
+        /// <summary>
         /// Returns the animation speed for an attack,
         /// based on the current quickness and weapon speed
         /// </summary>
@@ -615,10 +631,7 @@ namespace ACE.Server.WorldObjects
             var quickness = Quickness.Current;
             var weaponSpeed = GetWeaponSpeed(this);
 
-            var divisor = 1.0 - (quickness / 300.0) + (weaponSpeed / 150.0);
-            var animSpeed = divisor <= 0
-                ? (float)MaxAttackSpeed
-                : (float)Math.Clamp((1.0 / divisor), MinAttackSpeed, MaxAttackSpeed);
+            var animSpeed = BaseAnimSpeed(quickness, weaponSpeed);
 
             // class abilities: Frenzy (stacking) + Attack Speed (constant) multiply attack speed on top of
             // the base cap, together up to their shared ceiling
@@ -1295,6 +1308,16 @@ namespace ACE.Server.WorldObjects
 
         public virtual bool CanDamage(Creature target)
         {
+            // Drift Tier level gate, chokepoint B: a gated creature's untargeted damage (ring, blast, volley and arc spell
+            // projectiles ask this before they hit) never lands on a player below its level, nor on a low owner's pet.
+            // False for every ungated creature.
+            if (RefusesTarget(target))
+                return false;
+
+            // Fighting Mules: a mule never damages a gated creature whose gate refuses it (its owner is below the gate)
+            if (this is FightingMule && TargetLevelGate.RefusesMuleHit(this, target))
+                return false;
+
             if (target is Player)
             {
                 // WaffleACE fork: a combat pet never damages a player. Pets only ever target monsters
@@ -1321,7 +1344,12 @@ namespace ACE.Server.WorldObjects
                 if (sourcePet || targetPet)
                 {
                     if (sourcePet && targetPet)     // combat pets can't damage other pets
-                        return false;
+                    {
+                        // Fighting Mules: the one exception. A mule damages another player's mule when the registry rule makes them enemies
+                        // (different accounts and addresses, both fighters, alive, same instance and tick thread, FightingMuleRegistry.AreHostile);
+                        // a mule never damages a plain pet, and a plain pet never damages a mule.
+                        return this is FightingMule duelSource && target is FightingMule duelTarget && ACE.Server.Entity.AccountVault.FightingMuleRegistry.AreHostile(duelSource, duelTarget);
+                    }
                     else if (sourcePet && target.PlayerKillerStatus == PlayerKillerStatus.PK || targetPet && PlayerKillerStatus == PlayerKillerStatus.PK)   // combat pets can't damage pk-only creatures (ie. faction banners)
                         return false;
                     else
@@ -1408,6 +1436,10 @@ namespace ACE.Server.WorldObjects
             if (monster.P_OutdoorPerimeter != null && !monster.AcceptsOutdoorPerimeterAlert(this))
                 return false;
 
+            // Drift Tier level gate: a player below a gated creature's level (or a low owner's pet) walking past never wakes it.
+            if (monster.RefusesTarget(this))
+                return false;
+
             // for faction mobs, ensure alerter doesn't belong to same faction
             if (SameFaction(monster) && !PotentialFoe(monster))
                 return false;
@@ -1416,6 +1448,14 @@ namespace ACE.Server.WorldObjects
 
             // WaffleACE fork, World Events Hold: a seeker woken by someone walking past goes for its knight instead.
             if (ACE.Server.WorldEvents.WorldEventHooks.KeepsHoldSeekerLock(monster, this))
+                return true;
+
+            // WaffleACE fork, World Events Battle: a boss in its opening duel stays on its rival.
+            if (ACE.Server.WorldEvents.WorldEventHooks.KeepsBattleDuelLock(monster, this))
+                return true;
+
+            // WaffleACE fork, World Events Battle: an army creature in its opening seconds stays on the other army.
+            if (ACE.Server.WorldEvents.WorldEventHooks.KeepsBattleArmyFirstLock(monster, this))
                 return true;
 
             //Console.WriteLine($"[{Timers.RunningTime}] - {monster.Name} ({monster.Guid}) - waking up");
@@ -1616,6 +1656,14 @@ namespace ACE.Server.WorldObjects
 
             // WaffleACE fork, World Events Hold: a seeker hit by a pet or another creature keeps its knight.
             if (ACE.Server.WorldEvents.WorldEventHooks.KeepsHoldSeekerLock(monster, this))
+                return;
+
+            // WaffleACE fork, World Events Battle: a boss in its opening duel stays on its rival.
+            if (ACE.Server.WorldEvents.WorldEventHooks.KeepsBattleDuelLock(monster, this))
+                return;
+
+            // WaffleACE fork, World Events Battle: an army creature in its opening seconds stays on the other army.
+            if (ACE.Server.WorldEvents.WorldEventHooks.KeepsBattleArmyFirstLock(monster, this))
                 return;
 
             if (monster.MonsterState == State.Idle && !monster.Tolerance.HasFlag(Tolerance.NoAttack))

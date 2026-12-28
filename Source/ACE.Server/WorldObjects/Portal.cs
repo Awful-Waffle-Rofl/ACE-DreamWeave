@@ -336,9 +336,8 @@ namespace ACE.Server.WorldObjects
                 var hasQuest = player.QuestManager.HasQuest(QuestRestriction);
                 var canSolve = player.QuestManager.CanSolve(QuestRestriction);
 
-                var success = hasQuest && !canSolve;
-
-                if (!success)
+                // The rule lives in NavGateRule so the nav planner's "passed gate" cannot drift from it.
+                if (!ACE.Server.QuestTracker.Portals.Nav.NavGateRule.Passes(player.IgnorePortalRestrictions, hasQuest, canSolve))
                 {
                     player.QuestManager.HandlePortalQuestError(QuestRestriction);
                     return new ActivationResult(false);
@@ -423,7 +422,7 @@ namespace ACE.Server.WorldObjects
         /// to the named realm's default instance, where that realm's content overrides apply. An unknown realm
         /// id is logged and ignored, leaving the destination as-is.
         /// </summary>
-        private static Position ApplyPortalRealm(WorldObject source, Position dest)
+        internal static Position ApplyPortalRealm(WorldObject source, Position dest)
         {
             var portalRealm = source.GetProperty(PropertyInt.PortalRealm);
 

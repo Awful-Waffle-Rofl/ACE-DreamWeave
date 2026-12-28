@@ -706,8 +706,27 @@ namespace ACE.Server.Entity.AccountVault
         private int capacityUpgradeBonusEntries;
 
         /// <summary>
+        /// Extra entries the account's quest stamp milestone ladder grants (QuestStampMilestones, kind "mule"), cached for the same
+        /// lock-ordering reason as <see cref="muleSpaceBonusEntries"/>: it comes from PlayerManager's snapshot, which must not be
+        /// read under <see cref="stateLock"/>. Holds the RAW ladder total; the kill switch is applied at READ time in
+        /// <see cref="EffectiveEntryCap"/> (a PropertyManager read, which is safe under the lock), so flipping
+        /// quest_stamp_milestones_enabled takes effect at the next cap read. A ladder retune or a newly crossed rung takes effect at
+        /// the next <see cref="RefreshCapacityBonuses"/> (login, a crossing, a mule gem or upgrade purchase, or the store being rebuilt).
+        /// </summary>
+        private int questStampMilestoneEntries;
+
+        /// <summary>
+        /// Extra entries from the account's highest mule level (Fighting Mules, MuleLevelCapacity.VaultEntries), cached for the same
+        /// lock-ordering reason as <see cref="questStampMilestoneEntries"/>: MuleLevelStore.AccountMaxLevel takes its own per-account
+        /// lock and may read the database, so it is read only in <see cref="RefreshCapacityBonuses"/>, never under <see cref="stateLock"/>.
+        /// A level-up takes effect at the next refresh (AccountVaultManager.RefreshCapacityBonuses).
+        /// </summary>
+        private int muleLevelEntries;
+
+        /// <summary>
         /// The cap this account actually gets: the base cap, plus 100 entries per AugmentationMuleSpace
-        /// held anywhere on the account, plus 100 entries per /mule upgrade the account has bought. EVERY
+        /// held anywhere on the account, plus 100 entries per /mule upgrade the account has bought, plus the quest stamp
+        /// milestone ladder's mule total (kill switch applied at read). EVERY
         /// enforcement site and every player-facing "N of M entries" line reads this, never
         /// <see cref="BaseEntryCap"/>.
         ///
@@ -715,7 +734,7 @@ namespace ACE.Server.Entity.AccountVault
         /// absurd property value can only ever fail to help.
         ///
         /// Safe to read from inside <see cref="stateLock"/> - it touches only <see cref="BaseEntryCap"/>
-        /// (a PropertyManager read) and the two cached bonus fields, never PlayerManager or
+        /// and the milestone kill switch (PropertyManager reads) and the three cached bonus fields, never PlayerManager or
         /// AccountCapacityUpgradeManager.
         /// </summary>
         public int EffectiveEntryCap
@@ -724,7 +743,7 @@ namespace ACE.Server.Entity.AccountVault
             {
                 var baseCap = BaseEntryCap;
 
-                var bonus = (long)muleSpaceBonusEntries + capacityUpgradeBonusEntries;
+                var bonus = (long)muleSpaceBonusEntries + capacityUpgradeBonusEntries + ActiveQuestStampMilestoneEntries + muleLevelEntries;
 
                 if (bonus <= 0)
                     return baseCap;
@@ -738,9 +757,13 @@ namespace ACE.Server.Entity.AccountVault
             }
         }
 
+        /// <summary>The cached milestone entries with the kill switch applied. Reads PropertyManager only when the cache is non-zero.</summary>
+        private int ActiveQuestStampMilestoneEntries
+            => questStampMilestoneEntries > 0 && QuestStampMilestones.Enabled ? questStampMilestoneEntries : 0;
+
         /// <summary>
-        /// Recomputes both <see cref="muleSpaceBonusEntries"/> and <see cref="capacityUpgradeBonusEntries"/>
-        /// from the account's characters and its purchased upgrades. Called from the constructor, again
+        /// Recomputes <see cref="muleSpaceBonusEntries"/>, <see cref="capacityUpgradeBonusEntries"/> and
+        /// <see cref="questStampMilestoneEntries"/> from the account's characters and its purchased upgrades. Called from the constructor, again
         /// by the Custom Dreamweave Augmentation broker's grant path (through
         /// AccountVaultManager.RefreshCapacityBonuses) after a MuleSpace trade, and again by
         /// CapacityUpgradeBroker after a /mule upgrade purchase, so either kind of bonus is reflected
@@ -756,7 +779,25 @@ namespace ACE.Server.Entity.AccountVault
         {
             SetMuleSpaceBonusEntries(CustomAugBroker.AccountAugCount(AccountId, PropertyInt.AugmentationMuleSpace));
             SetCapacityUpgradeBonusEntries(AccountCapacityUpgradeManager.GetCount(AccountId, CapacityUpgradeKind.MuleVault));
+            SetQuestStampMilestoneEntries(QuestStampMilestones.AccountTotals(AccountId).Mule);
+
+            // A failed mule-level read leaves the cached term as it was (0 on a first read); MuleLevelStore.LoadRecovered
+            // refreshes this store when the read later succeeds, so the outage is not the whole session.
+            if (MuleLevelStore.TryAccountMaxLevel(AccountId, out var maxMuleLevel))
+                SetMuleLevelEntries(MuleLevelCapacity.VaultEntries(maxMuleLevel));
         }
+
+        /// <summary>
+        /// Sets the cached quest stamp milestone bonus from an already-computed entry count (the raw ladder total, kill switch not
+        /// applied). Split out from <see cref="RefreshCapacityBonuses"/> for the same testability reason as
+        /// <see cref="SetMuleSpaceBonusEntries"/>. Visible to ACE.Server.Tests via InternalsVisibleTo.
+        /// </summary>
+        internal void SetQuestStampMilestoneEntries(int entries)
+            => questStampMilestoneEntries = entries < 0 ? 0 : entries;
+
+        /// <summary>Sets the cached mule level entries (MuleLevelCapacity.VaultEntries of the account's max level). Test seam like its siblings.</summary>
+        internal void SetMuleLevelEntries(int entries)
+            => muleLevelEntries = entries < 0 ? 0 : entries;
 
         /// <summary>
         /// Sets the cached bonus from an already-counted number of augmentations. Split out from
@@ -3436,6 +3477,29 @@ namespace ACE.Server.Entity.AccountVault
         }
 
         /// <summary>
+        /// <see cref="GetGrants"/> with each grantee account once, as /mule access lists it, or NULL if
+        /// the read failed.
+        /// </summary>
+        internal List<AccountVaultGrant> GetGrantsByAccount()
+        {
+            var grants = GetGrants();
+
+            return grants == null ? null : VaultGrantRules.OnePerGranteeAccount(grants, world.ResolveCharacterAccountId);
+        }
+
+        /// <summary>
+        /// The /mule access lines, one per grantee account: empty when nothing is shared, NULL if the read
+        /// failed. A row whose character is gone says it gives no access. That is judged on the character,
+        /// not its account: an existing character whose account did not load still matches by guid.
+        /// </summary>
+        internal List<string> GetAccessListLines()
+        {
+            return GetGrantsByAccount()?
+                .Select(g => VaultShareText.AccessLine(g.GranteeCharacterName, g.CanWithdraw, !world.CharacterExists(g.GranteeCharacterGuid)))
+                .ToList();
+        }
+
+        /// <summary>
         /// The most recent audit rows, newest first, or NULL if the read failed.
         /// </summary>
         public List<AccountVaultLog> GetRecentLog(int limit)
@@ -3500,12 +3564,9 @@ namespace ACE.Server.Entity.AccountVault
                 return false;
             }
 
-            var grant = grants.FirstOrDefault(g => g.GranteeCharacterGuid == actor.CharacterGuid);
-
-            if (grant == null)
-                return true;    // access stays None
-
-            access = grant.CanWithdraw ? VaultAccess.DepositWithdraw : VaultAccess.Deposit;
+            // ACCOUNT-WIDE: a row covers every character on the account of the character it names. The
+            // account comes from memory (ResolveCharacterAccountId), never from a query per grant.
+            access = VaultGrantRules.AccessFor(grants, actor.CharacterGuid, actor.AccountId, world.ResolveCharacterAccountId);
             return true;
         }
 
@@ -9085,6 +9146,9 @@ namespace ACE.Server.Entity.AccountVault
 
         #region Grants
 
+        // A grant is ACCOUNT-WIDE: its row names the character the owner typed and covers every character on
+        // that character's account. VaultGrantRules is the one definition of "covers".
+
         /// <summary>
         /// Fix round 1, F5: <paramref name="canonicalName"/> is the resolved character name, not the
         /// raw <paramref name="granteeName"/> text - a caller that echoes the raw text back to a player
@@ -9171,28 +9235,44 @@ namespace ACE.Server.Entity.AccountVault
                 return false;
             }
 
+            var grants = backend.GetAccountVaultGrants(AccountId);
+
+            // A failed read refuses. Writing blind could add a second row for an account that already has
+            // one, and a deposit-only answer would then hide the withdraw right the other row still gives.
+            if (grants == null)
+            {
+                failReason = UnavailableMessage;
+                return false;
+            }
+
+            // The rows that already cover this character's account, whichever of its characters they name.
+            var held = grants
+                .Where(g => VaultGrantRules.AppliesTo(g, granteeGuid, granteeAccountId, world.ResolveCharacterAccountId))
+                .ToList();
+
             // A repeat grant on identical terms is a no-op, not a rewrite. The backend is an UPSERT
             // with no already-granted refusal, so without this an uncooldowned macro produced a write,
-            // a permanent audit row and a chat line to the named player on every iteration.
-            //
-            // A null read here is a read FAILURE, not an empty grant list, and it falls through to the
-            // upsert deliberately: writing a grant the owner asked for is the right answer when we
-            // cannot tell whether it already exists, and the upsert is idempotent at the database.
-            var existing = backend.GetAccountVaultGrants(AccountId)?
-                .FirstOrDefault(g => g.GranteeCharacterGuid == granteeGuid);
-
-            if (existing != null && existing.CanWithdraw == canWithdraw)
+            // a permanent audit row and a chat line to the named player on every iteration. "Identical"
+            // is judged on the account's effective right: the more permissive row wins.
+            if (held.Count > 0 && held.Any(g => g.CanWithdraw) == canWithdraw)
             {
                 canonicalName = resolvedName;
                 changed = false;
                 return true;
             }
 
-            var row = new AccountVaultGrant
+            // New terms for an account that already has access rewrite its existing rows, keeping the
+            // character each one names, so no second row appears. Every one of them, or a downgrade to
+            // deposit only would be undone by the row left behind.
+            var targets = held.Count > 0
+                ? held.Select(g => (Guid: g.GranteeCharacterGuid, Name: g.GranteeCharacterName)).ToList()
+                : new List<(uint Guid, string Name)> { (granteeGuid, resolvedName) };
+
+            var rows = targets.Select(target => new AccountVaultGrant
             {
                 OwnerAccountId = AccountId,
-                GranteeCharacterGuid = granteeGuid,
-                GranteeCharacterName = resolvedName,
+                GranteeCharacterGuid = target.Guid,
+                GranteeCharacterName = target.Name,
                 CanWithdraw = canWithdraw,
                 GrantedAt = DateTime.UtcNow,
 
@@ -9201,9 +9281,10 @@ namespace ACE.Server.Entity.AccountVault
                 // actor WriteLog records below, so the audit row and the grant row agree.
                 GrantedByCharacterGuid = owner.CharacterGuid,
                 GrantedByCharacterName = string.IsNullOrEmpty(owner.Name) ? null : owner.Name,
-            };
+            }).ToList();
 
-            if (!backend.UpsertAccountVaultGrant(row))
+            // ONE call, all or none: a half-applied downgrade would leave a row that still allows withdraw.
+            if (!backend.UpsertAccountVaultGrants(rows))
             {
                 failReason = UnavailableMessage;
                 return false;
@@ -9217,30 +9298,23 @@ namespace ACE.Server.Entity.AccountVault
         }
 
         /// <summary>
-        /// Fix round 1, F5: <paramref name="canonicalName"/> is the grant row's own snapshot name (the
-        /// same value <see cref="TryRevokeCore"/> matches against case-insensitively and logs), not the
-        /// raw <paramref name="granteeName"/> text - see <see cref="TryGrant(Player, string, bool, out string, out bool, out string)"/>'s
-        /// remarks for why this matters. Unlike the grant path, this one still resolves the name
-        /// independently rather than taking it out of TryRevokeCore: TryGrantCore's signature was
-        /// widened because HandleActionMuleGrant needs its idempotency answer too, and nothing in this
-        /// fix needed the same from revoke. The same duplicate-lookup argument does apply here, so this
-        /// is a deferred cleanup, not a claim that the split is better.
+        /// Ends the sharing with the account of the named character. <paramref name="canonicalName"/> and
+        /// <paramref name="accountWide"/> come out of <see cref="TryRevokeCore"/>.
         /// </summary>
-        public bool TryRevoke(Player owner, string granteeName, out string canonicalName, out string failReason)
+        public bool TryRevoke(Player owner, string granteeName, out string canonicalName, out bool accountWide, out string failReason)
         {
             var actor = VaultActor.From(owner);
 
-            var wanted = (granteeName ?? string.Empty).Trim();
-            var existingGrant = backend.GetAccountVaultGrants(AccountId)?
-                .FirstOrDefault(g => string.Equals(g.GranteeCharacterName, wanted, StringComparison.OrdinalIgnoreCase));
-
             var ok = false;
+            var wide = false;
+            string name = null;
             string reason = null;
 
-            if (!RunOnQueue(() => ok = TryRevokeCore(actor, granteeName, out reason)))
+            if (!RunOnQueue(() => ok = TryRevokeCore(actor, granteeName, out name, out wide, out reason)))
                 reason = UnavailableMessage;
 
-            canonicalName = ok ? existingGrant?.GranteeCharacterName : null;
+            canonicalName = ok ? name : null;
+            accountWide = ok && wide;
             failReason = reason;
             return ok;
         }
@@ -9249,13 +9323,25 @@ namespace ACE.Server.Entity.AccountVault
         /// MUST run on the mutation queue - same reason as <see cref="TryGrantCore"/>, and it matters
         /// more here: a revoke that lands between a transaction's authorization check and its write is
         /// the difference between a revoke taking effect and a stranger completing one last withdraw.
+        ///
+        /// The name may be ANY character on the granted account. Every row of this owner that resolves to
+        /// that account is removed, and so is every row whose stored name matches, which still works for a
+        /// deleted or renamed character. Where the two readings of a name point at different accounts both
+        /// are removed: revoking too much is the safe direction.
+        ///
+        /// <paramref name="canonicalName"/> is the spelling of the name the caller TYPED, never the name on
+        /// the removed row, which may be another character of that account. <paramref name="accountWide"/>
+        /// is true when the typed name's account is known, so no character on it has access any more.
         /// </summary>
-        internal bool TryRevokeCore(VaultActor owner, string granteeName, out string failReason)
+        internal bool TryRevokeCore(VaultActor owner, string granteeName, out string canonicalName, out bool accountWide,
+                                    out string failReason)
         {
             AssertOnMutationQueue(nameof(TryRevokeCore));
 
             Touch();
 
+            canonicalName = null;
+            accountWide = false;
             failReason = null;
 
             if (owner.AccountId == 0 || owner.AccountId != AccountId)
@@ -9282,22 +9368,48 @@ namespace ACE.Server.Entity.AccountVault
 
             // Matched on the SNAPSHOT name in the grant row, so a revoke still works after the
             // character has been deleted and PlayerManager can no longer resolve the name.
-            var grant = grants.FirstOrDefault(g => string.Equals(g.GranteeCharacterName, wanted, StringComparison.OrdinalIgnoreCase));
+            var named = grants.Where(g => string.Equals(g.GranteeCharacterName, wanted, StringComparison.OrdinalIgnoreCase)).ToList();
 
-            if (grant == null)
+            var accounts = new HashSet<uint>();
+
+            var resolved = world.TryResolveCharacter(wanted, out var typedGuid, out var typedName, out var typedAccountId);
+
+            if (resolved && typedAccountId != 0)
+                accounts.Add(typedAccountId);
+
+            foreach (var row in named)
+            {
+                var rowAccountId = world.ResolveCharacterAccountId(row.GranteeCharacterGuid);
+
+                if (rowAccountId != 0)
+                    accounts.Add(rowAccountId);
+            }
+
+            var doomed = grants
+                .Where(g => named.Contains(g)
+                            || (resolved && g.GranteeCharacterGuid == typedGuid)
+                            || accounts.Contains(world.ResolveCharacterAccountId(g.GranteeCharacterGuid)))
+                .ToList();
+
+            if (doomed.Count == 0)
             {
                 failReason = $"{wanted} does not have access to your vault.";
                 return false;
             }
 
-            if (backend.DeleteAccountVaultGrant(AccountId, grant.GranteeCharacterGuid) < 1)
+            // ONE statement, all or none: a half-applied revoke would leave access behind, and could leave
+            // it under a row the same name no longer finds.
+            if (backend.DeleteAccountVaultGrants(AccountId, doomed.Select(g => g.GranteeCharacterGuid).ToList()) < 1)
             {
                 failReason = UnavailableMessage;
                 return false;
             }
 
-            WriteLog(AccountVaultAction.Revoke, owner, 0, grant.GranteeCharacterGuid, grant.GranteeCharacterName, 0);
+            foreach (var row in doomed)
+                WriteLog(AccountVaultAction.Revoke, owner, 0, row.GranteeCharacterGuid, row.GranteeCharacterName, 0);
 
+            canonicalName = resolved ? typedName : named[0].GranteeCharacterName;
+            accountWide = accounts.Count > 0;
             return true;
         }
 

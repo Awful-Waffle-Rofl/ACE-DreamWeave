@@ -893,8 +893,23 @@ namespace ACE.Server.Managers.Market
         }
 
         /// <summary>
+        /// The listing cap before /market upgrades: market_max_listings_per_account (clamped to at least 1) plus the account's quest
+        /// stamp milestone market total (kill switch applied). Shared by <see cref="EffectiveListingCap"/> and the upgrade quote
+        /// (CapacityUpgradeBroker) so the price prompt can never quote a different cap than the one enforced. Reads PlayerManager's
+        /// snapshot (an in-memory copy under its read lock, no database) only when the ladder is non-empty and the kill switch is on;
+        /// never call it under another subsystem's lock.
+        /// </summary>
+        internal static long BaseListingCap(uint accountId)
+        {
+            var baseCap = Math.Max(1, PropertyManager.GetLong("market_max_listings_per_account").Item);
+
+            return baseCap + (long)ACE.Server.Entity.QuestStampMilestones.ActiveAccountTotals(accountId).Market
+                + ACE.Server.Entity.AccountVault.MuleLevelCapacity.Listings(ACE.Server.Entity.AccountVault.MuleLevelStore.AccountMaxLevel(accountId));
+        }
+
+        /// <summary>
         /// The most ACTIVE listings this account may hold right now: market_max_listings_per_account
-        /// (clamped to at least 1) plus 10 per /market upgrade the account has bought
+        /// (clamped to at least 1) plus the quest stamp milestone market total plus 10 per /market upgrade the account has bought
         /// (CapacityUpgradeKind.MarketListings). Reads AccountCapacityUpgradeManager directly rather
         /// than a cache of its own - a failed count read is reported as 0 upgrades, which is the safe
         /// direction (base cap only) for an enforcement site, the same choice
@@ -902,7 +917,7 @@ namespace ACE.Server.Managers.Market
         /// </summary>
         public static int EffectiveListingCap(uint accountId)
         {
-            var baseCap = Math.Max(1, PropertyManager.GetLong("market_max_listings_per_account").Item);
+            var baseCap = BaseListingCap(accountId);
 
             var owned = AccountCapacityUpgradeManager.GetCount(accountId, CapacityUpgradeKind.MarketListings);
 

@@ -27,6 +27,11 @@ namespace ACE.Server.Entity.AccountVault
     /// PropertyInt.MuleFormWcid, so a second token weenie - different art, a different kill count - is
     /// pure content with no code change.
     ///
+    /// WHAT A KILL COUNTS. The attuned wcid, and also its LOOK-ALIKES: a weenie with the same name and
+    /// the same CreatureType (<see cref="IsLookAlike"/>), because content ships day and night versions
+    /// of one monster as separate weenies. A token attuned to the exact wcid always fills first. The
+    /// finished token still yields the ATTUNED wcid's form.
+    ///
     /// THE PLAYER-FACING STRINGS BELOW ARE THE SPEC'S, VERBATIM (design section 3). They are owned
     /// here, in one place, so a caller cannot re-word one; if a string is wrong it is fixed once.
     /// </summary>
@@ -82,12 +87,54 @@ namespace ACE.Server.Entity.AccountVault
             return IsAttuned(token) && max > 0 && GetStructure(token) >= max;
         }
 
-        /// <summary>TRUE for an attuned token of this wcid that still has room.</summary>
-        public static bool HasRoom(WorldObject token, uint victimWcid)
+        /// <summary>TRUE for an attuned token of this exact wcid that still has room.</summary>
+        public static bool HasRoom(WorldObject token, uint victimWcid) => HasCapacity(token) && GetFormWcid(token) == victimWcid;
+
+        /// <summary>A token that can still take a kill, whatever it is attuned to.</summary>
+        private static bool HasCapacity(WorldObject token)
         {
+            // first, so an ordinary item in the pack costs one property read
+            if (!IsToken(token))
+                return false;
+
             var max = GetMaxStructure(token);
 
-            return IsToken(token) && GetFormWcid(token) == victimWcid && max > 0 && GetStructure(token) < max;
+            return max > 0 && GetStructure(token) < max;
+        }
+
+        /// <summary>
+        /// TRUE when two weenies are the same monster to a player: the same WEENIE name (trimmed,
+        /// ordinal ignore-case) and the same CreatureType. A null or blank name, or a missing (or
+        /// Invalid) CreatureType on either side, never matches.
+        /// </summary>
+        public static bool IsLookAlike(Weenie attuned, Weenie victim)
+        {
+            if (attuned == null || victim == null)
+                return false;
+
+            var attunedName = attuned.GetProperty(PropertyString.Name)?.Trim();
+            var victimName = victim.GetProperty(PropertyString.Name)?.Trim();
+
+            if (string.IsNullOrEmpty(attunedName) || !string.Equals(attunedName, victimName, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            var attunedType = attuned.GetProperty(PropertyInt.CreatureType);
+
+            return attunedType > (int)CreatureType.Invalid && attunedType == victim.GetProperty(PropertyInt.CreatureType);
+        }
+
+        /// <summary>
+        /// The name a token's text gives its monster: the ATTUNED form's weenie name, never the name of
+        /// the creature that was just killed (a look-alike, or a renamed spawn of the same wcid).
+        /// <paramref name="fallback"/> answers only for a form weenie that no longer exists or has no name.
+        /// </summary>
+        public static string GetDonorName(WorldObject token, Func<uint, Weenie> weenieOf, string fallback)
+        {
+            var wcid = GetFormWcid(token);
+
+            var name = wcid.HasValue ? weenieOf?.Invoke(wcid.Value)?.GetProperty(PropertyString.Name) : null;
+
+            return string.IsNullOrWhiteSpace(name) ? fallback : name;
         }
 
         /// <summary>
@@ -106,8 +153,12 @@ namespace ACE.Server.Entity.AccountVault
         }
 
         /// <summary>
-        /// The first token anywhere in this container that is attuned to <paramref name="victimWcid"/>
-        /// and is not yet full, or null.
+        /// The token a kill of <paramref name="victimWcid"/> fills, or null.
+        ///
+        /// A token attuned to that exact wcid wins, wherever it is in the packs. Only when there is none
+        /// with room is a LOOK-ALIKE token taken: one whose attuned weenie has the victim weenie's name
+        /// and CreatureType (<see cref="IsLookAlike"/>). <paramref name="weenieOf"/> reads both weenies;
+        /// null means exact wcid only.
         ///
         /// Side packs are searched too, and in a SECOND pass, exactly like
         /// KillFillVessel.FindFillable: Container.Inventory holds only the items directly in that
@@ -122,14 +173,40 @@ namespace ACE.Server.Entity.AccountVault
         ///
         /// The mule's own inventory is not searched: user ruling, pack and side packs only.
         /// </summary>
-        public static WorldObject FindFillableToken(Container container, uint victimWcid)
+        public static WorldObject FindFillableToken(Container container, uint victimWcid, Func<uint, Weenie> weenieOf = null)
+        {
+            var exact = FindToken(container, item => HasRoom(item, victimWcid));
+
+            if (exact != null || weenieOf == null)
+                return exact;
+
+            Weenie victim = null;
+
+            return FindToken(container, item =>
+            {
+                if (!HasCapacity(item))
+                    return false;
+
+                var formWcid = GetFormWcid(item);
+
+                if (formWcid == null)
+                    return false;
+
+                victim ??= weenieOf(victimWcid);
+
+                return IsLookAlike(weenieOf(formWcid.Value), victim);
+            });
+        }
+
+        /// <summary>The first item that <paramref name="fits"/>: the container's own items, then each side pack's.</summary>
+        private static WorldObject FindToken(Container container, Func<WorldObject, bool> fits)
         {
             if (container == null)
                 return null;
 
             foreach (var item in container.Inventory.Values)
             {
-                if (HasRoom(item, victimWcid))
+                if (fits(item))
                     return item;
             }
 
@@ -137,7 +214,7 @@ namespace ACE.Server.Entity.AccountVault
             {
                 if (item is Container sideContainer)
                 {
-                    var found = FindFillableToken(sideContainer, victimWcid);
+                    var found = FindToken(sideContainer, fits);
 
                     if (found != null)
                         return found;

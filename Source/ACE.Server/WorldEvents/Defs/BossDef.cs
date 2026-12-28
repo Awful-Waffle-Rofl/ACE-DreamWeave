@@ -91,6 +91,33 @@ namespace ACE.Server.WorldEvents.Defs
         public string FamilyId { get; set; }
 
         /// <summary>
+        /// When true the boss is never drawn by an automatic path: not the composer's "--boss auto" pick (the
+        /// family-bound pool or the all-named fallback), not a Battle warlord draw, not the scheduler's rolled runs. It stays
+        /// reachable only by naming it (/worldevent start --boss id, or the web admin's boss_id), or by pinning it as a Battle warlord
+        /// (--warlords a,b, or the web admin's warlords field). Default false, so every
+        /// existing boss row is unchanged.
+        /// </summary>
+        [JsonPropertyName("manualOnly")]
+        public bool ManualOnly { get; set; }
+
+        /// <summary>
+        /// Optional 1-2 family ids this boss brings as its own minions. When a request names this boss explicitly and pins
+        /// no families, these become the run's families (an explicit --family always wins). Distinct from
+        /// <see cref="FamilyId"/>, which is only an auto-pick preference. Empty (the default) leaves the request alone.
+        /// Each id must be a family the store knows; the store drops the whole list (with a diagnostic) otherwise.
+        /// </summary>
+        [JsonPropertyName("minionFamilyIds")]
+        public List<string> MinionFamilyIds { get; set; } = new List<string>();
+
+        /// <summary>
+        /// Optional reward profile id this boss brings. When a request names this boss explicitly and pins no reward, this
+        /// becomes the run's reward (an explicit --reward always wins). Null or empty (the default) falls back to the
+        /// standard profile. Must name a profile the store loaded; the store clears it (with a diagnostic) otherwise.
+        /// </summary>
+        [JsonPropertyName("rewardId")]
+        public string RewardId { get; set; }
+
+        /// <summary>
         /// The pool WorldEventAnnouncer.BossFailLine draws from when the run FAILS - the
         /// boss's own "I won" lines (BOSS-LINES.md "Win"). Never used on a success and never on an abort.
         /// Null in JSON is normalised to an empty list by the store.

@@ -558,7 +558,9 @@ namespace ACE.Server.Entity
             // the same reason, so Tiger Eye's grant must match.
             if (mintMod && EquipmentModManager.IsEligibleTarget(target))
             {
-                result.ModsApplied = EquipmentModManager.MintMods(target, 1);
+                // a Drift-locked armor mod is excluded from the draw, so Tiger Eye can never overwrite it; an unlocked item passes null (same draws as before)
+                var lockedMod = DriftLock.LockedArmorMod(target);
+                result.ModsApplied = EquipmentModManager.MintMods(target, 1, lockedMod == null ? null : new[] { lockedMod.Id });
                 target.SetProperty(PropertyInt.GearModCapacity, 1);
             }
 

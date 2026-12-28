@@ -340,7 +340,7 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void RoleLevelOffset_RedrawsThatRolesSlots_FromTheShiftedBand()
+        public void RoleLevelOffset_MovesThatRolesSlotLevels_AndKeepsTheirMonsters()
         {
             var goal = Goal(waveMix: false);
             var tuning = Tuning(goal, k => k == HoldKeys.PropertyPrefix + HoldKeys.Role("melee", HoldKeys.RoleLevelOffset) ? "20" : null);
@@ -359,7 +359,7 @@ namespace ACE.Server.Tests
 
             Assert.IsNotNull(plan.LevelOffsetSlots);
             Assert.AreEqual(4, plan.LevelOffsetSlots.Count);
-            Assert.IsTrue(plan.ReplacedTrash.All(w => w == 6900), "every melee slot redrawn from 65-75");
+            Assert.IsTrue(plan.ReplacedTrash == null || plan.ReplacedTrash.All(w => w == 6000), "the slots keep their monster: an offset moves the level, never the draw (owner ruling 2026-12-20)");
             Assert.IsTrue(plan.LevelOffsetSlots.Values.All(v => v == 20));
         }
 

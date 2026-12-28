@@ -135,6 +135,9 @@ public sealed class GauntletRun : IGauntletCreatureOwner, IGauntletContactSink, 
     /// <summary>The waves in which a character dealt damage (or their pet did) or supported another member: crate eligibility.</summary>
     private readonly Dictionary<uint, HashSet<int>> activeContacts = new Dictionary<uint, HashSet<int>>();
 
+    /// <summary>The health each character (their pets included) removed from this run's creatures, over every wave.</summary>
+    private readonly Dictionary<uint, long> damageDealt = new Dictionary<uint, long>();
+
     /// <summary>One wave in progress.</summary>
     private sealed class WaveRun
     {
@@ -344,7 +347,7 @@ public sealed class GauntletRun : IGauntletCreatureOwner, IGauntletContactSink, 
     /// IGauntletContactSink: a member had contact with a Gauntlet creature of <paramref name="wave"/>. Any thread. The first
     /// contact is recorded whoever the member is: an exempt (admin/trial/leaderboard-exempt) account does not unrank the run.
     /// </summary>
-    public void OnMemberContact(Player member, int wave, bool active)
+    public void OnMemberContact(Player member, int wave, bool active, uint damage = 0)
     {
         if (member == null)
             return;
@@ -354,7 +357,7 @@ public sealed class GauntletRun : IGauntletCreatureOwner, IGauntletContactSink, 
             return;
 
         var guid = member.Guid.Full;
-        RecordContact(guid, wave, active);
+        RecordContact(guid, wave, active, damage);
     }
 
     /// <summary>
@@ -384,9 +387,10 @@ public sealed class GauntletRun : IGauntletCreatureOwner, IGauntletContactSink, 
 
     /// <summary>
     /// The bookkeeping half of <see cref="OnMemberContact"/>, Player-free. Waves below 1 are ignored. An active contact also
-    /// counts toward a crate; any contact counts the character as having fought.
+    /// counts toward a crate; any contact counts the character as having fought. <paramref name="damage"/> adds to the
+    /// character's run total.
     /// </summary>
-    internal void RecordContact(uint characterGuid, int wave, bool active = true)
+    internal void RecordContact(uint characterGuid, int wave, bool active = true, uint damage = 0)
     {
         if (characterGuid == 0 || wave < 1)
             return;
@@ -398,6 +402,9 @@ public sealed class GauntletRun : IGauntletCreatureOwner, IGauntletContactSink, 
 
             set.Add(wave);
 
+            if (damage > 0)
+                damageDealt[characterGuid] = (damageDealt.TryGetValue(characterGuid, out var total) ? total : 0L) + damage;
+
             if (active)
             {
                 if (!activeContacts.TryGetValue(characterGuid, out var activeSet))
@@ -406,6 +413,13 @@ public sealed class GauntletRun : IGauntletCreatureOwner, IGauntletContactSink, 
                 activeSet.Add(wave);
             }
         }
+    }
+
+    /// <summary>Every character's damage total (a copy; a character who dealt none has no entry). Any thread.</summary>
+    internal IReadOnlyDictionary<uint, long> DamageTotals()
+    {
+        lock (contactSync)
+            return new Dictionary<uint, long>(damageDealt);
     }
 
     /// <summary>The distinct waves in which <paramref name="characterGuid"/> had contact (a copy; empty when none). Any thread.</summary>
@@ -480,7 +494,10 @@ public sealed class GauntletRun : IGauntletCreatureOwner, IGauntletContactSink, 
     internal static string ShortLine(int counted, int required)
         => $"You fought or helped others in {counted} of the {required} {(required == 1 ? "wave" : "waves")} needed for a crate.";
 
-    /// <summary>At Rewarding: the caches line inside and to the allegiance, then each fought member's own standing.</summary>
+    /// <summary>
+    /// At Rewarding: the caches line inside and to the allegiance, the top damage dealers to everyone inside, then each fought
+    /// member's own damage and crate standing.
+    /// </summary>
     private void AnnounceRewards(int windowSeconds)
     {
         var required = rules.RequiredWaves(WavesReached);
@@ -495,10 +512,30 @@ public sealed class GauntletRun : IGauntletCreatureOwner, IGauntletContactSink, 
 
         env.World.TellInsideExcept(this, line, reached);
 
-        foreach (var guid in Fought)
+        GauntletDamageLines.Send(
+            () => GauntletDamageLines.Rank(DamageTotals(), SafeCharacterName),
+            Fought,
+            text => env.World.TellInside(this, text),
+            env.World.TellCharacter,
+            guid =>
+            {
+                var (counted, _) = WaveCredit(guid);
+                return counted >= required ? EarnedLine : ShortLine(counted, required);
+            },
+            (what, ex) => log.Warn($"[GAUNTLET] run {RunKey} {what} threw", ex));
+    }
+
+    /// <summary>The character's name, online or not. Null when the lookup fails: a name must never cost a member their lines.</summary>
+    private string SafeCharacterName(uint characterGuid)
+    {
+        try
         {
-            var (counted, _) = WaveCredit(guid);
-            env.World.TellCharacter(guid, counted >= required ? EarnedLine : ShortLine(counted, required));
+            return env.World.CharacterName(characterGuid);
+        }
+        catch (Exception ex)
+        {
+            log.Warn($"[GAUNTLET] run {RunKey} name lookup for 0x{characterGuid:X8} threw ({ex.GetType().Name}: {ex.Message})");
+            return null;
         }
     }
 
@@ -766,9 +803,8 @@ public sealed class GauntletRun : IGauntletCreatureOwner, IGauntletContactSink, 
     private int NextHeadcountLocked() => rules.ClampHeadcount(NextWaveHeadcount(OccupantCount, ContactedInWave(wavesCleared)));
 
     /// <summary>
-    /// Intermission start: plans the next wave now (outside the lock) and restamps the fighter from it, clearing the members'
-    /// buffs, so buffs cast during the break are kept into the wave. A refused or failed plan is planned again when the
-    /// intermission ends; the fighter is still restamped (buffs cleared) with no plan.
+    /// Intermission start: plans the next wave now (outside the lock) and restamps the fighter from it; the members' buffs are
+    /// kept. A refused or failed plan is planned again when the intermission ends; the fighter is still restamped with no plan.
     /// </summary>
     private void PrePlan(int n, int headcount)
     {
@@ -783,7 +819,7 @@ public sealed class GauntletRun : IGauntletCreatureOwner, IGauntletContactSink, 
         }
 
         var restampWith = refusal == null ? plan : null;
-        RunAll(new List<Action> { () => env.Hooks.Fighter.Restamp(this, restampWith, clearBuffs: true) });
+        RunAll(new List<Action> { () => env.Hooks.Fighter.Restamp(this, restampWith) });
     }
 
     /// <summary>Builds wave <paramref name="n"/>'s plan with the run's tuning. Never throws: a throw or an empty plan is a refusal.</summary>
@@ -1038,11 +1074,11 @@ public sealed class GauntletRun : IGauntletCreatureOwner, IGauntletContactSink, 
             }
 
             // The stats of a wave that arrived without a break (wave 1, or a mid-wave re-plan after a refusal) are applied
-            // without clearing buffs; a pre-built plan was stamped, buffs cleared, at Intermission start.
+            // here; a pre-built plan was stamped at Intermission start.
             if (refusal == null && prebuilt == null)
             {
                 var restampWith = plan;
-                after.Add(() => env.Hooks.Fighter.Restamp(this, restampWith, clearBuffs: false));
+                after.Add(() => env.Hooks.Fighter.Restamp(this, restampWith));
             }
 
             // The first batch goes out now rather than on the next tick.

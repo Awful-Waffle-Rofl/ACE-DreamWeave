@@ -41,13 +41,29 @@ namespace ACE.Server.WorldEvents
         // ---- lifecycle -------------------------------------------------------------------------------------
 
         /// <summary>Program startup: loads the axis store and builds the catalog. Never throws.</summary>
-        public static void Initialize() => WorldEventManager.Initialize();
+        public static void Initialize()
+        {
+            // The shelter (Thread runs and Pinnacle fights held while a World Event runs) listens for state changes. Idempotent.
+            RegisterStateListener(WorldEventShelter.Listener);
+
+            WorldEventManager.Initialize();
+        }
 
         /// <summary>World heartbeat. The caller keeps its own try/catch around this.</summary>
         public static void Tick() => WorldEventManager.Tick();
 
         /// <summary>Server shutdown: ends any run cleanly.</summary>
         public static void OnShutdown() => WorldEventManager.OnShutdown();
+
+        // ---- effect names (Test Your Might reads a PlayScript name from its tuning) ----------------------------
+
+        /// <summary>
+        /// Parses a PlayScript name the way the Hold's effect keys do: a name (case-insensitive, defined values only, no bare numbers) or
+        /// "none"/blank, which read as <see cref="PlayScript.Invalid"/> and still return true. False for anything else. Test Your Might's
+        /// <c>speed.highlightEffect</c> validates and reads through this.
+        /// </summary>
+        public static bool TryParseEffectName(string name, out PlayScript script)
+            => WorldEventHoldRules.TryParseBossEffect(name, out script);
 
         // ---- reward crates (the Allegiance Gauntlet pays a World Event crate) ----------------------------------
 
@@ -57,6 +73,10 @@ namespace ACE.Server.WorldEvents
         /// </summary>
         public static Defs.RewardDef TryGetRewardProfile(string id)
             => WorldEventRewardCrate.TryGetProfile(id);
+
+        /// <summary>True when the profile <paramref name="id"/> is loaded and has a pool or a bundle, i.e. a crate stamped with it can open (the test WorldEventRewardCrate.Open refuses on).</summary>
+        public static bool RewardProfileOpens(string id)
+            => WorldEventRewardCrate.ProfileOpens(id);
 
         /// <summary>True when the axis store is loaded (a missing profile is then a content error, not a startup race).</summary>
         public static bool RewardStoreLoaded => WorldEventRewardCrate.ProfileStoreLoaded;
@@ -124,7 +144,7 @@ namespace ACE.Server.WorldEvents
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void OnDamageRecorded(Creature victim, WorldObject attacker, uint amount)
         {
-            ACE.Server.Avatars.Gauntlet.GauntletHooks.OnContact(victim, attacker);
+            ACE.Server.Avatars.Gauntlet.GauntletHooks.OnContact(victim, attacker, amount);
             WorldEventCombatCreditHook.OnDamageRecorded(victim, attacker, amount);
         }
 
@@ -202,6 +222,50 @@ namespace ACE.Server.WorldEvents
         public static bool IsPooledLootDeath(Creature creature)
             => creature.P_WorldEvent != null
                && Creature.IsWorldEventPooledDeath(creature.P_WorldEvent, creature.GetProperty(PropertyInt.WorldEventId), creature.Guid.Full);
+
+        /// <summary>
+        /// Creature.Die: true when this death is a non-boss event creature of a run that latched
+        /// world_events_trash_corpses_enabled OFF - no corpse, no bank, no loot. Back-reference first, like
+        /// <see cref="IsPooledLootDeath(Creature)"/>, so the property read stays off every non-event death.
+        /// </summary>
+        public static bool IsTrashCorpselessDeath(Creature creature)
+            => creature.P_WorldEvent != null
+               && Creature.IsWorldEventTrashCorpselessDeath(creature.P_WorldEvent, creature.GetProperty(PropertyInt.WorldEventId), creature.Guid.Full);
+
+        /// <summary>
+        /// Creature.Die: true when this death is an adopted event creature whose run back-reference is gone (killed after Finish
+        /// nulled it) or never existed (npc, inert objective, generated add), and which is not a recorded boss/warlord: no corpse,
+        /// no treasure. The cheap in-memory checks come first and in the order a non-event death exits: no stamp or property read
+        /// ever happens here, so every ordinary creature death costs two field reads. A generated add of a run that is still open
+        /// and latched corpses ON is exempt and keeps the corpse.
+        /// </summary>
+        public static bool IsOrphanCorpselessDeath(Creature creature)
+        {
+            if (!creature.WorldEventOwned || creature.P_WorldEvent != null || creature.WorldEventBoss)
+                return false;
+
+            var addRun = creature.WorldEventAddRun;
+
+            return Creature.IsWorldEventOrphanDeath(false, true, false,
+                Creature.IsWorldEventAddKeepsCorpse(addRun != null, addRun != null && addRun.Spawner.IsClosed, addRun != null && addRun.TrashCorpsesLatchedOn));
+        }
+
+        /// <summary>
+        /// Creature.CreateCorpse: true when a creature with NoCorpse set must still get a real corpse instead of the NoCorpse
+        /// branch's ground drop (the boss, a warlord, or a creature of a run latched corpses ON). See Creature.IsWorldEventCorpseRequired.
+        /// </summary>
+        public static bool RequiresCorpse(Creature creature)
+        {
+            if (creature.WorldEventBoss)
+                return true;
+
+            if (!creature.WorldEventOwned)
+                return false;
+
+            var run = creature.P_WorldEvent ?? creature.WorldEventAddRun;
+
+            return Creature.IsWorldEventCorpseRequired(false, run != null && run.TrashCorpsesLatchedOn);
+        }
 
         /// <summary>Banks a pooled kill on its run. May throw; Die catches and falls back to a corpse.</summary>
         public static bool BankPooledKill(Creature creature, DamageHistoryInfo killer)
@@ -294,6 +358,68 @@ namespace ACE.Server.WorldEvents
             catch (Exception ex)
             {
                 log.Error($"[WORLDEVENT] run={evt.RunId} the Avatar event host threw on {from} -> {to}", ex);
+            }
+        }
+
+        // ---- state listeners (the shelter) --------------------------------------------------------------------------
+
+        private static IWorldEventStateListener[] stateListeners = Array.Empty<IWorldEventStateListener>();
+
+        /// <summary>
+        /// Adds a listener told about EVERY World Event state change (public and private runs alike), after the Avatar host. Copy on
+        /// write, so a transition never sees a half-built list. Registering the same instance twice is a no-op.
+        /// </summary>
+        public static void RegisterStateListener(IWorldEventStateListener listener)
+        {
+            if (listener == null)
+                return;
+
+            lock (typeof(WorldEventHooks))
+            {
+                if (Array.IndexOf(stateListeners, listener) >= 0)
+                    return;
+
+                var next = new IWorldEventStateListener[stateListeners.Length + 1];
+                Array.Copy(stateListeners, next, stateListeners.Length);
+                next[stateListeners.Length] = listener;
+                System.Threading.Volatile.Write(ref stateListeners, next);
+            }
+        }
+
+        /// <summary>Test seam: forgets every state listener and returns what was registered; a test hands that back to <see cref="RestoreStateListenersForTests"/> in a finally block.</summary>
+        internal static IWorldEventStateListener[] ClearStateListenersForTests()
+        {
+            lock (typeof(WorldEventHooks))
+            {
+                var previous = stateListeners;
+                System.Threading.Volatile.Write(ref stateListeners, Array.Empty<IWorldEventStateListener>());
+                return previous;
+            }
+        }
+
+        /// <summary>Test seam: puts back what <see cref="ClearStateListenersForTests"/> returned.</summary>
+        internal static void RestoreStateListenersForTests(IWorldEventStateListener[] listeners)
+        {
+            lock (typeof(WorldEventHooks))
+                System.Threading.Volatile.Write(ref stateListeners, listeners ?? Array.Empty<IWorldEventStateListener>());
+        }
+
+        /// <summary>
+        /// WorldEvent.Transition and the forced-Done path: tells every state listener about the change, each in its own try/catch so
+        /// one that throws can stop neither the transition nor the next listener. Never throws. World thread.
+        /// </summary>
+        internal static void NotifyStateListeners(WorldEvent evt, WorldEventState from, WorldEventState to)
+        {
+            foreach (var listener in System.Threading.Volatile.Read(ref stateListeners))
+            {
+                try
+                {
+                    listener.OnStateChanged(evt, from, to);
+                }
+                catch (Exception ex)
+                {
+                    log.Error($"[WORLDEVENT] run={evt?.RunId} a state listener ({listener.GetType().Name}) threw on {from} -> {to}", ex);
+                }
             }
         }
 
@@ -597,6 +723,9 @@ namespace ACE.Server.WorldEvents
         /// </summary>
         public static uint RawPointsForHealth(int health, uint maxHealth) => WorldEventHoldRules.RawPointsForHealth(health, maxHealth, 1.0, 1.0);
 
+        /// <summary><see cref="RawPointsForHealth(int, uint)"/> without the 250-point ceiling (the Avatar fighter's heal-transfer cap).</summary>
+        public static uint RawPointsForHealthUncapped(int health, uint maxHealth) => WorldEventHoldRules.RawPointsForHealthUncapped(health, maxHealth, 1.0, 1.0);
+
         /// <summary>The raw points of a typical player heal (the conversion's scale), for the Gauntlet kit tests. Pure.</summary>
         public const double TypicalPlayerHeal = WorldEventHoldRules.TypicalPlayerHeal;
 
@@ -652,6 +781,71 @@ namespace ACE.Server.WorldEvents
                 return false;
 
             return monster.TryKeepHoldSeekerLock(disturbedBy);
+        }
+
+        /// <summary>
+        /// Monster FindNextTarget, ABOVE the Taunt block: a Battle boss in its opening duel goes for its rival and nothing else,
+        /// whoever taunted or hit it. False (normal targeting) after one field read for every creature with no live duel, and
+        /// once the duel is over. Landblock thread only.
+        /// </summary>
+        public static bool TrySelectBattleTarget(Creature monster)
+        {
+            if (monster.WorldEventBattleDuel == null)
+                return false;
+
+            return monster.TrySelectBattleDuelTarget();
+        }
+
+        /// <summary>
+        /// The duel lock (AlertMonster, MonsterOnAttackMonster, AlertFriendly, Player.OnAttackMonster), checked beside
+        /// <see cref="KeepsHoldSeekerLock"/>: a duelling boss woken, alerted or hit stays on its rival, and the caller skips its
+        /// own retarget when this returns true. False after one field read for every creature with no duel.
+        /// </summary>
+        public static bool KeepsBattleDuelLock(Creature monster, WorldObject disturbedBy)
+        {
+            if (monster.WorldEventBattleDuel == null)
+                return false;
+
+            return monster.TryKeepBattleDuelLock(disturbedBy);
+        }
+
+        /// <summary>
+        /// Monster FindNextTarget, right after <see cref="TrySelectBattleTarget"/>: a Battle wave creature inside its opening
+        /// window (battle.armyFirstSeconds from its spawn) goes for the nearest creature of the other army and nothing else. False
+        /// (normal targeting) after one double read for every creature that carries no window, once the window is over, and when no
+        /// creature of the other army is a candidate. Landblock thread only.
+        /// </summary>
+        public static bool TrySelectBattleArmyFirstTarget(Creature monster)
+        {
+            if (!(monster.BattleArmyFirstSeconds > 0))
+                return false;
+
+            return monster.TrySelectArmyFirstTarget();
+        }
+
+        /// <summary>
+        /// The opening-window lock (every site that calls <see cref="KeepsBattleDuelLock"/>): a wave creature inside its window that
+        /// would be pointed at <paramref name="newTarget"/> stays on (or takes) a creature of the other army, and the caller skips
+        /// its own retarget when this returns true. False after one double read for every creature that carries no window.
+        /// </summary>
+        public static bool KeepsBattleArmyFirstLock(Creature monster, WorldObject newTarget)
+        {
+            if (!(monster.BattleArmyFirstSeconds > 0))
+                return false;
+
+            return monster.TryKeepArmyFirstLock(newTarget);
+        }
+
+        /// <summary>
+        /// Creature.ApplyTaunt: true when the taunt must be refused because the target is a Battle boss in its live duel. False
+        /// after one field read for every creature with no duel.
+        /// </summary>
+        public static bool RefusesBattleDuelTaunt(Creature monster)
+        {
+            if (monster.WorldEventBattleDuel == null)
+                return false;
+
+            return monster.InBattleDuel();
         }
 
         /// <summary>

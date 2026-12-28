@@ -19,19 +19,21 @@ namespace ACE.Server.Network
         /// <summary>
         /// If you pass in a shared buffer, be sure to ReleaseBuffer() after you've processed the packet, and before you use the buffer again for the next job.
         /// </summary>
-        public bool Unpack(byte[] buffer, int bufferSize)
+        /// <param name="bufferSize">The AC packet's size in bytes, starting at <paramref name="offset"/> (not the datagram size when a proxy header precedes it).</param>
+        /// <param name="offset">Where the AC packet starts in <paramref name="buffer"/>: SimpleProxyProtocolHeader.HeaderSize behind a proxy header, else 0. No copy is made.</param>
+        public bool Unpack(byte[] buffer, int bufferSize, int offset = 0)
         {
             try
             {
                 if (bufferSize < PacketHeader.HeaderSize)
                     return false;
 
-                Header.Unpack(buffer);
+                Header.Unpack(buffer, offset);
 
                 if (Header.Size > bufferSize - PacketHeader.HeaderSize)
                     return false;
 
-                Data = new MemoryStream(buffer, PacketHeader.HeaderSize, Header.Size, false, true);
+                Data = new MemoryStream(buffer, offset + PacketHeader.HeaderSize, Header.Size, false, true);
                 DataReader = new BinaryReader(Data);
                 HeaderOptional.Unpack(DataReader, Header);
 

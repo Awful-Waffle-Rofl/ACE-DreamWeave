@@ -117,13 +117,13 @@ namespace ACE.Server.Tests
             Assert.AreEqual(0, WorldEventRosterSelector.EliteBand(-50).High, "a negative estimate clamps to 0");
         }
 
-        // ---- (a2) WP-24: the level cap (400) ----------------------------------------------------------------
+        // ---- (a2) WP-24: the level cap (600 since 2026-12-20; the band high edge keeps 400 at or below 400) ---
 
         [TestMethod]
         public void EstimateFromLevels_ClampsMedianAndP90AtMaxConsideredLevel()
         {
-            // n=10, all above 400: median (index 4) and p90 (index ceil(9)-1=8) both clamp to 400.
-            var levels = new List<int> { 410, 420, 430, 440, 450, 460, 470, 480, 490, 500 };
+            // n=10, all above 600: median (index 4) and p90 (index ceil(9)-1=8) both clamp to 600.
+            var levels = new List<int> { 610, 620, 630, 640, 650, 660, 670, 680, 690, 700 };
 
             var estimate = WorldEventRosterSelector.EstimateFromLevels(levels);
 
@@ -140,11 +140,19 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
+        public void TrashBand_AtTheLegacyCeiling_HighEdgeClampsToLegacyBandCeiling()
+        {
+            var band = WorldEventRosterSelector.TrashBand(WorldEventRosterSelector.LegacyBandCeiling);
+
+            Assert.AreEqual(WorldEventRosterSelector.LegacyBandCeiling, band.High, "a level-400 audience still draws nothing above 400");
+        }
+
+        [TestMethod]
         public void EliteBand_AtTheCap_FallsBackToTheTrashBand()
         {
             // p90=400: low=floor(400*1.25)=500, high=min(400, ceil(400*1.75))=400; high<low so high is
             // pulled up to 500, leaving width 0 < 10 -> falls back to TrashBand(400) = [400, 400].
-            var cap = WorldEventRosterSelector.MaxConsideredLevel;
+            var cap = WorldEventRosterSelector.LegacyBandCeiling;
             var elite = WorldEventRosterSelector.EliteBand(cap);
             var trash = WorldEventRosterSelector.TrashBand(cap);
 
@@ -159,45 +167,51 @@ namespace ACE.Server.Tests
             var band = WorldEventRosterSelector.EliteBand(300);
 
             Assert.AreEqual(375, band.Low);
-            Assert.AreEqual(WorldEventRosterSelector.MaxConsideredLevel, band.High);
+            Assert.AreEqual(WorldEventRosterSelector.LegacyBandCeiling, band.High);
         }
 
         // ---- (b) PickWave band membership ---------------------------------------------------------------
 
         [TestMethod]
-        public void PickWave_DrawsOnlyRoleZeroMembersInsideTheTrashBand()
+        public void PickWave_DrawsEveryRoleZeroMember_WhateverTheirLevel_AndNeverAnotherRole()
         {
-            // Estimate() median 100 -> TrashBand(100) = [100, 150].
+            // Owner ruling 2026-12-20: which monster is drawn does not read the crowd, so Estimate()'s trash band [100, 150]
+            // filters nothing: every role-0 member is drawable, and only role-0 members.
             var family = Family(
-                Member(1, 99, 0),    // just below the band
-                Member(2, 100, 0),   // low edge, in
+                Member(1, 99, 0),
+                Member(2, 100, 0),
                 Member(3, 120, 0),
-                Member(4, 150, 0),   // high edge, in
-                Member(5, 151, 0),   // just above the band
+                Member(4, 150, 0),
+                Member(5, 151, 0),
                 Member(6, 120, 1),   // right level, wrong role
                 Member(7, 120, 2));
 
-            var picked = WorldEventRosterSelector.PickWave(family, Estimate(), Theme(), 0, 0, new Random(3)).Trash;
+            var rng = new Random(3);
+            var seen = new HashSet<uint>();
 
-            Assert.IsTrue(picked.Count > 0);
+            for (var wave = 0; wave < 40; wave++)
+                foreach (var wcid in WorldEventRosterSelector.PickWave(family, Estimate(), Theme(), 0, 0, rng).Trash)
+                    seen.Add(wcid);
 
-            foreach (var wcid in picked)
-                Assert.IsTrue(wcid == 2 || wcid == 3 || wcid == 4, $"wcid {wcid} is outside the trash band or not role 0");
+            CollectionAssert.AreEquivalent(new uint[] { 1, 2, 3, 4, 5 }, seen.ToList());
         }
 
         [TestMethod]
-        public void PickWave_EmptyBand_FallsThroughToTheMembersNearestTheBandCentre()
+        public void PickWave_NothingInTheBand_StillDrawsEveryRoleZeroMember()
         {
-            // Band is [100, 150], centre 125. Nothing is inside it, so the nearest role-0 member wins:
-            // |40 - 125| = 85, |300 - 125| = 175, so level 40 is the fall-through.
+            // Band is [100, 150] and nothing is inside it. There is no nearest-band fall-through any more: both members are drawn.
             var family = Family(
                 Member(1, 40, 0),
                 Member(2, 300, 0));
 
-            var picked = WorldEventRosterSelector.PickWave(family, Estimate(), Theme(), 0, 0, new Random(3)).Trash;
+            var rng = new Random(3);
+            var seen = new HashSet<uint>();
 
-            Assert.IsTrue(picked.Count > 0);
-            Assert.IsTrue(picked.All(w => w == 1), "fall-through must pick the member nearest the band centre");
+            for (var wave = 0; wave < 20; wave++)
+                foreach (var wcid in WorldEventRosterSelector.PickWave(family, Estimate(), Theme(), 0, 0, rng).Trash)
+                    seen.Add(wcid);
+
+            CollectionAssert.AreEquivalent(new uint[] { 1, 2 }, seen.ToList(), "neither the level-40 nor the level-300 member is filtered by the band");
         }
 
         [TestMethod]
@@ -320,15 +334,12 @@ namespace ACE.Server.Tests
         // ---- (d2) WP-24: no nearest-band fallback for elites/champions; role-0 promotion instead ----------
 
         [TestMethod]
-        public void PickWave_NoRealElite_PromotesARoleZeroMemberFromTheSameBand_MarkedSynthetic()
+        public void PickWave_ARoleOneMember_FillsTheEliteSlot_WhateverItsLevel()
         {
-            // p90=65 -> EliteBand(65) = [81, 114] (low=floor(65*1.25)=81, high=min(275,ceil(65*1.75)=114)=114,
-            // width 33 >= 10, no trash-band fallback). The role-1 member is level 300 - nowhere near the band, so ElitePool is
-            // EMPTY (no nearest fallback, per the owner ruling). The role-0 members are level 40-50, also
-            // outside [65, 91], so PromotionPool falls through to the nearest role-0 member(s) by level -
-            // exactly the trash draw's own fall-through - and is marked synthetic.
+            // The role-1 member is level 300 for an audience around level 60: the old code refused it (the Captain Keeson fix) and
+            // promoted a role-0 member instead. Owner ruling 2026-12-20: the whole roster is eligible; the slot level scales it.
             var family = Family(
-                Member(1, 300, 1),   // the old code would have handed THIS out as "the elite"
+                Member(1, 300, 1),
                 Member(2, 40, 0),
                 Member(3, 50, 0));
 
@@ -336,12 +347,32 @@ namespace ACE.Server.Tests
 
             var pick = WorldEventRosterSelector.PickWave(family, estimate, Theme(), 2, 0, new Random(5));
 
-            Assert.IsTrue(pick.EliteIndex >= 0, "a role-0 promotion must still fill the elite slot");
-            Assert.IsTrue(pick.EliteSynthetic, "the promoted elite must be marked synthetic");
+            Assert.IsTrue(pick.EliteIndex >= 0);
+            Assert.IsFalse(pick.EliteSynthetic, "a real role-1 member is not a promotion");
+            Assert.AreEqual(1u, pick.Trash[pick.EliteIndex]);
+            Assert.AreEqual(60, pick.TrashSlotLevelAt(pick.EliteIndex), "the elite is scaled to the sampled participant level");
+        }
 
-            var eliteWcid = pick.Trash[pick.EliteIndex];
-            Assert.IsTrue(eliteWcid == 2 || eliteWcid == 3, "the promoted elite must come from the role-0 members, never the out-of-band role-1");
-            Assert.AreNotEqual(1u, eliteWcid, "wcid 1 (level 300, role 1) must never be picked - that is the bug this fixes");
+        [TestMethod]
+        public void PickWave_NoRoleOneMember_PromotesARoleZeroMember_MarkedSynthetic()
+        {
+            var family = Family(
+                Member(2, 40, 0),
+                Member(3, 300, 0));
+
+            var rng = new Random(5);
+            var promoted = new HashSet<uint>();
+
+            for (var i = 0; i < 40; i++)
+            {
+                var pick = WorldEventRosterSelector.PickWave(family, new AudienceEstimate(4, 60, 65), Theme(), 2, 0, rng);
+
+                Assert.IsTrue(pick.EliteIndex >= 0, "a role-0 promotion must still fill the elite slot");
+                Assert.IsTrue(pick.EliteSynthetic, "the promoted elite must be marked synthetic");
+                promoted.Add(pick.Trash[pick.EliteIndex]);
+            }
+
+            CollectionAssert.AreEquivalent(new uint[] { 2, 3 }, promoted.ToList(), "any role-0 member of the roster can be promoted");
         }
 
         [TestMethod]
@@ -361,16 +392,8 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void PickWave_ChampionPool_EmptyInBand_PromotesARoleZeroMember_MarkedSynthetic()
+        public void PickWave_ARoleTwoMember_FillsTheOverflowChampionSlots_WhateverItsLevel_ElseARoleZeroPromotion()
         {
-            // Same band shape as the elite test above: EliteBand(65) = [81, 114]. The role-2 member is level
-            // 300 (out of band, so ChampionPool -> role-2 in band -> empty; role-1 in band -> also empty, no
-            // role-1 members at all). PromotionPool falls through to the nearest role-0 member(s).
-            var family = Family(
-                Member(1, 300, 2),
-                Member(2, 40, 0),
-                Member(3, 50, 0));
-
             var estimate = new AudienceEstimate(4, 60, 65);
 
             // Force at least one overflow champion: a big quantityBonus and an overflowPerChampion of 1.
@@ -383,35 +406,33 @@ namespace ACE.Server.Tests
                 OverflowChampionMaxAlive = 3
             };
 
-            var pick = WorldEventRosterSelector.PickWave(family, estimate, theme, 0, 0, quantityBonus: 5, championsAlive: 0, rng: new Random(5));
+            var withRoleTwo = Family(Member(1, 300, 2), Member(2, 40, 0), Member(3, 50, 0));
+            var pick = WorldEventRosterSelector.PickWave(withRoleTwo, estimate, theme, 0, 0, quantityBonus: 5, championsAlive: 0, rng: new Random(5));
 
             Assert.IsTrue(pick.Champions.Count > 0, "the overflow arithmetic must produce at least one champion slot");
-            Assert.IsTrue(pick.ChampionsSynthetic.All(s => s), "every champion here must be a role-0 promotion");
-            Assert.IsTrue(pick.Champions.All(w => w == 2 || w == 3), "the promoted champion must come from the role-0 members, never the out-of-band role-2");
+            Assert.IsTrue(pick.Champions.All(w => w == 1), "the level-300 role-2 member is the champion: the crowd does not filter it");
+            Assert.IsTrue(pick.ChampionsSynthetic.All(s => !s));
+
+            var withoutRoleTwo = Family(Member(2, 40, 0), Member(3, 50, 0));
+            var promoted = WorldEventRosterSelector.PickWave(withoutRoleTwo, estimate, theme, 0, 0, quantityBonus: 5, championsAlive: 0, rng: new Random(5));
+
+            Assert.IsTrue(promoted.Champions.Count > 0);
+            Assert.IsTrue(promoted.ChampionsSynthetic.All(s => s), "no role-1/role-2 member: every champion is a role-0 promotion");
+            Assert.IsTrue(promoted.Champions.All(w => w == 2 || w == 3));
         }
 
         /// <summary>
-        /// The composition of #632 (per-slot proportional bands) with #629 (strict in-band elites, else a
-        /// role-0 promotion), which is the whole point of this merge: the elite slot bands on ONE SAMPLED
-        /// participant level, and what that band produces is in-band or synthetic - never an out-of-band
-        /// real elite.
-        ///
-        /// Audience: nine level 50s and one level 275, so ~90% of elite slots sample 50 and ~10% sample 275.
-        ///   * a level-50 sample gives EliteBand(50) = [62, 88] (floor(50*1.25)=62, ceil(50*1.75)=88), which
-        ///     holds the real level-70 role-1 elite;
-        ///   * a level-275 sample gives EliteBand(275) - low floors to 343 (above the 275 cap), so it is
-        ///     pulled down to match the clamped high edge, leaving a single collapsed level; that narrower-
-        ///     than-NarrowEliteBandFallbackWidth band falls back to TrashBand(275) = [275, 275] - which holds
-        ///     NEITHER role-1 elite, so the slot is a role-0 promotion.
-        /// The level-300 elite must never appear in either case: that is the level-300 Captain Keeson bug.
+        /// Owner ruling 2026-12-20: the elite slot draws from every role-1 member of the roster, whatever the sampled participant
+        /// level is. A nine-level-50-and-one-level-275 audience therefore sees BOTH role-1 members (the level-70 and the level-300
+        /// one) in the elite slot, never a promotion; the sampled level only decides how the elite is scaled.
         /// </summary>
         [TestMethod]
-        public void PickWave_MixedLevelAudience_DrawsTheInBandEliteOrPromotes_ButNeverTheOutOfBandElite()
+        public void PickWave_MixedLevelAudience_DrawsEveryRoleOneElite_WhateverTheSampledLevel()
         {
             var family = Family(
                 Member(1, 50, 0),
-                Member(2, 70, 1),     // in EliteBand(50) = [62, 88]
-                Member(3, 300, 1));   // in no band this audience can produce
+                Member(2, 70, 1),
+                Member(3, 300, 1));
 
             var levels = new List<int> { 50, 50, 50, 50, 50, 50, 50, 50, 50, 275 };
 
@@ -420,36 +441,25 @@ namespace ACE.Server.Tests
             Assert.AreEqual(10, estimate.Levels.Count, "the estimate must carry the raw level list to sample from");
 
             var rng = new Random(20260816);
-
-            var realElites = 0;
-            var syntheticElites = 0;
+            var elites = new Dictionary<uint, int>();
+            var slotLevels = new HashSet<int>();
 
             for (var i = 0; i < 200; i++)
             {
                 var pick = WorldEventRosterSelector.PickWave(family, estimate, Theme(), waveIndex: 2,
                     currentAlive: 0, quantityBonus: 0, championsAlive: 0, rng: rng);
 
-                Assert.IsFalse(pick.Trash.Contains(3u), "the level-300 elite is outside every band this audience produces");
-                Assert.IsFalse(pick.Champions.Contains(3u), "the level-300 elite must not reach an overflow champion slot either");
-
-                Assert.IsTrue(pick.EliteIndex >= 0, "wave index 2 always fills the elite slot, really or synthetically");
+                Assert.IsTrue(pick.EliteIndex >= 0, "wave index 2 always fills the elite slot");
+                Assert.IsFalse(pick.EliteSynthetic, "a real role-1 elite exists, so there is no promotion");
 
                 var eliteWcid = pick.Trash[pick.EliteIndex];
-
-                if (pick.EliteSynthetic)
-                {
-                    Assert.AreEqual(1u, eliteWcid, "a promotion comes from the role-0 members");
-                    syntheticElites++;
-                }
-                else
-                {
-                    Assert.AreEqual(2u, eliteWcid, "a real elite is the in-band level-70 one");
-                    realElites++;
-                }
+                elites[eliteWcid] = elites.GetValueOrDefault(eliteWcid) + 1;
+                slotLevels.Add(pick.TrashSlotLevelAt(pick.EliteIndex));
             }
 
-            Assert.IsTrue(realElites > 0, "the level-50 samples must draw the real in-band level-60 elite");
-            Assert.IsTrue(syntheticElites > 0, "the level-275 samples must find no real elite and promote instead");
+            CollectionAssert.AreEquivalent(new uint[] { 2, 3 }, elites.Keys.ToList(), "both role-1 members are drawn");
+            Assert.IsTrue(elites[2] > 50 && elites[3] > 50, "and about evenly: the level sample does not weight the draw");
+            CollectionAssert.AreEquivalent(new[] { 50, 275 }, slotLevels.ToList(), "the sampled level still varies: it is what scales the elite");
         }
 
         // ---- (e) determinism -----------------------------------------------------------------------------
@@ -473,26 +483,24 @@ namespace ACE.Server.Tests
         // ChampionPool then PromotionPool, the same shape the wave-path elite/champion slots use.
 
         [TestMethod]
-        public void PickChampion_PrefersTheHighestRoleTwoMemberInsideTheEliteBand()
+        public void PickChampion_PrefersTheHighestRoleTwoMemberOfTheRoster()
         {
             var family = Family(
                 Member(1, 100, 0),
-                Member(2, 200, 2),   // in band [187, 263]
-                Member(3, 250, 2),   // in band, higher
-                Member(4, 300, 2));  // role 2 but above the band
+                Member(2, 200, 2),
+                Member(3, 250, 2),
+                Member(4, 300, 2));  // above the elite band [187, 263], and still the champion: the crowd does not filter
 
             var pick = WorldEventRosterSelector.PickChampion(family, Estimate());
 
-            Assert.AreEqual(3u, pick.Wcid);
-            Assert.IsFalse(pick.Synthetic, "a real in-band role-2 champion must never be marked synthetic");
+            Assert.AreEqual(4u, pick.Wcid);
+            Assert.IsFalse(pick.Synthetic, "a real role-2 champion must never be marked synthetic");
         }
 
         [TestMethod]
-        public void PickChampion_WithNoRoleTwoOrOneInBand_PromotesARoleZeroMember_MarkedSynthetic()
+        public void PickChampion_RoleTwoMembersBelowTheEliteBand_AreStillTheChampion()
         {
-            // Neither role-2 member is in the elite band [187, 263], and there is no role-1 member at all -
-            // ChampionPool is EMPTY (no nearest-band fallback), so this now falls through to a role-0
-            // promotion from the SAME band rather than the highest role-2 anywhere.
+            // Both role-2 members sit below the elite band [187, 263]; they are the champion anyway (highest level wins).
             var family = Family(
                 Member(1, 100, 0),
                 Member(2, 60, 2),
@@ -500,55 +508,61 @@ namespace ACE.Server.Tests
 
             var pick = WorldEventRosterSelector.PickChampion(family, Estimate());
 
-            Assert.AreEqual(1u, pick.Wcid, "the only role-0 member is the sole promotion candidate");
-            Assert.IsTrue(pick.Synthetic);
+            Assert.AreEqual(3u, pick.Wcid);
+            Assert.IsFalse(pick.Synthetic);
         }
 
         [TestMethod]
-        public void PickChampion_WithNoRoleTwoAtAllAndRoleOneOutOfBand_PromotesARoleZeroMember_MarkedSynthetic()
+        public void PickChampion_WithNoRoleTwo_TheHighestRoleOneMember_ElseARoleZeroPromotion()
         {
-            var family = Family(
+            var roleOne = Family(
                 Member(1, 100, 0),
-                Member(2, 130, 1));   // out of the elite band [187, 263]
+                Member(2, 130, 1));
 
-            var pick = WorldEventRosterSelector.PickChampion(family, Estimate());
+            var pick = WorldEventRosterSelector.PickChampion(roleOne, Estimate());
 
-            Assert.AreEqual(1u, pick.Wcid);
-            Assert.IsTrue(pick.Synthetic, "an out-of-band role-1 must never be returned as the champion; wcid 2 would be the pre-fix bug");
+            Assert.AreEqual(2u, pick.Wcid, "a role-1 member below the elite band is still the champion");
+            Assert.IsFalse(pick.Synthetic);
+
+            var roleZeroOnly = Family(Member(1, 100, 0), Member(5, 140, 0));
+            var promoted = WorldEventRosterSelector.PickChampion(roleZeroOnly, Estimate());
+
+            Assert.AreEqual(5u, promoted.Wcid, "no role-1 or role-2 member: the highest role-0 member, promoted");
+            Assert.IsTrue(promoted.Synthetic);
         }
 
         [TestMethod]
-        public void PickChampion_LugianShapedFamilyAtLowLevel_NeverReturnsTheOutOfBandCaptain_PromotesInstead()
+        public void PickChampion_LugianShapedFamilyAtLowLevel_ReturnsTheCaptain_ScaledToTheSlot()
         {
-            // The exact shape the owner reported: a role-1 "Captain Keeson" at level 300, and a level-50
-            // audience whose role-0 members are level 40-50. The old fallback ("highest role-2 anywhere,
-            // else highest of ANY role") would have handed this audience the level-300 captain; the fix must
-            // promote a role-0 member from the band instead.
+            // The shape of the 2026-08 Captain Keeson report: a role-1 captain at level 300 and a level-50 audience. The old rule
+            // refused the captain and promoted a role-0 member. Owner ruling 2026-12-20: the crowd does not drive monster selection,
+            // so the captain is the champion; what keeps him fair is the scaling, which keys off the slot level the pick carries.
             var family = Family(
                 Member(300, 300, 1),   // "Captain Keeson"
                 Member(41, 41, 0),
                 Member(50, 50, 0));
 
-            var estimate = new AudienceEstimate(12, 50, 50);   // matches the reported incident: 12 level-50 players
+            var estimate = new AudienceEstimate(12, 50, 50);
 
             var pick = WorldEventRosterSelector.PickChampion(family, estimate);
 
-            Assert.AreNotEqual(300u, pick.Wcid, "the out-of-band level-300 captain must never be returned - this is the bug being fixed");
-            Assert.IsFalse(pick.IsNone, "a role-0 member must be promoted rather than declining the champion entirely");
-            Assert.IsTrue(pick.Wcid == 41 || pick.Wcid == 50, "the promoted champion must come from the in-family role-0 members");
-            Assert.IsTrue(pick.Synthetic);
+            Assert.AreEqual(300u, pick.Wcid);
+            Assert.IsFalse(pick.Synthetic);
+            Assert.AreEqual(50, pick.SlotLevel, "the champion is scaled against the audience's slot level");
+            Assert.AreEqual(0, pick.UpliftLevel, "a member above the slot is not uplifted");
         }
 
         [TestMethod]
-        public void PickChampion_NothingInBandAndNoRoleZeroMember_ReturnsNone()
+        public void PickChampion_NoRoleZeroMember_StillReturnsTheRoleOneMember_AndNamedBossesAreNeverChampions()
         {
-            // Role-1 only, out of band, and no role-0 member at all to promote - the champion must be
-            // declined entirely rather than reaching for the out-of-band role-1.
-            var family = Family(Member(2, 300, 1));
+            var roleOneOnly = Family(Member(2, 300, 1));
 
-            var pick = WorldEventRosterSelector.PickChampion(family, Estimate());
+            Assert.AreEqual(2u, WorldEventRosterSelector.PickChampion(roleOneOnly, Estimate()).Wcid);
 
-            Assert.IsTrue(pick.IsNone);
+            var namedBossOnly = Family(Member(9, 300, WorldEventRosterSelector.NamedBossRole));
+            var pick = WorldEventRosterSelector.PickChampion(namedBossOnly, Estimate());
+
+            Assert.IsTrue(pick.IsNone, "a named boss arrives only when the boss axis asks for it by id");
             Assert.AreEqual(0u, pick.Wcid);
         }
 
@@ -582,9 +596,10 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void PickWave_MixedAudience_DrawsTrashProportionallyToParticipantLevels()
+        public void PickWave_MixedAudience_SlotLevelsAreProportionalToParticipants_ButTheMemberDrawIsNot()
         {
-            // Nine level-50s and one level-275: trash band [50, 75] for 50, [275, 275] for 275.
+            // Nine level-50s and one level-275. Owner ruling 2026-12-20: the member drawn does not follow the level (the two role-0
+            // members split about evenly), while the SLOT level, which is what scales the monster, stays proportional to who is present.
             var levels = new List<int>();
             for (var i = 0; i < 9; i++)
                 levels.Add(50);
@@ -598,31 +613,37 @@ namespace ACE.Server.Tests
             var rng = new Random(12345);
             var countA = 0;
             var countB = 0;
+            var slotsAt275 = 0;
+            var slots = 0;
 
             for (var wave = 0; wave < 200; wave++)
             {
                 // waveIndex always 0 so the elite slot (index % 3 == 2) never fires.
-                var picked = WorldEventRosterSelector.PickWave(family, est, theme, 0, 0, rng).Trash;
+                var pick = WorldEventRosterSelector.PickWave(family, est, theme, 0, 0, rng);
 
-                foreach (var wcid in picked)
+                for (var i = 0; i < pick.Trash.Count; i++)
                 {
-                    if (wcid == 1)
+                    if (pick.Trash[i] == 1)
                         countA++;
-                    else if (wcid == 2)
+                    else if (pick.Trash[i] == 2)
                         countB++;
+
+                    slots++;
+
+                    if (pick.TrashSlotLevelAt(i) == 275)
+                        slotsAt275++;
                 }
             }
 
-            var total = countA + countB;
-            var shareB = (double)countB / total;
+            var shareB = (double)countB / (countA + countB);
+            var shareSlot275 = (double)slotsAt275 / slots;
 
-            Assert.IsTrue(shareB >= 0.06 && shareB <= 0.14,
-                $"expected the level-275 share to land near 10% (participant proportion), measured {shareB:P1} " +
-                $"({countB} of {total})");
+            Assert.IsTrue(shareB >= 0.45 && shareB <= 0.55, $"the level-275 member's draw share is about half, measured {shareB:P1}");
+            Assert.IsTrue(shareSlot275 >= 0.06 && shareSlot275 <= 0.14, $"slots scaled to level 275 are near 10% (participant proportion), measured {shareSlot275:P1}");
         }
 
         [TestMethod]
-        public void PickWave_UniformAudience_MatchesTheMedianBandExactly()
+        public void PickWave_UniformAudience_DrawsTheWholeRoster_AndReportsTheMedianBand()
         {
             var levels = new List<int>();
             for (var i = 0; i < 10; i++)
@@ -631,12 +652,11 @@ namespace ACE.Server.Tests
             var est = WorldEventRosterSelector.EstimateFromLevels(levels);
 
             var family = Family(Member(1, 100, 0), Member(2, 275, 0));
-            var theme = Theme(maxAlive: 1000, waveBase: 10, perParticipant: 0, cap: 10);
+            var theme = Theme(maxAlive: 1000, waveBase: 40, perParticipant: 0, cap: 40);
 
             var pick = WorldEventRosterSelector.PickWave(family, est, theme, 0, 0, new Random(1));
 
-            Assert.IsTrue(pick.Trash.Count > 0);
-            Assert.IsTrue(pick.Trash.All(w => w == 1), "a uniform level-100 audience must draw only the level-100 member");
+            CollectionAssert.AreEquivalent(new uint[] { 1, 2 }, pick.Trash.Distinct().ToList(), "a uniform level-100 audience still draws the level-275 member");
 
             var expectedBand = WorldEventRosterSelector.TrashBand(100);
             Assert.AreEqual(expectedBand.Low, pick.Band.Low);
@@ -644,17 +664,18 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void PickWave_ThreeArgEstimate_FallsBackToTheMedian()
+        public void PickWave_ThreeArgEstimate_FallsBackToTheMedianSlotLevel()
         {
             var est = Estimate(count: 4, median: 100, p90: 150);   // 3-arg constructor, empty Levels
 
             var family = Family(Member(1, 100, 0), Member(2, 275, 0));
-            var theme = Theme(maxAlive: 1000, waveBase: 10, perParticipant: 0, cap: 10);
+            var theme = Theme(maxAlive: 1000, waveBase: 40, perParticipant: 0, cap: 40);
 
-            var picked = WorldEventRosterSelector.PickWave(family, est, theme, 0, 0, new Random(1)).Trash;
+            var pick = WorldEventRosterSelector.PickWave(family, est, theme, 0, 0, new Random(1));
 
-            Assert.IsTrue(picked.Count > 0);
-            Assert.IsTrue(picked.All(w => w == 1), "an empty Levels list must fall back to the median every draw");
+            Assert.IsTrue(pick.Trash.Count > 0);
+            Assert.IsTrue(Enumerable.Range(0, pick.Trash.Count).All(i => pick.TrashSlotLevelAt(i) == 100), "an empty Levels list falls back to the median slot level every draw");
+            CollectionAssert.AreEquivalent(new uint[] { 1, 2 }, pick.Trash.Distinct().ToList(), "and the draw is the whole roster");
         }
 
         [TestMethod]
@@ -783,14 +804,14 @@ namespace ACE.Server.Tests
             {
                 WorldEventRosterSelector.DialSource = () => new BandDials(2.0, 5.0, 2.0, 5.0);
 
-                // 100 * 2.0 = 200; 100 * 5.0 = 500, clamped to MaxConsideredLevel 400.
+                // 100 * 2.0 = 200; 100 * 5.0 = 500, clamped to LegacyBandCeiling 400 (a level-100 slot is at or below 400).
                 var trash = WorldEventRosterSelector.TrashBand(100);
                 Assert.AreEqual(200, trash.Low);
-                Assert.AreEqual(WorldEventRosterSelector.MaxConsideredLevel, trash.High);
+                Assert.AreEqual(WorldEventRosterSelector.LegacyBandCeiling, trash.High);
 
                 var elite = WorldEventRosterSelector.EliteBand(100);
                 Assert.AreEqual(200, elite.Low);
-                Assert.AreEqual(WorldEventRosterSelector.MaxConsideredLevel, elite.High);
+                Assert.AreEqual(WorldEventRosterSelector.LegacyBandCeiling, elite.High);
             }
             finally
             {

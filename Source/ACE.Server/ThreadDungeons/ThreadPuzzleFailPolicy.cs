@@ -592,7 +592,7 @@ namespace ACE.Server.ThreadDungeons
 
             var session = player.Session;
             var key = ThreadPuzzleIpKey.For(session, config.Household);
-            var actor = new PuzzleActor(player.Guid.Full, player.Name, session?.AccountId ?? 0, session?.EndPointC2S?.Address?.ToString());
+            var actor = new PuzzleActor(player.Guid.Full, player.Name, session?.AccountId ?? 0, session?.ClientAddress?.ToString());
 
             var outcome = ThreadPuzzleFailPolicy.RecordScoredWrong(key, actor, run, DateTime.UtcNow, config, ThreadPuzzleFailPolicy.LedgerSource(), placement?.LogTag());
 

@@ -21,6 +21,14 @@ namespace ACE.Server.Entity
     /// this: a NoAttack creature never aggroes or retaliates, which is the whole reason the never-initiates rule
     /// exists. The window keeps a target dummy hit once from staying the owner's fight for the rest of the session.
     ///
+    /// SECOND EXCEPTION, a Thread encounter's enemy (<see cref="IsEncounterEnemyOfOwner"/>). The Defense and Gambler's Cache
+    /// waves wake their enemies themselves, at the nearest roster member, and a Defense enemy that outlives its player-first
+    /// window turns on the pillar. Neither is ever "engaged" by the AttackTarget rule for every pet: the enemy may be fighting
+    /// another member, or the pillar, so a never-initiates caster (which attacks only engaged monsters) stood by while the
+    /// enemy fought its owner's thread (Discord bug report 1577186849166860359, "Summons in threads"). An awake enemy of an
+    /// encounter of the run the owner belongs to counts as fighting the owner's side for the pet's own target picks
+    /// (<see cref="IsFightingOwnersSide"/>); the Tank's taunt pulse and the Echo wisps keep the plain AttackTarget rule.
+    ///
     /// THREADING. This runs on the pet's landblock tick and reads another object's state: the monster's
     /// AttackTarget field and, when that is a Pet, the pet's P_PetOwner field. Both are single reference
     /// reads (atomic in .NET) compared by reference only - no enchantment registry, no lock - so a monster
@@ -67,6 +75,44 @@ namespace ACE.Server.Entity
             // The lock-free record first, so a normal monster (no record) never reaches the locked Tolerance read; the
             // Tolerance re-check stays, so a creature whose NoAttack is lifted falls back to the AttackTarget rule at once.
             return monster.WasDamagedByOwner(owner.Guid.Full, now, NeverAttacksEngagementSeconds) && NeverAttacks(monster);
+        }
+
+        /// <summary>
+        /// What a never-initiates pet counts as "already in a fight with my side": <see cref="IsEngagedWithOwner(Creature, Player)"/>,
+        /// or an awake Thread encounter enemy of a run the owner is rostered on (<see cref="IsEncounterEnemyOfOwner"/>). Every pet
+        /// target decision (the nearest pick, the assist pick, a caster's enemy list, the cast-time recheck) asks this one question.
+        /// </summary>
+        public static bool IsFightingOwnersSide(Creature monster, Player owner)
+            => IsEngagedWithOwner(monster, owner) || IsEncounterEnemyOfOwner(monster, owner);
+
+        /// <summary>
+        /// A creature an active Thread encounter (Defense, Gambler's Cache, ...) placed in the owner's run
+        /// (Creature.P_ThreadEncounter), awake, whose run has the owner on its roster. The encounter itself woke it, so helping
+        /// against it never starts a fight; it may be aimed at another member or the pillar, which is why AttackTarget is not asked.
+        /// An idle one does not count (a shrine guardian waits to be pulled; a wave enemy is woken again within a second). Reads only
+        /// single references and the roster's immutable-after-construction map, so it is safe across landblock groups.
+        /// </summary>
+        public static bool IsEncounterEnemyOfOwner(Creature monster, Player owner)
+        {
+            // the cheap reject first: an ordinary monster has no encounter, so it never reads the owner or the run
+            if (monster == null || owner == null || monster is Player || monster.P_ThreadEncounter == null)
+                return false;
+
+            return IsEncounterEnemyOf(monster, owner.Guid.Full);
+        }
+
+        /// <summary><see cref="IsEncounterEnemyOfOwner"/> over the owner's guid (tests, which cannot build a Player).</summary>
+        internal static bool IsEncounterEnemyOf(Creature monster, uint ownerGuid)
+        {
+            if (monster == null || monster.IsDead || monster.IsDestroyed || monster.P_ThreadEncounter == null)
+                return false;
+
+            if (monster.MonsterState != Creature.State.Awake)
+                return false;
+
+            var run = monster.P_DungeonRun;
+
+            return run != null && run.IsRosterMember(ownerGuid);
         }
 
         /// <summary>
@@ -117,7 +163,7 @@ namespace ACE.Server.Entity
         /// so it lets go of a monster that has turned on another player, gone home, or fallen asleep.
         /// </summary>
         public static bool HoldsCurrentTarget(bool neverInitiates, Creature current, Player owner) =>
-            !neverInitiates || IsEngagedWithOwner(current, owner);
+            !neverInitiates || IsFightingOwnersSide(current, owner);
 
         /// <summary>
         /// The Tank pulse's per-monster rule, pure: a living, awake, non-player, non-pet monster engaged with

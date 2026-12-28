@@ -87,6 +87,13 @@ namespace ACE.Server.WorldObjects
         public DateTime LastJumpTime;
 
         public ACE.Entity.Position LastGroundPos;
+
+        /// <summary>
+        /// The last position the client reported with its contact flag set (standing on something) and UpdatePlayerPosition
+        /// accepted, with the time (a copy, never the live Location). Unlike <see cref="LastGroundPos"/> it comes from both
+        /// position reports and passed the movement checks. Test Your Might Jump reads it for the highest platform stood on.
+        /// </summary>
+        public ACE.Server.TestYourMight.StoodReport LastStood;
         public ACE.Entity.Position SnapPos;
 
         public ConfirmationManager ConfirmationManager;
@@ -507,6 +514,14 @@ namespace ACE.Server.WorldObjects
             {
                 if (creature.Tolerance.HasFlag(Tolerance.Appraise))
                 {
+                    // WaffleACE fork, World Events Battle: a boss in its opening duel is not drawn off its rival by an appraisal.
+                    if (ACE.Server.WorldEvents.WorldEventHooks.KeepsBattleDuelLock(creature, this))
+                        return;
+
+                    // WaffleACE fork, World Events Battle: an army creature in its opening seconds is not drawn off the other army.
+                    if (ACE.Server.WorldEvents.WorldEventHooks.KeepsBattleArmyFirstLock(creature, this))
+                        return;
+
                     creature.AttackTarget = this;
                     creature.WakeUp();
                 }
@@ -649,8 +664,10 @@ namespace ACE.Server.WorldObjects
         /// Set when the first-login welcome popup was withheld because this character was routed
         /// through the Loom: the popup tells them to go and speak to the Society Greeter, who is in
         /// the training hall, so it is replayed when the DreamWeave sets them down there.
-        /// Session-scoped on purpose - if they log out inside the Loom they are resumed into it, and
-        /// WorldManager sets this again on that login (keyed on the Loom route, not TotalLogins).
+        /// Session-scoped on purpose - if they log out inside the Loom and the loom_opening_scene setting
+        /// is on, they are resumed into it and WorldManager sets this again on that login (keyed on the
+        /// Loom route, not TotalLogins). With the setting off they are set down in the hall and sent the
+        /// welcome straight away instead.
         /// </summary>
         public bool DeferredWelcomePopup;
 
@@ -698,6 +715,9 @@ namespace ACE.Server.WorldObjects
 
             // paced teleport flush deletes still waiting are dropped, never sent (teleport_flush_delete_pacing)
             DiscardTeleportDeletes();
+
+            // /test navto: a test navigation target never outlives the session.
+            AutoTestOnLogOut();
 
             IsBusy = true;
             IsLoggingOut = true;
@@ -771,6 +791,9 @@ namespace ACE.Server.WorldObjects
 
             // Hunter's Echo (Archer T3): holds no pet slot, so it is not covered above
             EndHuntersEcho("ownerlogout");
+
+            // Fighting Mules: the combat mule holds no pet slot either; it ends with its owner, and its level progress is written out
+            QueueEndCombatMule("ownerlogout");
 
             // Echo Cast wisps (Archmage T3): plain bodies, no pet slot
             EndAllEchoWisps("ownerlogout");
@@ -909,6 +932,11 @@ namespace ACE.Server.WorldObjects
         private void FinalizeLogout()
         {
             PlayerManager.RemovePlayerFromFinalLogoffQueue(this);
+
+            // Before the landblock removal: SendFinalLogOffMessages sends the character list as soon as CurrentLandblock
+            // is null, and a web client can ask for summaries right after. Never throws.
+            RecordWebLookSnapshot("logout");
+
             CurrentLandblock?.RemoveWorldObject(Guid, false);
             SetPropertiesAtLogOut();
             SavePlayerToDatabase();

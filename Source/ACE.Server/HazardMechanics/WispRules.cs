@@ -78,8 +78,15 @@ namespace ACE.Server.HazardMechanics
     ///   steps         0 (auto) 0..40      sweep steps; auto = enough to tile the region depth with pillar_radius bands
     ///   ring_radius   half the inscribed radius   0.5..200
     ///   cx, cy        the region centre   centre of ring and diagonal (must be inside the region)
+    ///   origins       (none)   x/y,x/y,...  where the wisps SPAWN: these points (landblock-local metres, each inside the region), dealt
+    ///                                     round-robin (wisp i at origin i mod count), instead of spread round the region edge. A point
+    ///                                     with no cell at wisp height is skipped. The formations are unchanged (a Drift Curator's turrets)
     ///   mixed_pool    (none)   comma list of row|column|diagonal|ring|sweep|scatter   restricts the patterns "mixed" picks from (the usual fit checks still apply); Validate refuses an unknown name, "mixed", or a list that leaves no pattern that fits
     ///   scatter_cover 0.5      0.1..0.8   scatter: at most this fraction of the usable area is covered by pillars
+    ///   scatter_bias  0        0..1       scatter: the chance, per spot tried, that it is drawn near a CURRENT player position (within one MinSpacing of a player
+    ///                                     in the region, drawn from the run's rng) instead of anywhere in the area. Re-read at each cycle's plan, so there is no
+    ///                                     follow and no memory between cycles; MinGap, scatter_cover, edge_inset and the hold telegraph all still apply. Only players
+    ///                                     the host's level gate lets through count (IWispPort.FollowCandidates). 0 = off, byte-for-byte the unbiased scatter
     ///   wisp_clear    max(0.5, 0.48 x scale)  0..3  how far a blocked wisp stands back from a solid
     ///   wisp_wcid     1006950               the wisp weenie
     ///   script        0x33001028            the pillar effect
@@ -98,6 +105,7 @@ namespace ACE.Server.HazardMechanics
         public const double DefaultPillarRadius = 2.0;
         public const int DefaultCycles = 8;
         public const double DefaultScatterCover = 0.5;
+        public const double DefaultScatterBias = 0.0;
 
         /// <summary>The shared escape_speed assumption (<see cref="HazardDefaults.EscapeSpeed"/>), the very constant the balls use.</summary>
         public const double DefaultEscapeSpeed = HazardDefaults.EscapeSpeed;
@@ -183,6 +191,12 @@ namespace ACE.Server.HazardMechanics
         public float? CentreY { get; private init; }
         public double ScatterCover { get; private init; }
 
+        /// <summary>args "scatter_bias", default 0 (off), clamped 0..1: the per-spot chance a scatter spot is drawn near a current player (<see cref="WispFormations.Scatter"/>).</summary>
+        public double ScatterBias { get; private init; }
+
+        /// <summary>args "origins" (x/y,x/y,...): the spawn points of the squad, round-robin (WispFormations.SpawnPointsFrom). Null = the region edge, as before.</summary>
+        public IReadOnlyList<Vector2> Origins { get; private init; }
+
         /// <summary>args "mixed_pool", a comma list of pattern names: the only patterns "mixed" may pick (intersected with the ones that fit). Null = unrestricted. Names are lower-cased and de-duplicated; they are checked by <see cref="WispRules.Validate"/>.</summary>
         public IReadOnlyList<string> MixedPool { get; private init; }
 
@@ -251,7 +265,9 @@ namespace ACE.Server.HazardMechanics
                 CentreX = a.Has("cx") ? (float)a.GetDouble("cx", 0.0, -1e6, 1e6) : (float?)null,
                 CentreY = a.Has("cy") ? (float)a.GetDouble("cy", 0.0, -1e6, 1e6) : (float?)null,
                 ScatterCover = a.GetDouble("scatter_cover", DefaultScatterCover, 0.1, 0.8),
+                ScatterBias = a.GetDouble("scatter_bias", DefaultScatterBias, 0.0, 1.0),
                 MixedPool = ParsePool(a.GetString("mixed_pool")),
+                Origins = ParseOrigins(a.GetString("origins"), out _),
                 WispClear = (float)a.GetDouble("wisp_clear", Math.Max(0.5, HazardDefaults.WispRadiusAtScale1 * scale), 0.0, 3.0),
                 WispWcid = (uint)a.GetInt("wisp_wcid", (int)HazardDefaults.EmberWispWcid, 1, int.MaxValue),
                 Script = HazardToolRoutes.ParseScript(a.GetString("script"), HazardDefaults.PillarScript),
@@ -303,7 +319,9 @@ namespace ACE.Server.HazardMechanics
                 CentreX = CentreX,
                 CentreY = CentreY,
                 ScatterCover = ScatterCover,
+                ScatterBias = ScatterBias,
                 MixedPool = MixedPool,
+                Origins = Origins,
                 WispClear = WispClear,
                 WispWcid = WispWcid,
                 Script = Script,
@@ -330,6 +348,49 @@ namespace ACE.Server.HazardMechanics
             }
 
             return names;
+        }
+
+        /// <summary>
+        /// The points of an origins arg ("x/y,x/y,...", invariant culture, finite numbers), or null when the arg is absent. Null with
+        /// <paramref name="error"/> set when any entry is not two numbers, or the list is empty.
+        /// </summary>
+        internal static IReadOnlyList<Vector2> ParseOrigins(string raw, out string error)
+        {
+            error = null;
+
+            if (raw == null)
+                return null;
+
+            var points = new List<Vector2>();
+
+            foreach (var part in raw.Split(','))
+            {
+                var item = part.Trim();
+
+                if (item.Length == 0)
+                    continue;
+
+                var xy = item.Split('/');
+
+                if (xy.Length != 2
+                    || !float.TryParse(xy[0].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var x)
+                    || !float.TryParse(xy[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var y)
+                    || !float.IsFinite(x) || !float.IsFinite(y))
+                {
+                    error = $"origins='{raw}': '{item}' is not a point x/y (landblock-local metres)";
+                    return null;
+                }
+
+                points.Add(new Vector2(x, y));
+            }
+
+            if (points.Count == 0)
+            {
+                error = $"origins='{raw}' names no point; give x/y,x/y,... or leave origins out";
+                return null;
+            }
+
+            return points;
         }
 
         private static WispFire ParseFire(string text)
@@ -543,7 +604,7 @@ namespace ACE.Server.HazardMechanics
         internal static readonly string[] NumberKeys =
         {
             "scale", "move", "hold", "burst", "rest", "pillar_radius", "seq_gap", "sweep_move", "ring_radius", "cx", "cy",
-            "scatter_cover", "wisp_clear", HazardDefaults.EscapeSpeedKey, HazardDefaults.PlayerRadiusKey, HazardDefaults.EdgeInsetKey, HazardDefaults.PctKey,
+            "scatter_cover", "scatter_bias", "wisp_clear", HazardDefaults.EscapeSpeedKey, HazardDefaults.PlayerRadiusKey, HazardDefaults.EdgeInsetKey, HazardDefaults.PctKey,
             "move_end", "hold_end", "rest_end", "follow_lag", "ceiling_beam", "strike_delay", "beam_height",
         };
 
@@ -595,7 +656,7 @@ namespace ACE.Server.HazardMechanics
         ///   centre      (cx, cy) inside the region
         ///   run time    cycles x steps x (move + hold + burst + rest) &lt;= <see cref="WispSettings.MaxRunSeconds"/>, with the START
         ///               timings (the "_end" keys are not counted: a ramp towards slower timings can run past it)
-        ///   scatter     floor(scatter_cover x usable area / (pi x (pr + player_radius)^2)) >= 1
+        ///   scatter     floor(scatter_cover x usable area / (pi x (pr + player_radius)^2)) >= 1; scatter_bias parses as a number (clamped 0..1, never a refusal)
         ///   ring        ring_radius &lt;= distance from (cx, cy) to the nearest edge - edge_inset, and it holds >= min(n, 3) wisps
         ///               with g between neighbouring discs (spacing 2 x ring_radius x sin(pi / k) >= 2 x pr + g)
         ///   sweep       a line along the dir axis at least 2 x (2 x pr + g) long: one wisp plus the gap lane
@@ -716,6 +777,20 @@ namespace ACE.Server.HazardMechanics
                 return string.Format(inv,
                     "follow_lag={0:0.###} s is too short: it must be at least {1:0.###} s (0.5 + (pillar_radius {2:0.##} + player_radius {3:0.##}) / escape_speed {4:0.##}) for a player to react and run out of the follower's pillar; set hold_floor=0 to allow it",
                     s.FollowLag, floor, s.PillarRadius, s.PlayerRadius, s.EscapeSpeed);
+
+            if (args.Has("origins"))
+            {
+                var origins = WispSettings.ParseOrigins(args.GetString("origins"), out var originsError);
+
+                if (originsError != null)
+                    return originsError;
+
+                foreach (var o in origins)
+                {
+                    if (!region.Contains(o.X, o.Y))
+                        return string.Format(inv, "origin ({0:0.##}, {1:0.##}) is outside the region; every origin must be inside it ({2})", o.X, o.Y, region.Describe());
+                }
+            }
 
             var centre = s.CentreFor(region);
 

@@ -376,10 +376,13 @@ namespace ACE.Server.WorldObjects
 
                 // ---- strip own gear (synchronous once IsBusy is false - see TryStripForFacetSwitch) ----
 
+                // Snapshot for the client resync in FailAfterStart (same race as TrySwitchFacet: see ResyncFacetSharedItems).
+                var wornBeforeStrip = EquippedObjects.Keys.Select(g => g.Full).ToList();
+
                 if (!TryStripForFacetSwitch(out var stripRefusal))
                 {
                     PvpTemplateSettings.Log.Warn($"[PVPTEMPLATE] {Name} (0x{Guid.Full:X8}): strip failed entering template {definition.Key} for match {matchId}: {stripRefusal}");
-                    return FailAfterStart(matchId, "strip failed");
+                    return FailAfterStart(matchId, "strip failed", wornBeforeStrip);
                 }
 
                 // ---- issue and equip the kit ----
@@ -391,7 +394,7 @@ namespace ACE.Server.WorldObjects
                         if (!TryIssuePvpTemplateKitItem(kitItem, weenies[kitItem.WeenieClassId], out var issueError))
                         {
                             PvpTemplateSettings.Log.Error($"[PVPTEMPLATE] {Name} (0x{Guid.Full:X8}): could not issue kit item wcid {kitItem.WeenieClassId} of template {definition.Key}: {issueError}");
-                            return FailAfterStart(matchId, "kit issue failed");
+                            return FailAfterStart(matchId, "kit issue failed", wornBeforeStrip);
                         }
                     }
 
@@ -421,7 +424,7 @@ namespace ACE.Server.WorldObjects
                     if (backstop.Survivors > 0)
                     {
                         PvpTemplateSettings.Log.Error($"[PVPTEMPLATE] {Name} (0x{Guid.Full:X8}): {backstop.Survivors} personal item(s) are still worn after the strip and the backstop entering template {definition.Key}; restoring.");
-                        return FailAfterStart(matchId, "personal gear still worn");
+                        return FailAfterStart(matchId, "personal gear still worn", wornBeforeStrip);
                     }
 
                     ChangesDetected = true;
@@ -430,7 +433,7 @@ namespace ACE.Server.WorldObjects
                 catch (Exception ex)
                 {
                     PvpTemplateSettings.Log.Error($"[PVPTEMPLATE] {Name} (0x{Guid.Full:X8}): finishing template {definition.Key} for match {matchId} threw; restoring.", ex);
-                    return FailAfterStart(matchId, "kit or buffs threw");
+                    return FailAfterStart(matchId, "kit or buffs threw", wornBeforeStrip);
                 }
             }
 
@@ -610,9 +613,26 @@ namespace ACE.Server.WorldObjects
             return PvpTemplateApplyResult.Fail(text, playerCaused: playerCaused, busy: busy);
         }
 
-        private PvpTemplateApplyResult FailAfterStart(Guid matchId, string why)
+        /// <param name="wornBeforeStrip">Worn guids snapshotted just before the strip, or null when no strip was attempted
+        /// (the build-write failure). A strip REFUSAL passes it too: the post-loop refusal in TryStripForFacetSwitch fires after
+        /// some items already moved and queued their PickupEvents. When set, gear worn both before the strip and after the
+        /// restore is re-sent to the client: the strip's PickupEvent (SmartboxQueue) otherwise lands after the restore's
+        /// wield messages (UIQueue) and the client forgets the item. See ResyncFacetSharedItems and TryEquipWithdrawnForFacet.
+        /// The success path needs no resync: kit items are new objects and nothing is re-equipped.</param>
+        private PvpTemplateApplyResult FailAfterStart(Guid matchId, string why, List<uint> wornBeforeStrip = null)
         {
-            var restored = RestorePvpTemplateNow($"apply failed for match {matchId}: {why}", silent: false, announce: false);
+            bool restored;
+
+            try
+            {
+                restored = RestorePvpTemplateNow($"apply failed for match {matchId}: {why}", silent: false, announce: false);
+            }
+            finally
+            {
+                if (wornBeforeStrip != null)
+                    ResyncFacetSharedItems(wornBeforeStrip);
+            }
+
             var still = IsPvpTemplated;
 
             var text = still ? PvpTemplateText.RestoreFailed : PvpTemplateText.ApplyFailedAfterStart;

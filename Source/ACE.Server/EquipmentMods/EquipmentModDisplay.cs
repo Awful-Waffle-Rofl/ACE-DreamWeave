@@ -4,6 +4,7 @@ using System.Linq;
 
 using ACE.Entity.Enum.Properties;
 using ACE.Server.ClassAbilities;
+using ACE.Server.Entity;
 using ACE.Server.WorldObjects;
 
 namespace ACE.Server.EquipmentMods
@@ -157,8 +158,10 @@ namespace ACE.Server.EquipmentMods
             if (item == null)
                 return lines;
 
+            var lockedId = DriftLock.LockedArmorMod(item)?.Id;
+
             foreach (var (definition, potency) in GetModsByName(item))
-                lines.Add($"- {Describe(definition, potency)} ({AbilityRequirement(definition)})");
+                lines.Add($"- {Describe(definition, potency)} ({AbilityRequirement(definition)}){(lockedId != null && definition.Id == lockedId.Value ? DriftLock.LockedSuffix : string.Empty)}");
 
             var capacity = item.GetProperty(PropertyInt.GearModCapacity) ?? 0;
 

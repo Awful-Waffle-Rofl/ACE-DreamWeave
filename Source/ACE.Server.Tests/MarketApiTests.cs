@@ -509,8 +509,7 @@ namespace ACE.Server.Tests
             Assert.AreEqual("timeout", json.GetProperty("error").GetString());
 
             // The point of the design: the client gave up, the WORK did not. It still lands.
-            await Task.Delay(800);
-            Assert.AreEqual(1, repo.Listings.Count,
+            Assert.IsTrue(WebCmd.WaitUntil(() => repo.Listings.Count == 1),
                 "on timeout the client gets 503 and the enqueued work still completes on its own");
         }
 
@@ -1075,7 +1074,7 @@ namespace ACE.Server.Tests
 
         /// <summary>
         /// has_hammer tells the web which materials a salvage_hammer order may name, without a second
-        /// route. Asserted as an exact set against SalvageForge.MaterialTable, and with Granite pinned
+        /// route. Asserted as an exact set against SalvageForge.MaterialTable, and with Pine pinned
         /// false: a flag that was always true would satisfy a bare "at least one is true" check.
         /// </summary>
         [TestMethod]
@@ -1091,9 +1090,9 @@ namespace ACE.Server.Tests
 
             CollectionAssert.AreEquivalent(SalvageForge.MaterialTable.Keys.Select(m => (int)m).ToList(), flagged);
 
-            var granite = json.GetProperty("materials").EnumerateArray()
-                              .Single(m => m.GetProperty("material_type").GetInt32() == (int)MaterialType.Granite);
-            Assert.IsFalse(granite.GetProperty("has_hammer").GetBoolean(), "Granite has a bag but no Hammer");
+            var pine = json.GetProperty("materials").EnumerateArray()
+                              .Single(m => m.GetProperty("material_type").GetInt32() == (int)MaterialType.Pine);
+            Assert.IsFalse(pine.GetProperty("has_hammer").GetBoolean(), "Pine has a bag but no Hammer");
         }
 
         /// <summary>
@@ -1151,7 +1150,7 @@ namespace ACE.Server.Tests
 
         /// <summary>
         /// The no-hammer refusal reaches the wire as its own code with a 400, distinct from
-        /// invalid_material. Granite is a real orderable material, so the web can tell "pick another
+        /// invalid_material. Pine is a real orderable material, so the web can tell "pick another
         /// material" from "order this one as bags instead".
         /// </summary>
         [TestMethod]
@@ -1159,7 +1158,7 @@ namespace ACE.Server.Tests
         {
             var token = await LoginAsync();
             var (status, json) = await Send(Request(HttpMethod.Post, "/v1/orders", bearer: token,
-                body: $"{{\"material_type\":{(int)MaterialType.Granite},\"kind\":\"salvage_hammer\",\"count\":2,\"price_mmd\":10,\"buyer_character_guid\":{CharacterGuid}}}"));
+                body: $"{{\"material_type\":{(int)MaterialType.Pine},\"kind\":\"salvage_hammer\",\"count\":2,\"price_mmd\":10,\"buyer_character_guid\":{CharacterGuid}}}"));
 
             Assert.AreEqual(HttpStatusCode.BadRequest, status);
             Assert.AreEqual("no_hammer_for_material", json.GetProperty("error").GetString());
@@ -1490,6 +1489,16 @@ namespace ACE.Server.Tests
         {
             // SheetMaxInFlight is 4: hold four directory requests inside the service, the fifth must be refused
             // by the route's own in-flight gate without reaching the service.
+            //
+            // The fake's gate blocks a thread-pool thread per held request (the service interface is synchronous), so
+            // four requests need four free workers at once. The pool starts only as many workers on demand as it has
+            // cores, then adds one at a time, so on a 2-core box the later held requests wait for thread injection:
+            // this test took 0.86 s there against 0.05 s with the minimum raised (same box, same code otherwise), and
+            // 4.3 s on a CI runner once (run 47231932678) against the 4 s per-test ceiling. The route itself answers in
+            // milliseconds. Give the pool enough workers up front, and put the setting back.
+            System.Threading.ThreadPool.GetMinThreads(out var minWorkers, out var minIo);
+            var raised = System.Threading.ThreadPool.SetMinThreads(Math.Max(minWorkers, 16), minIo);
+
             sheets.DirectoryGate = new System.Threading.ManualResetEventSlim(false);
             var held = new List<Task<(HttpStatusCode status, JsonElement json)>>();
 
@@ -1507,6 +1516,9 @@ namespace ACE.Server.Tests
             finally
             {
                 sheets.DirectoryGate.Set();
+
+                if (raised)
+                    System.Threading.ThreadPool.SetMinThreads(minWorkers, minIo);
             }
 
             foreach (var t in held)
@@ -1958,11 +1970,11 @@ namespace ACE.Server.Tests
             Enum.GetValues(typeof(MarketError)).Cast<MarketError>().Single(e => e != MarketError.None && MarketErrorCodes.ToCode(e) == code);
 
         [TestMethod]
-        [TestCategory("Slow")]
         public async Task AdminRun_CommandBusy_EnvelopeCarriesBusyCommand()
         {
-            var fixture = NewRunFixture(timeoutMs: 2000);
+            var fixture = NewRunFixture();
             var slow = fixture.Add("verify-slow", WebCommandBuckets.Web);
+            fixture.Dispatcher.CompletionWait = WebCmd.TimeoutOnceEntered(slow);
             slow.Gate = new System.Threading.ManualResetEventSlim(false);
             runGates.Add(slow.Gate);
             var ping = fixture.Add("ping", WebCommandBuckets.Web);

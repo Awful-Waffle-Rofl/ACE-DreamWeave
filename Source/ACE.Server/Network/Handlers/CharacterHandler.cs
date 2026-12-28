@@ -389,7 +389,7 @@ namespace ACE.Server.Network.Handlers
                 // the closest existing CharacterError to what actually happened.
                 session.SendCharacterError(CharacterError.EnterGameCharacterInWorld);
 
-                log.Info($"[IP limit] refused world entry for {character.Name} (account {session.Account}, household {householdKey}, address {session.EndPointC2S?.Address}) - the address is already at its in-world character limit ({maxFree} outside the mule landblocks, {maxFree + maxConfined} total).");
+                log.Info($"[IP limit] refused world entry for {character.Name} (account {session.Account}, household {householdKey}, address {session.ClientAddressText}) - the address is already at its in-world character limit ({maxFree} outside the mule landblocks, {maxFree + maxConfined} total).");
 
                 return false;
             }
@@ -405,7 +405,7 @@ namespace ACE.Server.Network.Handlers
 
                     evictee.Session.Network.EnqueueSend(new GameMessageSystemChat("You have been logged out because a higher level character from your network address has entered the world.", ChatMessageType.Broadcast));
 
-                    log.Info($"[IP limit] logging off {evictee.Name} (level {evictee.Level ?? 0}, account {evictee.Session.Account}, household {householdKey}, address {session.EndPointC2S?.Address}) because {character.Name} (level {offlinePlayer.Level ?? 0}, account {session.Account}) entered the world from the same address.");
+                    log.Info($"[IP limit] logging off {evictee.Name} (level {evictee.Level ?? 0}, account {evictee.Session.Account}, household {householdKey}, address {session.ClientAddressText}) because {character.Name} (level {offlinePlayer.Level ?? 0}, account {session.Account}) entered the world from the same address.");
 
                     // forceImmediate so a PK logout timer cannot stall the eviction. Session.LogOffPlayer, not
                     // Player.ForceLogoff - the latter is documented as system use only.
@@ -478,6 +478,9 @@ namespace ACE.Server.Network.Handlers
                     session.Network.EnqueueSend(new GameMessageCharacterList(session.Characters, session));
 
                     PlayerManager.HandlePlayerDelete(character.Id);
+
+                    // deleting a character never takes quest stamp milestone rewards away: keep its mark on the survivors
+                    Player.CarryQuestStampHighWaterOnDelete(session.AccountId, character.Id, Player.AccountStampFloor(session.Characters));
                 }
                 else
                     session.SendCharacterError(CharacterError.Delete);
@@ -532,7 +535,12 @@ namespace ACE.Server.Network.Handlers
                             name = "+" + name;
 
                         if (result)
+                        {
                             session.Network.EnqueueSend(new GameMessageCharacterRestore(guid, name, 0u));
+
+                            // a restored character counts toward its account's mule level cap again
+                            Player.MuleCapRosterChanged(session.AccountId);
+                        }
                         else
                             SendCharacterCreateResponse(session, CharacterGenerationVerificationResponse.Corrupt);
                     });

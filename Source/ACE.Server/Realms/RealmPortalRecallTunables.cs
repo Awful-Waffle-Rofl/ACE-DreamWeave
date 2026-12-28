@@ -29,9 +29,9 @@ namespace ACE.Server.Realms
         /// <summary>
         /// 23032 (portalmarketplace, the retail Marketplace portal) and 1001007 (the Drift Network's "The
         /// Marketplace of Dereth" return portal), plus 1008466 and 1008467 (the Hills Citadel and Lugian Excavations
-        /// entry portals, owner 2026-11-26).
+        /// entry portals, owner 2026-11-26), and 1009292 (the Drift Tusker Den entry portal).
         /// </summary>
-        public const string DefaultAllowlist = "23032,1001007,1008466,1008467";
+        public const string DefaultAllowlist = "23032,1001007,1008466,1008467,1009292";
 
         public static Func<IReadOnlySet<uint>> AllowlistSource = ReadFromProperties;
 

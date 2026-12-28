@@ -20,7 +20,7 @@ namespace ACE.Server.Tests.ThreadDungeons
     {
         private const int Samples = 200_000;
 
-        private static readonly uint[] SpecialGems = { 1007900, 1007901, 1008000 };
+        private static readonly uint[] SpecialGems = { 1007900, 1007901, 1008000, 1009355 };
 
         /// <summary>Salvaged Amethyst, Green Jade, Obsidian, Tourmaline (owner ruling 2026-11-10).</summary>
         private static readonly uint[] SalvagePool = { 21036, 21051, 21063, 21082 };
@@ -65,6 +65,9 @@ namespace ACE.Server.Tests.ThreadDungeons
             return counts;
         }
 
+        /// <summary>Total weight of the shipped table (Foolproof bags included), less <paramref name="excluded"/> weight that left the roll.</summary>
+        private static double TotalWeight(double excluded = 0) => Shipped().Entries.Sum(e => e.Weight) - excluded;
+
         private static double Rate(Dictionary<uint, int> counts, uint wcid, int n) => counts.TryGetValue(wcid, out var c) ? c / (double)n : 0.0;
 
         // ---- the shipped table ------------------------------------------------------------------------------------
@@ -74,7 +77,7 @@ namespace ACE.Server.Tests.ThreadDungeons
         {
             var table = Shipped();
 
-            CollectionAssert.AreEqual(new[] { "mantle_gem", "amplifier_gem", "aspect_gem", "pattern", "trade_note_250k", "diamond_scarab", "promissory_note", "salvage_bags", "fiber" }
+            CollectionAssert.AreEqual(new[] { "mantle_gem", "amplifier_gem", "aspect_gem", "mule_xp_gem", "pattern", "trade_note_250k", "promissory_note", "salvage_bags", "fiber" }
                     .Concat(ACE.Server.ThreadDungeons.FoolproofSalvage.Wcids.Select(w => "foolproof_" + w)).ToList(),
                 table.Entries.Select(e => e.Id).ToList());
 
@@ -86,7 +89,7 @@ namespace ACE.Server.Tests.ThreadDungeons
                 Assert.AreEqual(1, entry.Wcids.Count);
             }
 
-            // Owner rulings 2026-11-11: a Pattern is a 3% special; the other five (a Fiber added) split the remaining 82%.
+            // Owner rulings 2026-11-11: a Pattern is a 3% special; the other four (a Fiber added, no Diamond Scarab) hold 16.4 each.
             var pattern = table.Entries.Single(e => e.Id == "pattern");
             Assert.IsTrue(pattern.IsPattern);
             Assert.AreEqual(3.0, pattern.Weight);
@@ -102,15 +105,14 @@ namespace ACE.Server.Tests.ThreadDungeons
             Assert.IsTrue(foolproof.All(e => e.Weight == 0.0721 && e.Qty == 1 && e.Wcids.Count == 1), "Foolproof salvage: 14 single bags, about 1% together");
 
             var others = table.Entries.Where(e => !e.Wcids.Any(w => SpecialGems.Contains(w)) && !e.IsPattern && !foolproof.Contains(e)).ToList();
-            Assert.AreEqual(5, others.Count);
-            Assert.IsTrue(others.All(e => e.Weight == 16.4), "the remaining 82% is split equally over the other five");
-            Assert.AreEqual(100.0, table.Entries.Where(e => !foolproof.Contains(e)).Sum(e => e.Weight), 1e-9, "the original entries are percents of a full table");
+            Assert.AreEqual(4, others.Count);
+            Assert.IsTrue(others.All(e => e.Weight == 16.4), "each of the other four weighs 16.4");
+            Assert.AreEqual(88.6, table.Entries.Where(e => !foolproof.Contains(e)).Sum(e => e.Weight), 1e-9, "four gems (20) + Pattern (3) + four others (65.6); the Diamond Scarab entry is gone, weights are relative");
             Assert.AreEqual(1.01, foolproof.Sum(e => e.Weight), 0.001, "the Foolproof bags add about 1% on top");
 
             Assert.AreEqual(5, table.Entries.Single(e => e.Id == "trade_note_250k").Qty);
             CollectionAssert.AreEqual(new uint[] { 20630 }, table.Entries.Single(e => e.Id == "trade_note_250k").Wcids.ToList());
-            Assert.AreEqual(5, table.Entries.Single(e => e.Id == "diamond_scarab").Qty);
-            CollectionAssert.AreEqual(new uint[] { 7299 }, table.Entries.Single(e => e.Id == "diamond_scarab").Wcids.ToList());
+            Assert.IsFalse(table.Entries.Any(e => e.Id == "diamond_scarab" || e.Wcids.Any(w => w == 7299)), "the Diamond Scarab is not a prize");
             Assert.AreEqual(5, table.Entries.Single(e => e.Id == "promissory_note").Qty);
             CollectionAssert.AreEqual(new uint[] { 43901 }, table.Entries.Single(e => e.Id == "promissory_note").Wcids.ToList());
 
@@ -129,24 +131,26 @@ namespace ACE.Server.Tests.ThreadDungeons
         // ---- the roll ---------------------------------------------------------------------------------------------
 
         [TestMethod]
-        public void Each_special_gem_rolls_at_five_percent()
+        public void Each_entry_rolls_at_its_weight_share()
         {
             var counts = Tally(Shipped().Entries, _ => true, seed: 20261109, n: Samples);
+            var total = TotalWeight(); // the Tally pool is the whole shipped table, Foolproof bags included
 
             foreach (var gem in SpecialGems)
             {
                 var rate = Rate(counts, gem, Samples);
-                Assert.AreEqual(0.05, rate, 0.002, $"special gem {gem} rolled at {rate:P3}");
+                Assert.AreEqual(5.0 / total, rate, 0.002, $"special gem {gem} rolled at {rate:P3}");
             }
 
-            Assert.AreEqual(0.03, Rate(counts, PatternWcid, Samples), 0.002, "the Pattern");
+            Assert.AreEqual(3.0 / total, Rate(counts, PatternWcid, Samples), 0.002, "the Pattern");
 
-            foreach (var wcid in new uint[] { 20630, 7299, 43901, FiberWcid })
-                Assert.AreEqual(0.164, Rate(counts, wcid, Samples), 0.004, $"wcid {wcid}");
+            foreach (var wcid in new uint[] { 20630, 43901, FiberWcid })
+                Assert.AreEqual(16.4 / total, Rate(counts, wcid, Samples), 0.004, $"wcid {wcid}");
+            Assert.AreEqual(0.0, Rate(counts, 7299, Samples), "no Diamond Scarab");
 
             // Tally keys a pick by its FIRST wcid, so the salvage entry's rate is the sum over its pool.
             var salvageRate = SalvagePool.Sum(w => Rate(counts, w, Samples));
-            Assert.AreEqual(0.164, salvageRate, 0.004, "the salvage entry as a whole");
+            Assert.AreEqual(16.4 / total, salvageRate, 0.004, "the salvage entry as a whole");
         }
 
         [TestMethod]
@@ -164,13 +168,14 @@ namespace ACE.Server.Tests.ThreadDungeons
             CollectionAssert.IsSubsetOf(new uint[] { 1008000, 21051 }, missing.Distinct().ToList(), "each missing wcid is reported");
             Assert.IsFalse(missing.Any(w => w != 1008000 && w != 21051), "only missing wcids are reported");
 
-            // With one gem gone, 95 of weight is left: each remaining gem is 5/95, each other entry 16.4/95.
-            Assert.AreEqual(5.0 / 95.0, Rate(counts, 1007900, Samples), 0.002, "mantle renormalised");
-            Assert.AreEqual(5.0 / 95.0, Rate(counts, 1007901, Samples), 0.002, "amplifier renormalised");
-            Assert.AreEqual(16.4 / 95.0, Rate(counts, 20630, Samples), 0.004, "trade notes renormalised");
+            // With one gem gone (5 of weight) the rest renormalise over what is left.
+            var left = TotalWeight(5.0);
+            Assert.AreEqual(5.0 / left, Rate(counts, 1007900, Samples), 0.002, "mantle renormalised");
+            Assert.AreEqual(5.0 / left, Rate(counts, 1007901, Samples), 0.002, "amplifier renormalised");
+            Assert.AreEqual(16.4 / left, Rate(counts, 20630, Samples), 0.004, "trade notes renormalised");
 
             var salvageRate = SalvagePool.Sum(w => Rate(counts, w, Samples));
-            Assert.AreEqual(16.4 / 95.0, salvageRate, 0.004, "the salvage entry keeps its full weight while any bag exists");
+            Assert.AreEqual(16.4 / left, salvageRate, 0.004, "the salvage entry keeps its full weight while any bag exists");
         }
 
         // ---- the Knots entries (owner rulings 2026-11-11) ----------------------------------------------------------
@@ -181,8 +186,9 @@ namespace ACE.Server.Tests.ThreadDungeons
             var counts = Tally(Shipped().Entries, _ => true, seed: 31, n: Samples, fiberLevel: null);
 
             Assert.AreEqual(0.0, Rate(counts, FiberWcid, Samples), "no level, no Fiber");
-            Assert.AreEqual(5.0 / 83.6, Rate(counts, 1007900, Samples), 0.002, "a gem renormalised over the 83.6 left");
-            Assert.AreEqual(16.4 / 83.6, Rate(counts, 20630, Samples), 0.004);
+            var left = TotalWeight(16.4);
+            Assert.AreEqual(5.0 / left, Rate(counts, 1007900, Samples), 0.002, "a gem renormalised over what is left");
+            Assert.AreEqual(16.4 / left, Rate(counts, 20630, Samples), 0.004);
 
             Assert.AreEqual(0, Tally(Shipped().Entries, _ => true, seed: 31, n: 2000, fiberLevel: 0).GetValueOrDefault(FiberWcid), "a level of 0 is no level");
         }
@@ -193,8 +199,8 @@ namespace ACE.Server.Tests.ThreadDungeons
             var counts = Tally(Shipped().Entries, _ => true, seed: 32, n: Samples, patternPool: Array.Empty<ACE.Server.Knots.PinnacleDef>());
 
             Assert.AreEqual(0.0, Rate(counts, PatternWcid, Samples), "no pinnacle the Knots drop could roll, no Pattern");
-            Assert.AreEqual(5.0 / 97.0, Rate(counts, 1007900, Samples), 0.002);
-            Assert.AreEqual(16.4 / 97.0, Rate(counts, FiberWcid, Samples), 0.004);
+            Assert.AreEqual(5.0 / TotalWeight(3.0), Rate(counts, 1007900, Samples), 0.002);
+            Assert.AreEqual(16.4 / TotalWeight(3.0), Rate(counts, FiberWcid, Samples), 0.004);
 
             // A missing Pattern weenie is the ordinary missing-wcid path.
             var missing = new List<uint>();
@@ -335,12 +341,12 @@ namespace ACE.Server.Tests.ThreadDungeons
                 Assert.IsNull(ThreadEncounterPrize.KnotsInputs(KnotsRun(spawned: 0)).FiberLevel, "nothing spawned");
                 Assert.IsNull(ThreadEncounterPrize.KnotsInputs(null).FiberLevel);
 
-                // With the gate closed the roll renormalises over the other seven entries.
+                // With the gate closed the roll renormalises over the remaining entries.
                 var closed = ThreadEncounterPrize.KnotsInputs(KnotsRun(pooled: false));
                 var counts = Tally(Shipped().Entries, _ => true, seed: 41, n: Samples, fiberLevel: closed.FiberLevel, patternPool: closed.PatternPool);
                 Assert.AreEqual(0.0, Rate(counts, FiberWcid, Samples));
                 Assert.AreEqual(0.0, Rate(counts, PatternWcid, Samples));
-                Assert.AreEqual(5.0 / 80.6, Rate(counts, 1007900, Samples), 0.002);
+                Assert.AreEqual(5.0 / TotalWeight(16.4 + 3.0), Rate(counts, 1007900, Samples), 0.002);
             }
             finally
             {
@@ -726,20 +732,23 @@ namespace ACE.Server.Tests.ThreadDungeons
             var src = PooledLootSourceText.Read("Source/ACE.Server/ThreadDungeons/DefenseEncounterType.cs");
             var hook = PooledLootSourceText.MethodBody(src, "internal static void OnDefenseSucceeded(ThreadEncounterInstance instance, DefenseOutcome outcome)");
 
-            StringAssert.Contains(hook, "foreach (var winner in ThreadRunPresence.OnlineMembersInside(run))");
-            StringAssert.Contains(hook, "ThreadEncounterPrize.Grant(run, winner, KindName)");
+            StringAssert.Contains(hook, "ThreadEncounterPrize.GrantRolls(instance, MembersInside(run), rolls, winner => GrantPrize(run, winner, KindName))");
+            StringAssert.Contains(src, "internal static Func<ThreadDungeonRun, List<Player>> MembersInside = run => ThreadRunPresence.OnlineMembersInside(run);");
+            StringAssert.Contains(src, "internal static Func<ThreadDungeonRun, Player, string, bool> GrantPrize = ThreadEncounterPrize.Grant;");
 
             var finish = PooledLootSourceText.MethodBody(src, "private static void Finish(ThreadEncounterInstance instance, DefenseState state, ACE.Server.Entity.Landblock landblock, DefenseOutcome outcome, int enemiesLeft)");
             StringAssert.Contains(finish, "if (outcome != DefenseOutcome.Failure)\n                OnDefenseSucceeded(instance, outcome);", "only a win (success or timeout) reaches the hook");
         }
 
         [TestMethod]
-        public void The_jump_finisher_gets_one_prize()
+        public void The_jump_finisher_gets_prizeRolls_rolls_default_one()
         {
             var src = PooledLootSourceText.Read("Source/ACE.Server/ThreadDungeons/JumpEncounterType.cs");
             var hook = PooledLootSourceText.MethodBody(src, "public static void OnCourseCompleted(ThreadEncounterInstance instance, Player player)");
 
-            StringAssert.Contains(hook, "ThreadEncounterPrize.Grant(instance.Run, player, KindName);");
+            StringAssert.Contains(hook, "PayFinisher(instance, player);");
+            StringAssert.Contains(src, "ThreadEncounterPrize.GrantRolls(instance, new[] { player }, rolls, p => GrantPrize(instance.Run, p, KindName))");
+            StringAssert.Contains(src, "internal static Func<ThreadDungeonRun, Player, string, bool> GrantPrize = ThreadEncounterPrize.Grant;");
 
             // Called from the Finished branch only, which the finisher set latches once per player.
             var ring = PooledLootSourceText.MethodBody(src, "internal static JumpGoalOutcome RingGoal(ThreadEncounterInstance instance, JumpState state, uint guid, string name, bool userInside, DateTime utcNow,");

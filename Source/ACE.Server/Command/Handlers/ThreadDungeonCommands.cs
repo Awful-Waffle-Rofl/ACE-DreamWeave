@@ -19,7 +19,7 @@ namespace ACE.Server.Command.Handlers
     /// </summary>
     public static class ThreadDungeonCommands
     {
-        private const string Usage = "/dd status | list | give <level> <tier> <modCount> [dungeon|any] [family|any] [entries] [player] | end [0xInstance] | reload | guide <player> [show|reset|set N] | encounter list|place <kind>";
+        private const string Usage = "/dd status | list | give <level> <tier> <modCount> [dungeon|any] [family|any] [entries] [player] | end [0xInstance] | reload | guide <player> [show|reset|set N] | encounter list|place <kind|id>";
 
         [CommandHandler("dd", AccessLevel.Player, CommandHandlerFlag.RequiresWorld, 0, "Threads: status, and admin controls", Usage)]
         public static void HandleDd(Session session, params string[] parameters)
@@ -132,14 +132,14 @@ namespace ACE.Server.Command.Handlers
                     return;
 
                 case "place":
-                    if (a.Length < 2) { Reply(session, "/dd encounter place <kind>"); return; }
+                    if (a.Length < 2) { Reply(session, "/dd encounter place <kind|id>"); return; }
                     var loc = player.Location;
                     ThreadEncounterPass.TryForcePlace(run, a[1], loc.Cell, new System.Numerics.Vector3(loc.PositionX, loc.PositionY, loc.PositionZ), out var message);
                     Reply(session, message);
                     return;
 
                 default:
-                    Reply(session, "/dd encounter list | place <kind>");
+                    Reply(session, "/dd encounter list | place <kind|id>");
                     return;
             }
         }
@@ -168,6 +168,13 @@ namespace ACE.Server.Command.Handlers
                     sb.AppendLine($"  {drop}");
             }
 
+            // Encounter Lures: the run's Lure (honoured or returned) and how it resolved.
+            var lure = run.LureRecord;
+            var lureTag = run.Lure ?? run.LureReturned;
+
+            if (lure != null && lureTag != null)
+                sb.AppendLine($"Lure: {lureTag.Format()} {lure.Outcome} {lure.Row ?? "-"} ({lure.Why ?? "-"}); prize rolls paid {lure.PrizeRollsPaid}");
+
             var placed = run.PlacedEncounters;
             var granted = run.GrantedBoonKinds;
             sb.AppendLine($"Placed: {placed.Count}. Bonus kills: {run.BonusKills}. Blessings granted: {(granted.Count == 0 ? "none" : string.Join(",", granted))}.");
@@ -187,7 +194,7 @@ namespace ACE.Server.Command.Handlers
             var player = session.Player;
             var run = ThreadDungeonManager.GetRunForMember(player.Guid.Full, player.Location.Instance);
             if (run == null) { Reply(session, "You have no dungeon open."); return; }
-            var left = run.ExpiresUtc - DateTime.UtcNow;
+            var left = run.DisplayExpiresUtc(DateTime.UtcNow) - DateTime.UtcNow;
             Reply(session, $"{run.Dungeon.Name}: {run.State}, trash={run.TrashKilled}/{run.TrashSpawned} (need {run.ClearTarget}), boss {(run.BossKilled ? "slain" : run.BossSpawned ? "alive" : "none")}, progress={run.ClearProgress:P0}/{run.ClearFraction:P0}, closes in {Math.Max(0, (int)left.TotalMinutes)} min.");
 
             // Thread Shrine blessings this player holds in this run, one line each.
@@ -205,7 +212,7 @@ namespace ACE.Server.Command.Handlers
             if (runs.Count == 0) { Reply(session, "No live runs."); return; }
             var sb = new StringBuilder();
             foreach (var r in runs)
-                sb.AppendLine($"0x{r.Instance:X8} {r.Dungeon.Id} owner={r.OwnerName} roster={r.Group.RosterSize} {r.State} trash={r.TrashKilled}/{r.TrashSpawned} (need {r.ClearTarget}) boss={(r.BossKilled ? "dead" : r.BossSpawned ? "alive" : "none")} progress={r.ClearProgress:P0}/{r.ClearFraction:P0} bonus_kills={r.BonusKills} expires={r.ExpiresUtc:HH:mm}Z");
+                sb.AppendLine($"0x{r.Instance:X8} {r.Dungeon.Id} owner={r.OwnerName} roster={r.Group.RosterSize} {r.State} trash={r.TrashKilled}/{r.TrashSpawned} (need {r.ClearTarget}) boss={(r.BossKilled ? "dead" : r.BossSpawned ? "alive" : "none")} progress={r.ClearProgress:P0}/{r.ClearFraction:P0} bonus_kills={r.BonusKills} expires={r.DisplayExpiresUtc(DateTime.UtcNow):HH:mm}Z");
             Reply(session, sb.ToString().TrimEnd());
         }
 

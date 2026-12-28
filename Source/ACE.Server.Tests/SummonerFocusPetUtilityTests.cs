@@ -414,7 +414,7 @@ namespace ACE.Server.Tests
         {
             var src = System.IO.File.ReadAllText(System.IO.Path.Combine(ClassAbilityAffinityDeclarationTests.RepoRoot(), "Source", "ACE.Server", "WorldObjects", "Creature_Death.cs")).Replace("\r\n", "\n");
 
-            StringAssert.Contains(src, "            else if (ResolveWeaponModPetOwner(lastDamager) is Player petOwner)\n                petOwner.EnqueueAction(new ActionEventDelegate(() => petOwner.ApplyWeaponModPetKill(this)));\n");
+            StringAssert.Contains(src, "            else if (ResolveWeaponModPetOwner(lastDamager) is Player petOwner)\n            {\n                petOwner.EnqueueAction(new ActionEventDelegate(() => petOwner.ApplyWeaponModPetKill(this)));\n");
             StringAssert.Contains(src, "\n            SummonerFocus.EnqueuePetKillUtility(lastDamager?.TryGetAttacker(), this);\n");
         }
     }

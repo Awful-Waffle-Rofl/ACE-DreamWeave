@@ -275,6 +275,9 @@ namespace ACE.Server.Command.Web
         private readonly IWebCommandWorld world;
         private readonly Func<long> monotonicMs;
         private readonly int runTimeoutMs;
+
+        /// <summary>Test seam: how Await waits for a run to finish; true means it finished inside the timeout. Production always uses the timed Wait.</summary>
+        internal Func<System.Threading.Tasks.Task, int, bool> CompletionWait = (task, ms) => task.Wait(ms);
         private readonly WebCommandWorker worker;
         private readonly ConcurrentDictionary<uint, RunSlot> accountSlots = new ConcurrentDictionary<uint, RunSlot>();
 
@@ -752,7 +755,7 @@ namespace ACE.Server.Command.Web
         {
             RunResult result = null;
 
-            if (run.Completion.Task.Wait(runTimeoutMs))
+            if (CompletionWait(run.Completion.Task, runTimeoutMs))
             {
                 // Completed with no result means the executing side failed without recording one: it did
                 // not reach Invoke, so it is a refusal, never a "timeout, ran" answer.

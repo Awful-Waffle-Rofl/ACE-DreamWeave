@@ -22,6 +22,7 @@ using ACE.Entity.Models;
 using ACE.Server.Entity.Actions;
 using ACE.Server.Factories;
 using ACE.Server.Managers;
+using ACE.Server.Physics;
 using ACE.Server.Physics.Common;
 using ACE.Server.Network.GameMessages;
 using ACE.Server.Network.GameMessages.Messages;
@@ -126,6 +127,32 @@ namespace ACE.Server.Entity
 
         /// <summary>Set by CreateWorldObjects once it has queued the action that sets CreateWorldObjectsCompleted.</summary>
         private volatile bool createWorldObjectsCompletionQueued;
+
+        /// <summary>Set when the population task started by <see cref="Init"/> has returned (or thrown), so every action it queues is already on the landblock queue.</summary>
+        private volatile bool populationTaskDone;
+
+        /// <summary>
+        /// True once the load started by <see cref="Init"/> has finished populating: the population task has queued all of its actions AND the action that sets
+        /// <see cref="CreateWorldObjectsCompleted"/> has run. Used by /test reload lb, which must not clear the landblock queue (DestroyAllNonPlayerObjects)
+        /// while a load's actions are still in it.
+        /// </summary>
+        internal bool PopulationSettled => populationTaskDone && CreateWorldObjectsCompleted;
+
+        /// <summary>/test reload lb: rearms the population flags just before a reload, so <see cref="PopulationSettled"/> turns true again only when the new load has finished. Landblock thread only.</summary>
+        internal void BeginReloadPopulation()
+        {
+            createWorldObjectsFaulted = false;
+            createWorldObjectsCompletionQueued = false;
+            populationTaskDone = false;
+            CreateWorldObjectsCompleted = false;
+        }
+
+        /// <summary>/test reload lb: undoes <see cref="BeginReloadPopulation"/> when the reload failed before <see cref="Init"/> started a new load, so the landblock is not left unpopulated forever.</summary>
+        internal void AbortReloadPopulation()
+        {
+            populationTaskDone = true;
+            CreateWorldObjectsCompleted = true;
+        }
 
         /// <summary>
         /// Pure: does a faulted population task mean the landblock can never complete? Only when the fault came before
@@ -348,15 +375,23 @@ namespace ACE.Server.Entity
             // Task.Wait/Result is never called, so this is the only thing that ever observes the exception.
             Task.Run(() =>
             {
-                CreateWorldObjects();
+                try
+                {
+                    CreateWorldObjects();
 
-                SpawnDynamicShardObjects();
+                    SpawnDynamicShardObjects();
 
-                SpawnEncounters();
+                    SpawnEncounters();
 
-                SpawnSkyDecor();
+                    SpawnSkyDecor();
 
-                SpawnAvatarSeats();
+                    SpawnAvatarSeats();
+                }
+                finally
+                {
+                    // Every population step has queued its action by now (success or fault); see PopulationSettled.
+                    populationTaskDone = true;
+                }
             }).ContinueWith(t =>
             {
                 // Open World Threads: lets the Thread reap end a run whose copy can never load at once (LoadFailed)
@@ -1970,15 +2005,63 @@ namespace ACE.Server.Entity
                 // in RemoveTrackedObject and sends no DeleteObject at all.
                 var sharedDelete = fromPickup ? null : new GameMessageDeleteObject(wo);
 
+                // Players in THIS landblock that still hold the object but are not on its broadcast list: the broadcast below misses
+                // them and DestroyObject purges only the broadcast list, so they would keep it in their known list (a later /fi would
+                // re-create it on their client) and a ghost on screen. Found before DestroyObject, handled after.
+                // SCOPE: same-landblock holders only. This list is only ever touched from this landblock's own thread, so reading it is
+                // safe; a holder standing in another landblock is deliberately not covered (reading that landblock's players from here
+                // would be a cross-thread read).
+                List<PhysicsObj> missedHolders = null;
+
+                if (players.Count > 0 && wo.PhysicsObj != null)
+                {
+                    for (var i = 0; i < players.Count; i++)
+                    {
+                        var candidate = players[i].PhysicsObj;
+
+                        if (wo.PhysicsObj.ObjMaint.IsHolderMissedByBroadcast(candidate))
+                            (missedHolders ??= new List<PhysicsObj>()).Add(candidate);
+                    }
+                }
+
                 wo.EnqueueActionBroadcast(p => p.RemoveTrackedObject(wo, fromPickup, sharedDelete));
 
                 wo.PhysicsObj.DestroyObject();
+
+                if (missedHolders != null)
+                    SweepMissedHolders(missedHolders, wo, fromPickup, sharedDelete);
+            }
+        }
+
+        /// <summary>
+        /// After a destroy: purges the destroyed object from each missed holder's known list (see RemoveWorldObjectInternal) and enqueues
+        /// exactly one delete per holder on that player's own queue. <paramref name="enqueue"/> and <paramref name="playerOf"/> are test seams
+        /// (defaults: the player's own action queue, and the player behind the holder's physics object).
+        /// </summary>
+        internal static void SweepMissedHolders(IEnumerable<PhysicsObj> missedHolders, WorldObject wo, bool fromPickup, GameMessageDeleteObject sharedDelete,
+            Action<Player, Action> enqueue = null, Func<PhysicsObj, Player> playerOf = null)
+        {
+            enqueue ??= (player, action) => player.EnqueueAction(new ActionEventDelegate(action));
+            playerOf ??= holder => holder.WeenieObj?.WorldObject as Player;
+
+            foreach (var holder in missedHolders)
+            {
+                holder.ObjMaint.RemoveObject(wo.PhysicsObj);
+
+                var missedPlayer = playerOf(holder);
+
+                if (missedPlayer != null)
+                    enqueue(missedPlayer, () => missedPlayer.RemoveTrackedObject(wo, fromPickup, sharedDelete));
             }
         }
 
         public void EmitSignal(WorldObject emitter, string message)
         {
             if (string.IsNullOrWhiteSpace(message)) return;
+
+            // WaffleACE Drift: a summoner window may hold named signals on this landblock instance (DriftSignalHold); a held
+            // signal is recorded and not delivered. One volatile read when nothing is held anywhere.
+            if (ACE.Server.DriftTiers.DriftSignalHold.Live.Any && ACE.Server.DriftTiers.DriftSignalHold.Live.TryDrop(Id.Landblock, Instance, emitter?.Guid.Full ?? 0, message)) return;
 
             foreach (var wo in worldObjects.Values.Where(w => w.HearLocalSignals).ToList())
             {
@@ -2021,8 +2104,10 @@ namespace ACE.Server.Entity
 
         public List<WorldObject> GetAllWorldObjectsForDiagnostics()
         {
-            // We do not ProcessPending here, and we return ToList() to avoid cross-thread issues.
-            // This can happen if we "loadalllandblocks" and do a "serverstatus".
+            // We do not ProcessPending here, and we return ToList() so the caller cannot be hurt by a later change of the collection.
+            // NOT safe from another landblock's thread: ToList() enumerates a plain Dictionary that this landblock's own tick mutates, so a racing
+            // Add can make the copy throw (InvalidOperationException, ArgumentException or IndexOutOfRangeException). A caller on a different
+            // thread must catch those and treat the landblock as unreadable for this pass (see AutoTestItemSource.Live).
             return worldObjects.Values.ToList();
         }
 

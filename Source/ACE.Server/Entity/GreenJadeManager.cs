@@ -86,6 +86,14 @@ namespace ACE.Server.Entity
             if (!JewelryAspectMath.IsAspected(target))
                 return $"The {target.Name} has no Aspect yet. Use a Jewelers Aspect Gem on it first.";
 
+            if (DriftLock.LockedAspect(target) is AspectType locked)
+            {
+                var counts = JewelryAspectMath.ReadCounts(target);
+
+                if (counts.Total == JewelryAspectMath.SlotCount && counts[locked] == JewelryAspectMath.SlotCount)
+                    return $"Every aspect on your {target.Name} is locked. The Green Jade has nothing to change.";
+            }
+
             return null;
         }
 
@@ -129,7 +137,18 @@ namespace ACE.Server.Entity
             }
             else
             {
-                counts = JewelryAspectMath.Swap(counts, next, out from, out to);
+                var locked = DriftLock.LockedAspect(piece);
+
+                if (locked.HasValue && counts[locked.Value] == JewelryAspectMath.SlotCount)
+                {
+                    // Nothing to move: every slot is the locked type. Only the Salvage Roller chain reaches this.
+                    from = to = locked.Value;
+                    added = false;
+
+                    return counts;
+                }
+
+                counts = JewelryAspectMath.Swap(counts, next, locked, out from, out to);
                 added = false;
             }
 

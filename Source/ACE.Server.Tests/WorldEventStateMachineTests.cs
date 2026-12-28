@@ -502,6 +502,30 @@ namespace ACE.Server.Tests
             Assert.AreEqual(WorldEventOutcome.Success, evt.Outcome);
         }
 
+        /// <summary>
+        /// 2026-12-12: the default minimum duration is 0, so a run built with NO explicit minimum ends on the tick its objective completes
+        /// (the 300 s hold used to keep a won destroy_source run open for minutes after the last ward fell).
+        /// </summary>
+        [TestMethod]
+        public void DefaultMinimumDuration_CompletedObjective_FinishesOnTheSameTick_ForKillCountAndDestroySource()
+        {
+            foreach (var goal in new GoalDef[] { null, BuildDestroySourceGoal() })
+            {
+                var objective = new FakeObjective();
+                var evt = BuildEvent(objective, goal: goal);
+
+                evt.Stage(T0);
+                evt.Tick(T0);
+                Assert.AreEqual(0, evt.MinDurationSeconds, "BuildEvent takes the shipped default");
+
+                objective.IsComplete = true;
+                evt.Tick(T0 + 1);
+
+                Assert.AreEqual(WorldEventState.Rewarding, evt.State, $"{goal?.Id ?? "kill_count"}: no held-open window");
+                Assert.AreEqual(WorldEventOutcome.Success, evt.Outcome);
+            }
+        }
+
         // ---- (d) an abort skips Rewarding entirely ----------------------------------------------------
 
         [TestMethod]

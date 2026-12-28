@@ -16,6 +16,7 @@ namespace ACE.Server.Command.Handlers
     internal enum AvatarCommandVerb
     {
         Status,
+        Top,
         Summon,
         Seat,
         Heir,
@@ -45,13 +46,14 @@ namespace ACE.Server.Command.Handlers
                 var found = PlayerManager.FindByName(name);
                 return found == null ? null : ((uint, string)?)(found.Guid.Full, found.Name);
             };
+            ViewerAccountId = p => p?.Account?.AccountId;
             GauntletStatusLines = LiveGauntletStatus;
             GauntletTargetFor = avatarId => GauntletManager.ForAvatar(avatarId);
         }
 
-        internal const string UsageText = "Usage: /avatar [summon | seat | heir <name> | dress [reset] | gauntlet [enter]]";
+        internal const string UsageText = "Usage: /avatar [top | summon | seat | heir <name> | dress [reset] | gauntlet [enter]]";
 
-        /// <summary>Pure parse: no argument is the status, then summon, seat, or heir with the rest of the line as the name.</summary>
+        /// <summary>Pure parse: no argument is the status, then top, summon, seat, or heir with the rest of the line as the name.</summary>
         internal static (AvatarCommandVerb Verb, string Arg, string Error) Parse(string[] parameters)
         {
             if (parameters == null || parameters.Length == 0)
@@ -60,6 +62,8 @@ namespace ACE.Server.Command.Handlers
             var verb = parameters[0].ToLowerInvariant();
             switch (verb)
             {
+                case "top":
+                    return parameters.Length > 1 ? (AvatarCommandVerb.Top, null, UsageText) : (AvatarCommandVerb.Top, null, null);
                 case "summon":
                     return parameters.Length > 1 ? (AvatarCommandVerb.Summon, null, UsageText) : (AvatarCommandVerb.Summon, null, null);
                 case "seat":
@@ -102,7 +106,7 @@ namespace ACE.Server.Command.Handlers
                 t.MinActiveAccounts, t.ActiveWindowDays);
 
         [CommandHandler("avatar", AccessLevel.Player, CommandHandlerFlag.RequiresWorld, 0,
-            "Allegiance Avatar: status, summon, seat, heir, dress, gauntlet.", "[summon | seat | heir <name> | dress [reset] | gauntlet [enter]]")]
+            "Allegiance Avatar: status, top, summon, seat, heir, dress, gauntlet.", "[top | summon | seat | heir <name> | dress [reset] | gauntlet [enter]]")]
         public static void HandleAvatar(Session session, params string[] parameters)
         {
             var player = session?.Player;
@@ -111,6 +115,9 @@ namespace ACE.Server.Command.Handlers
 
             Run(player, parameters);
         }
+
+        /// <summary>Test seam: the viewing player's account id, or null when unknown.</summary>
+        internal static Func<Player, uint?> ViewerAccountId = p => p?.Account?.AccountId;
 
         internal static void Run(Player player, string[] parameters)
         {
@@ -128,7 +135,7 @@ namespace ACE.Server.Command.Handlers
                 return;
             }
 
-            if (verb != AvatarCommandVerb.Status && !AvatarManager.CurrentTuning().Enabled)
+            if (verb != AvatarCommandVerb.Status && verb != AvatarCommandVerb.Top && !AvatarManager.CurrentTuning().Enabled)
             {
                 AvatarNpcs.Tell(player, AvatarSeatRules.SwitchedOffMessage);
                 return;
@@ -139,6 +146,12 @@ namespace ACE.Server.Command.Handlers
                 case AvatarCommandVerb.Status:
                     var statusTuning = AvatarManager.CurrentTuning();
                     foreach (var line in AvatarStatusText.Lines(avatar, statusTuning, AvatarManager.FavorCapFor(avatar, statusTuning), AvatarVendor.AccountDisplayName))
+                        AvatarNpcs.Tell(player, line);
+                    break;
+
+                case AvatarCommandVerb.Top:
+                    var topTuning = AvatarManager.CurrentTuning();
+                    foreach (var line in AvatarStatusText.LeaderboardLines(avatar, topTuning, ViewerAccountId(player), AvatarVendor.AccountDisplayName))
                         AvatarNpcs.Tell(player, line);
                     break;
 

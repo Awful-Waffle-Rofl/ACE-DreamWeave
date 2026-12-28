@@ -183,6 +183,9 @@ namespace ACE.Server.Entity
             }
         }
 
+        /// <summary>A test seam: stands in for <see cref="Spawn"/>, which needs the world database and the guid allocator. Null in the server.</summary>
+        internal Func<List<WorldObject>> SpawnOverride;
+
         /// <summary>
         /// Spawns generator objects at the correct SpawnTime
         /// Called on when Generate is requested
@@ -204,7 +207,7 @@ namespace ACE.Server.Entity
 
                 if (MaxCreate == -1 || Spawned.Count < MaxCreate)
                 {
-                    var objects = Spawn();
+                    var objects = SpawnOverride != null ? SpawnOverride() : Spawn();
 
                     if (objects != null)
                     {

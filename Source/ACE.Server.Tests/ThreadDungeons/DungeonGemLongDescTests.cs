@@ -253,6 +253,82 @@ namespace ACE.Server.Tests.ThreadDungeons
             return match.Groups["desc"].Value.Replace("\\n", "\n");
         }
 
+        private static string PureDesc(DungeonGemSpec spec)
+            => ThreadDungeonGemHandler.ComposeLongDesc(spec, "Filo's Doom", 2, 3, Lookup, ComponentName);
+
+        [TestMethod]
+        public void A_taut_lured_gem_lists_the_lure()
+        {
+            var desc = PureDesc(Gem().WithLure(new LureTag("jump", true, 1)));
+            StringAssert.Contains(desc, "Lured: " + ThreadEncounterLure.DisplayName("jump") + " (Taut)");
+        }
+
+        [TestMethod]
+        public void A_plain_lured_gem_lists_the_lure_without_taut()
+        {
+            var desc = PureDesc(Gem().WithLure(new LureTag("jump", false, 1)));
+            StringAssert.Contains(desc, "Lured: " + ThreadEncounterLure.DisplayName("jump"));
+            Assert.IsFalse(desc.Contains("(Taut)"));
+        }
+
+        [TestMethod]
+        public void A_wayward_lured_gem_lists_the_wayward_label()
+        {
+            var desc = PureDesc(Gem().WithLure(new LureTag(null, false, 1)));
+            StringAssert.Contains(desc, "Lured: " + ThreadEncounterLure.WaywardLabel);
+        }
+
+        [TestMethod]
+        public void A_lured_fragment_lists_the_lure_after_the_modifiers_before_pressed()
+        {
+            var frag = Fragment(mods: new[] { ("savage", 20.0) }).WithLure(new LureTag("jump", true, 1));
+            var lines = PureDesc(frag).Split('\n');
+            var lured = Array.FindIndex(lines, l => l.StartsWith("Lured: "));
+            Assert.IsTrue(lured > Array.FindIndex(lines, l => l.StartsWith("Savage:")));
+            Assert.IsTrue(lured < Array.FindIndex(lines, l => l.StartsWith("Pressed:")));
+        }
+
+        /// <summary>
+        /// Goldens computed by running the pure ComposeLongDesc overload on origin/master (a2eab3885) in a scratch
+        /// worktree, before any lure code existed. Not produced by calling this branch's code.
+        /// </summary>
+        [TestMethod]
+        public void An_unlured_gem_description_is_unchanged()
+        {
+            var gem = PureDesc(Gem(new[] { ("savage", 20.0), ("precise", 1.0) }));
+            Assert.AreEqual(string.Join("\n", new[]
+            {
+                "Dungeon: Filo's Doom",
+                "Level: 100",
+                "Loot Tier: 6",
+                "Modifiers:",
+                "Savage: monsters attack with +7 damage rating, hitting harder",
+                "Precise: monsters have +0 critical strike rating, landing more critical hits",
+                "Experience: x2.70",
+                "Luminance: x2.70",
+                "Entries: 2 of 3",
+                "Unbound. Use it to open a dungeon.",
+            }), gem);
+
+            var frag = ThreadDungeonGemHandler.ComposeLongDesc(
+                Fragment(level: 300, tier: 8, mods: new[] { ("savage", 20.0) }, load: new[] { (1650u, 2), (687u, 1) }),
+                "any dungeon", 3, 3, Lookup, ComponentName);
+            Assert.AreEqual(string.Join("\n", new[]
+            {
+                "Meridian issue. A fragment of a door with no wall behind it.",
+                "Dungeon: Any",
+                "Level: 300",
+                "Loot Tier: 8",
+                "Modifiers:",
+                "Savage: monsters attack with +20 damage rating, hitting harder",
+                "Pressed: Red Taper x2, Gold Scarab",
+                "Experience: x2.70",
+                "Luminance: x2.70",
+                "Entries: 3 of 3",
+                "Unpressed. Load spell components onto it, then press it at the Fragment Press.",
+            }), frag);
+        }
+
         /// <summary>
         /// Ruling P2-R20: the composer's output for a rung's shipped spec is now the rung SQL's LongDesc
         /// EXACTLY, flavour line included. Asserted against the file itself rather than a literal, so the

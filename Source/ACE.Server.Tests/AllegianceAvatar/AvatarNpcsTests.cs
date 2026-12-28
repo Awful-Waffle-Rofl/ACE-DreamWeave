@@ -331,6 +331,74 @@ namespace ACE.Server.Tests.Avatars
         }
 
         [TestMethod]
+        public void Summon_RefusedInsideALiveGauntletArena_ForAnySummoner_BuildsNothing()
+        {
+            // A real GauntletRun on the fighter harness: its copy instance is what the refusal keys on (owner ruling 2026-11-28).
+            Gauntlet.GauntletFighterFixtures.EnsureInitialized();
+            var h = new Gauntlet.FighterRunHarness();
+            var run = h.StartActive();
+            Assert.AreNotEqual(0u, run.Instance, "fixture: the run has an arena copy");
+
+            var a = Init();
+            var b = AvatarManager.Get(OtherAvatarId);
+            var built = 0;
+            AvatarNpcs.NpcBuilder = () => { built++; return MakeNpc(); };
+            AvatarNpcs.GauntletRunInInstance = h.Manager.FindByInstance;
+
+            // the run's own allegiance, and another allegiance's monarch, both standing in the copy
+            vassal.Location = Outdoors(instance: run.Instance);
+            Assert.IsFalse(AvatarNpcs.TrySummon(vassal, a, out var refusal));
+            Assert.AreEqual(ACE.Server.Avatars.Gauntlet.AvatarEventFighterHost.GauntletArenaSummonRefusal, refusal);
+            Assert.AreEqual("The Avatar cannot be summoned inside an Allegiance Gauntlet arena.", refusal);
+
+            otherMonarch.Location = Outdoors(instance: run.Instance);
+            Assert.IsFalse(AvatarNpcs.TrySummon(otherMonarch, b, out refusal));
+            Assert.AreEqual(ACE.Server.Avatars.Gauntlet.AvatarEventFighterHost.GauntletArenaSummonRefusal, refusal, "any summoner in the copy");
+            Assert.AreEqual(0, built, "nothing is built inside the arena");
+            Assert.IsNull(AvatarNpcs.SummonedNpc(AvatarId));
+
+            // controls: the same summoners outside the copy (the open world, and another instance no run owns) still summon
+            vassal.Location = Outdoors();
+            Assert.IsTrue(AvatarNpcs.TrySummon(vassal, a, out var r1), r1);
+            otherMonarch.Location = Outdoors(instance: run.Instance + 1);
+            Assert.IsTrue(AvatarNpcs.TrySummon(otherMonarch, b, out var r2), r2);
+            Assert.AreEqual(2, built);
+        }
+
+        [TestMethod]
+        public void InLiveGauntletArena_NeverMatchesTheOpenWorld_OrANullLocation()
+        {
+            Func<uint, ACE.Server.Avatars.Gauntlet.GauntletRun> any = _ => (ACE.Server.Avatars.Gauntlet.GauntletRun)RuntimeHelpers.GetUninitializedObject(typeof(ACE.Server.Avatars.Gauntlet.GauntletRun));
+            Func<uint, ACE.Server.Avatars.Gauntlet.GauntletRun> none = _ => null;
+
+            Assert.IsFalse(AvatarNpcs.InLiveGauntletArena(Outdoors(instance: 0), any), "instance 0 is never an arena, whatever the lookup says");
+            Assert.IsFalse(AvatarNpcs.InLiveGauntletArena(null, any));
+            Assert.IsFalse(AvatarNpcs.InLiveGauntletArena(Outdoors(instance: 0x7F020001), none), "an instance no live run owns");
+            Assert.IsTrue(AvatarNpcs.InLiveGauntletArena(Outdoors(instance: 0x7F020001), any));
+        }
+
+        [TestMethod]
+        public void GauntletArenaSeam_DefaultIsTheLiveManagerLookup_AndResetRestoresIt()
+        {
+            // Every runtime test replaces GauntletRunInInstance, so the production default and its reset are pinned here.
+            const string path = "Source/ACE.Server/AllegianceAvatar/AvatarNpcs.cs";
+            var src = PooledLootSourceText.Read(path);
+
+            var def = PooledLootSourceText.ExpressionBody(src, "private static Gauntlet.GauntletRun DefaultGauntletRunInInstance(uint instance)");
+            StringAssert.Contains(def, "=> Gauntlet.GauntletManager.ForInstance(instance);", "the default asks the live manager for the run owning the instance");
+            StringAssert.Contains(src, "internal static Func<uint, Gauntlet.GauntletRun> GauntletRunInInstance = DefaultGauntletRunInInstance;", "the seam starts at the default");
+
+            var trySummon = PooledLootSourceText.MethodBody(src, "public static bool TrySummon(Player summoner, AvatarState a, out string refusal)");
+            StringAssert.Contains(trySummon, "if (InLiveGauntletArena(summoner.Location, GauntletRunInInstance))", "TrySummon checks the summoner's own location through the seam");
+            StringAssert.Contains(trySummon, "refusal = Gauntlet.AvatarEventFighterHost.GauntletArenaSummonRefusal;");
+
+            // ResetSeams puts the default back (a test that replaced it cannot leak into the next).
+            AvatarNpcs.GauntletRunInInstance = _ => null;
+            AvatarNpcs.ResetSeams();
+            Assert.AreEqual("DefaultGauntletRunInInstance", AvatarNpcs.GauntletRunInInstance.Method.Name, "ResetSeams restores the production default");
+        }
+
+        [TestMethod]
         public void Summon_RefusedForPlainMember_Indoors_AndDenylisted_BuildsNothing()
         {
             var a = Init();

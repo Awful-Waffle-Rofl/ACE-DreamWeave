@@ -4,6 +4,7 @@ using System.Linq;
 
 using log4net;
 
+using ACE.Database;
 using ACE.Entity.Enum;
 using ACE.Entity.Enum.Properties;
 using ACE.Server.Entity.Actions;
@@ -16,10 +17,9 @@ namespace ACE.Server.Entity
 {
     /// <summary>
     /// The Hollow Hammer (WaffleACE, wcid 1002650): a tool with no material of its own that is used on a
-    /// FULL salvage bag of one of the six multi-charge-Hammer materials - Tiger Eye, Obsidian, Tourmaline,
-    /// Amethyst, Serpentine, Green Jade - already in the player's pack. It consumes that bag plus a matching number of
-    /// OTHER full bags of the same material, and the Hollow Hammer itself, and creates one full 10-charge
-    /// Hammer of that material (1001918/1001912/1001910/1001911/1001916/1008001 - see <see cref="MaterialTable"/>).
+    /// FULL salvage bag of a multi-charge-Hammer material - every row of <see cref="MaterialTable"/> - already in the
+    /// player's pack. It consumes that bag plus a matching number of OTHER full bags of the same material, and the
+    /// Hollow Hammer itself, and creates one full 10-charge Hammer of that material (the row's HammerWcid).
     ///
     /// THE PRICE SCALES WITH SKILL. The player's CURRENT (buffed) value in the tinkering skill that material
     /// answers to - <see cref="MaterialInfo.Skill"/> - is read at use time through
@@ -65,6 +65,15 @@ namespace ACE.Server.Entity
     {
         private static readonly ILog log = LogManager.GetLogger(System.Reflection.MethodBase.GetCurrentMethod().DeclaringType);
 
+        /// <summary>Refusal when a MaterialTable row's Hammer weenie is not in the world database. Nothing is consumed.</summary>
+        public const string HammerMissingMessage = "The forge cannot make that Hammer yet.";
+
+        /// <summary>
+        /// Whether the Hammer weenie exists in the world database. A test seam: production reads the weenie cache, and a
+        /// test (which has no world database) replaces it and restores it afterwards.
+        /// </summary>
+        internal static Func<uint, bool> HammerWeenieExists = wcid => DatabaseManager.World.GetCachedWeenie(wcid) != null;
+
         /// <summary>The Hollow Hammer's wcid. Matched directly - see the class remarks for why no property was added.</summary>
         public const uint HollowHammerWcid = 1002650;
 
@@ -76,6 +85,19 @@ namespace ACE.Server.Entity
         /// </summary>
         public const int DefaultMaxStructure = 100;
 
+        /// <summary>What an overflow delegate did with a Hammer the pack refused. See TryForgeHammer's overload.</summary>
+        public enum HammerOverflowResult
+        {
+            /// <summary>The vault owns it now.</summary>
+            Deposited,
+
+            /// <summary>The vault provably did not take it; it is still the caller's, unsaved and in no container.</summary>
+            NotTaken,
+
+            /// <summary>The vault may or may not hold it. The caller must not destroy it.</summary>
+            Unknown,
+        }
+
         /// <summary>
         /// One material this forge answers to: the tinkering skill it prices against, the resulting Hammer's
         /// wcid, and the display name used in player-facing messages and the appraisal panel.
@@ -86,12 +108,23 @@ namespace ACE.Server.Entity
             public Skill Skill;
             public uint HammerWcid;
             public string DisplayName;
+
+            /// <summary>
+            /// TRUE when this material's Hammer stands in for its bag on the shared RETAIL tinker recipe path (see
+            /// <see cref="RetailTinkerHammer"/>) rather than fuelling a fork system of its own. Also makes a forged
+            /// Hammer carry the weighted workmanship of the bags spent on it, because the retail success roll reads it.
+            /// </summary>
+            public bool RetailRecipe;
         }
 
         /// <summary>
-        /// The six materials, keyed by MaterialType. TigerEye and Obsidian answer to Armor Tinkering,
+        /// The thirteen materials, keyed by MaterialType. TigerEye and Obsidian answer to Armor Tinkering,
         /// Tourmaline and Amethyst to Weapon Tinkering, Serpentine and Green Jade to Magic Item Tinkering - matching the
-        /// existing bag/Hammer pairs (see Content/wcid-registry.tsv's salvage-hammers block, 1001910-1001919).
+        /// existing bag/Hammer pairs (see Content/wcid-registry.tsv's salvage-hammers block, 1001910-1001919). The seven
+        /// RetailRecipe rows (Steel to Armor Tinkering; Iron, Granite, Brass, Mahogany and Velvet to Weapon Tinkering; Green Garnet to
+        /// Magic Item Tinkering; block
+        /// Content/wcid-registry.d/wcid-1008850.tsv) are the retail tinker Hammers: adding another retail material is
+        /// one row here plus one weenie.
         /// </summary>
         public static readonly Dictionary<MaterialType, MaterialInfo> MaterialTable = new List<MaterialInfo>
         {
@@ -101,6 +134,15 @@ namespace ACE.Server.Entity
             new MaterialInfo { Material = MaterialType.Amethyst,   Skill = Skill.WeaponTinkering,    HammerWcid = 1001911, DisplayName = "Amethyst" },
             new MaterialInfo { Material = MaterialType.Serpentine, Skill = Skill.MagicItemTinkering, HammerWcid = 1001916, DisplayName = "Serpentine" },
             new MaterialInfo { Material = MaterialType.GreenJade,  Skill = Skill.MagicItemTinkering, HammerWcid = 1008001, DisplayName = "Green Jade" },
+
+            // retail tinker Hammers: stand in for the bag on the retail recipe path (RetailTinkerHammer)
+            new MaterialInfo { Material = MaterialType.Steel,      Skill = Skill.ArmorTinkering,     HammerWcid = 1008850, DisplayName = "Steel",   RetailRecipe = true },
+            new MaterialInfo { Material = MaterialType.Iron,       Skill = Skill.WeaponTinkering,    HammerWcid = 1008851, DisplayName = "Iron",    RetailRecipe = true },
+            new MaterialInfo { Material = MaterialType.Granite,    Skill = Skill.WeaponTinkering,    HammerWcid = 1008852, DisplayName = "Granite", RetailRecipe = true },
+            new MaterialInfo { Material = MaterialType.Brass,      Skill = Skill.WeaponTinkering,    HammerWcid = 1008853, DisplayName = "Brass",   RetailRecipe = true },
+            new MaterialInfo { Material = MaterialType.Mahogany,   Skill = Skill.WeaponTinkering,    HammerWcid = 1008854, DisplayName = "Mahogany", RetailRecipe = true },
+            new MaterialInfo { Material = MaterialType.GreenGarnet, Skill = Skill.MagicItemTinkering, HammerWcid = 1008855, DisplayName = "Green Garnet", RetailRecipe = true },
+            new MaterialInfo { Material = MaterialType.Velvet,     Skill = Skill.WeaponTinkering,    HammerWcid = 1008856, DisplayName = "Velvet",  RetailRecipe = true },
         }.ToDictionary(m => m.Material);
 
         /// <summary>
@@ -191,14 +233,43 @@ namespace ACE.Server.Entity
 
         /// <summary>
         /// Every eligible full bag of <paramref name="material"/> across the player's whole inventory - main
-        /// pack, side packs, and (harmlessly) anything wielded - via Player.GetAllPossessions.
+        /// pack, side packs, and (harmlessly) anything wielded - via Player.GetAllPossessions, EXCEPT a bag sitting in
+        /// an open trade window (or a pack holding one, though bags hold nothing): spending it would pull it out from
+        /// under the trade. Every forge path counts and consumes through this one list, so none of them can.
         /// </summary>
         public static List<WorldObject> FindFullBags(Player player, MaterialType material)
         {
-            return player.GetAllPossessions().Where(wo => IsEligibleBag(wo, material)).ToList();
+            var trading = player.IsTrading;
+
+            return player.GetAllPossessions()
+                .Where(wo => IsEligibleBag(wo, material))
+                .Where(wo => !(trading && wo.IsBeingTradedOrContainsItemBeingTraded(player.ItemsInTradeWindow)))
+                .ToList();
         }
 
         public static int CountFullBags(Player player, MaterialType material) => FindFullBags(player, material).Count;
+
+        /// <summary>
+        /// The order a forge spends full bags in: LOWEST workmanship first, ties broken by guid so a repeated
+        /// failure is reproducible (owner ruling 2026-11-28, shared by the Hollow Hammer, the Salvage Forge
+        /// give path and /forge). A bag with no workmanship at all sorts last.
+        /// </summary>
+        public static List<WorldObject> OrderForForge(IEnumerable<WorldObject> bags)
+        {
+            return OrderLowestWorkmanshipFirst(bags, wo => wo.Workmanship, wo => wo.Guid.Full);
+        }
+
+        /// <summary>The pure ordering rule behind <see cref="OrderForForge"/>, split out so a test needs no WorldObject.</summary>
+        public static List<T> OrderLowestWorkmanshipFirst<T>(IEnumerable<T> items, Func<T, float?> workmanship, Func<T, uint> guid)
+        {
+            return items
+                .Select(item => (item, work: workmanship(item), id: guid(item)))
+                .OrderBy(x => x.work.HasValue ? 0 : 1)
+                .ThenBy(x => x.work ?? 0f)
+                .ThenBy(x => x.id)
+                .Select(x => x.item)
+                .ToList();
+        }
 
         // ---------------- pricing ----------------
 
@@ -348,7 +419,7 @@ namespace ACE.Server.Entity
 
             if (target.ItemType != ItemType.TinkeringMaterial || target.MaterialType == null || !MaterialTable.TryGetValue(target.MaterialType.Value, out info))
             {
-                SendCraftMessage(player, $"The {source.Name} must be used on a full bag of tiger eye, obsidian, tourmaline, amethyst, serpentine or green jade salvage.");
+                SendCraftMessage(player, $"The {source.Name} must be used on a full bag of tiger eye, obsidian, tourmaline, amethyst, serpentine, green jade, steel, iron, granite, brass, mahogany, green garnet or velvet salvage.");
                 return WeenieError.YouDoNotPassCraftingRequirements;
             }
 
@@ -389,7 +460,7 @@ namespace ACE.Server.Entity
         /// 2026-08-23) so the Hollow Hammer path and the Salvage Forge path can never drift on what "forging a
         /// Hammer" actually does: consumes <paramref name="required"/> full bags of <paramref name="info"/>'s
         /// material - <paramref name="targetBag"/> first (it is guaranteed eligible), then other eligible bags
-        /// ordered by guid so a repeated failure is reproducible - and creates the resulting Hammer in the
+        /// in <see cref="OrderForForge"/> order (lowest workmanship first, then guid) - and creates the resulting Hammer in the
         /// player's pack. PRICE FIRST, THEN MUTATE still applies; this method assumes whatever price the
         /// CALLER charges has already happened or is charged inside <paramref name="afterBagsConsumed"/>.
         ///
@@ -416,9 +487,46 @@ namespace ACE.Server.Entity
         /// </summary>
         public static bool TryForgeHammer(Player player, WorldObject targetBag, MaterialInfo info, int required, Func<bool> afterBagsConsumed, out string message)
         {
-            message = null;
+            return TryForgeHammer(player, targetBag, info, required, afterBagsConsumed, overflow: null, out message, out _);
+        }
 
-            var bags = FindFullBags(player, info.Material).OrderBy(wo => wo.Guid.Full).ToList();
+        /// <summary>
+        /// <see cref="TryForgeHammer(Player, WorldObject, MaterialInfo, int, Func{bool}, out string)"/> with an
+        /// optional <paramref name="overflow"/>, called ONLY when the pack refuses the finished Hammer (the batch
+        /// forge passes one that deposits it into the player's own vault). Null keeps the single-forge behaviour
+        /// exactly: the Hammer is destroyed and the "Contact staff" line comes back. An overflow that answers
+        /// <see cref="HammerOverflowResult.Deposited"/> makes this a success with <paramref name="overflowed"/>
+        /// true; <see cref="HammerOverflowResult.NotTaken"/> destroys the Hammer as before (it was never saved and
+        /// is in no container); <see cref="HammerOverflowResult.Unknown"/> is a failure that does NOT destroy the
+        /// Hammer, because the vault may already own it.
+        /// </summary>
+        public static bool TryForgeHammer(Player player, WorldObject targetBag, MaterialInfo info, int required, Func<bool> afterBagsConsumed,
+                                          Func<WorldObject, HammerOverflowResult> overflow, out string message, out bool overflowed)
+        {
+            message = null;
+            overflowed = false;
+
+            // CONTENT FIRST. The bags are spent before the Hammer is created, so a Hammer weenie missing from the world
+            // database (code deployed ahead of its content unit) would eat the bags and then fail. Refuse before anything
+            // is consumed instead.
+            if (!HammerWeenieExists(info.HammerWcid))
+            {
+                log.Error($"SalvageForge.TryForgeHammer({player?.Name}, {targetBag?.Name}): Hammer weenie {info.HammerWcid} ({info.DisplayName}) is not in the world database; nothing consumed");
+
+                message = HammerMissingMessage;
+                return false;
+            }
+
+            var bags = OrderForForge(FindFullBags(player, info.Material));
+
+            if (!bags.Any(wo => wo.Guid == targetBag.Guid))
+            {
+                // The target is no longer a spendable bag - most often it is sitting in an open trade window, which
+                // FindFullBags excludes. Nothing is consumed; the caller supplies any player-facing text, as for the
+                // other silent failures here.
+                log.Warn($"SalvageForge.TryForgeHammer({player.Name}, {targetBag.Name}): the target bag 0x{targetBag.Guid.Full:X8} is not among the spendable full bags (in a trade window?); nothing consumed");
+                return false;
+            }
 
             var toConsume = new List<WorldObject> { targetBag };
             toConsume.AddRange(bags.Where(wo => wo.Guid != targetBag.Guid).Take(required - 1));
@@ -449,7 +557,36 @@ namespace ACE.Server.Entity
 
             var hammer = WorldObjectFactory.CreateNewWorldObject(info.HammerWcid);
 
-            if (hammer == null || !player.TryCreateInInventoryWithNetworking(hammer))
+            // A retail tinker Hammer's workmanship feeds the retail success roll, so it carries the weighted mean of
+            // the bags spent on it, stamped before it is placed or deposited. The fork-system Hammers never read it.
+            if (hammer != null && info.RetailRecipe)
+                RetailTinkerHammer.StampForgedWorkmanship(hammer, toConsume);
+
+            var placed = hammer != null && player.TryCreateInInventoryWithNetworking(hammer);
+
+            if (!placed && hammer != null && overflow != null)
+            {
+                // The pack refused it. The batch forge's overflow deposits it into the player's own vault.
+                var overflowResult = overflow(hammer);
+
+                if (overflowResult == HammerOverflowResult.Deposited)
+                {
+                    overflowed = true;
+                    placed = true;
+                }
+                else if (overflowResult == HammerOverflowResult.Unknown)
+                {
+                    // NOT destroyed: the vault may already hold it, and destroying a credited item would lose it.
+                    log.Error($"SalvageForge.TryForgeHammer({player.Name}, {targetBag.Name}): consumed {consumedCount} bags, the pack refused the Hammer 0x{hammer.Guid.Full:X8} (wcid {info.HammerWcid}) and its vault deposit ended in an unknown state. Not destroyed; reconcile against account_vault_log.");
+
+                    message = $"Your salvage was spent, but the {info.DisplayName} Hammer failed to appear. Contact staff.";
+                    return false;
+                }
+
+                // NotTaken falls through to the single-forge failure below, which destroys the never-saved Hammer.
+            }
+
+            if (!placed)
             {
                 log.Error($"SalvageForge.TryForgeHammer({player.Name}, {targetBag.Name}): consumed {consumedCount} bags but failed to create the resulting Hammer (wcid {info.HammerWcid})");
 

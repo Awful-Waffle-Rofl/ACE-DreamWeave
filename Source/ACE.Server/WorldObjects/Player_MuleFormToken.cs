@@ -1,3 +1,4 @@
+using ACE.Database;
 using ACE.Entity.Enum;
 using ACE.Entity.Enum.Properties;
 using ACE.Server.Entity.AccountVault;
@@ -9,19 +10,22 @@ namespace ACE.Server.WorldObjects
     partial class Player
     {
         /// <summary>
-        /// Mule form tokens: an attuned token in this player's pack records one kill when THIS player
-        /// lands the killing blow on a creature of the wcid it is attuned to. Called from
-        /// Creature.OnDeath beside <see cref="ApplyKillFillVesselCreatureDeath"/>, whose shape and
-        /// exclusions this deliberately mirrors; OnDeath's onDeathEntered guard makes it fire exactly
-        /// once per death, so there is no second guard here.
+        /// Mule form tokens: an attuned token in this player's pack records one kill when THIS player,
+        /// or THIS player's combat pet, lands the killing blow on a creature of the wcid it is attuned
+        /// to, or on a look-alike of it (same weenie name and CreatureType). Called from Creature.OnDeath: directly, beside <see cref="ApplyKillFillVesselCreatureDeath"/>,
+        /// for the player's own killing blow (a finishing DoT tick the player owns included); and queued
+        /// onto this player's own action queue for a pet's killing blow (a DoT the pet cast included),
+        /// because this player may be ticked by another landblock group than the victim. OnDeath's onDeathEntered
+        /// guard and its if / else-if make it fire at most once per death, so there is no second guard here.
         ///
-        /// ONLY THE PLAYER WHO LANDED THE KILLING BLOW IS CREDITED. The dispatch site resolves its
-        /// player from DamageHistory.LastDamager - the last entry in the victim's damage log - so a
-        /// fellowship-mate who did most of the damage, a bystander, and a player whose pet landed the
-        /// blow all get nothing. That is the same rule the kill-fill vessel uses, unchanged.
+        /// ONLY THE KILLING BLOW IS CREDITED. The dispatch site resolves its player from
+        /// DamageHistory.LastDamager - the last entry in the victim's damage log - so a
+        /// fellowship-mate who did most of the damage and a bystander get nothing. A pet's killing blow
+        /// credits the pet's owner (owner ruling 2026-11-28); the kill-fill vessel still does not.
         ///
-        /// The match is on WeenieClassId, not CreatureType, so a Tusker Guard and a Tusker are
-        /// different attunements. Monster victims only: players (PvP), pets and self-kills are filtered
+        /// The match is the attuned WeenieClassId first, then <see cref="MuleFormToken.IsLookAlike"/>
+        /// (same weenie name AND CreatureType: day and night versions of one monster), so a Tusker Guard
+        /// and a Tusker are still different attunements. Monster victims only: players (PvP), pets and self-kills are filtered
         /// here, the same exclusions the neighbouring death dispatches own.
         ///
         /// EVERY WRITE GOES THROUGH <see cref="UpdateProperty(WorldObject, PropertyInt, int?, bool)"/>
@@ -42,7 +46,7 @@ namespace ACE.Server.WorldObjects
             if (victim == null || victim == this || PvpClassifier.IsPvp(this, victim) || victim is Pet)
                 return;
 
-            var token = MuleFormToken.FindFillableToken(this, victim.WeenieClassId);
+            var token = MuleFormToken.FindFillableToken(this, victim.WeenieClassId, DatabaseManager.World.GetCachedWeenie);
 
             if (token == null)
                 return;
@@ -50,7 +54,7 @@ namespace ACE.Server.WorldObjects
             var maxStructure = MuleFormToken.GetMaxStructure(token);
             var structure = MuleFormToken.NextStructure(MuleFormToken.GetStructure(token), maxStructure);
 
-            var donorName = victim.Name;
+            var donorName = MuleFormToken.GetDonorName(token, DatabaseManager.World.GetCachedWeenie, victim.Name);
 
             UpdateProperty(token, PropertyInt.Structure, structure);
             UpdateProperty(token, PropertyString.LongDesc, MuleFormToken.ComposeLongDesc(donorName, structure, maxStructure));

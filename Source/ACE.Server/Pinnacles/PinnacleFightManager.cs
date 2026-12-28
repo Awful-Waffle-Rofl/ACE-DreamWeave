@@ -304,7 +304,7 @@ namespace ACE.Server.Pinnacles
                 if (!byOwner.TryGetValue(ownerGuid, out var lf) || lf.Fight.IsEnded || lf.Fight.KnotGuid != knotGuid)
                     return KnotResume.None;
 
-                var kind = ResumeKind(lf.Fight.State, lf.Fight.AwaitingDelivery, lf.Fight.Collecting);
+                var kind = ResumeKind(lf.Fight.State, lf.Fight.AwaitingDelivery, lf.Fight.Collecting, lf.Fight.ShelteredHold);
 
                 return kind != KnotResume.None && lf.IsCopyLive ? kind : KnotResume.None;
             }
@@ -316,9 +316,20 @@ namespace ACE.Server.Pinnacles
 
         /// <summary>The pure half of <see cref="ResumableAttempt"/>: the resume kind of a fight in this state.</summary>
         internal static KnotResume ResumeKind(PinnacleFightState state, bool awaitingDelivery, bool collecting)
+            => ResumeKind(state, awaitingDelivery, collecting, shelteredHold: false);
+
+        /// <summary>
+        /// <see cref="ResumeKind(PinnacleFightState, bool, bool)"/> with the World Event shelter: a Held fight whose hold is sheltered
+        /// (PinnacleFight.ShelteredHold) is <see cref="KnotResume.SparedHold"/> (free, with its own entry line), because the owner left it to join the event. A fight that is merely Running stays
+        /// Paid: nobody has left it, and a hold that begins later is judged when it begins.
+        /// </summary>
+        internal static KnotResume ResumeKind(PinnacleFightState state, bool awaitingDelivery, bool collecting, bool shelteredHold)
         {
             switch (state)
             {
+                case PinnacleFightState.Held when shelteredHold:
+                    return KnotResume.SparedHold;
+
                 case PinnacleFightState.Running:
                 case PinnacleFightState.Held:
                     return KnotResume.Paid;
@@ -328,6 +339,61 @@ namespace ACE.Server.Pinnacles
 
                 default:
                     return KnotResume.None;
+            }
+        }
+
+        /// <summary>
+        /// The owner's attempt on this Knot can be given up by /knot lower: it is held in a loaded copy, nobody is on the way
+        /// back to it and the owner (standing in <paramref name="ownerInstance"/>) is not in the copy. A snapshot read from
+        /// any thread; <see cref="PinnacleFight.TryGiveUpHeld"/> decides again on the fight's thread. Never throws.
+        /// </summary>
+        internal static bool CanGiveUpHeld(uint ownerGuid, uint knotGuid, uint ownerInstance)
+        {
+            try
+            {
+                return byOwner.TryGetValue(ownerGuid, out var lf) && IsGiveUpAble(lf.Fight, knotGuid, ownerInstance) && lf.IsCopyLive;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>The pure half of <see cref="CanGiveUpHeld"/> (everything but the copy being loaded).</summary>
+        internal static bool IsGiveUpAble(PinnacleFight fight, uint knotGuid, uint ownerInstance)
+            => fight != null && !fight.IsEnded && fight.KnotGuid == knotGuid && fight.State == PinnacleFightState.Held
+                && !fight.ReturnInProgress && ownerInstance != fight.Instance;
+
+        /// <summary>
+        /// Gives the owner's held attempt on this Knot up on its own landblock and calls <paramref name="done"/> there with
+        /// whether it did (PinnacleFight.TryGiveUpHeld). With no such fight <paramref name="done"/> gets false at once. A
+        /// copy that unloads before the landblock runs it never calls back; nothing has changed then. Never throws.
+        /// </summary>
+        internal static void GiveUpHeld(uint ownerGuid, uint knotGuid, Action<bool> done)
+        {
+            try
+            {
+                if (!byOwner.TryGetValue(ownerGuid, out var lf))
+                {
+                    done(false);
+                    return;
+                }
+
+                lf.Landblock.EnqueueAction(new ActionEventDelegate(() =>
+                {
+                    try
+                    {
+                        done(lf.Fight.TryGiveUpHeld(knotGuid));
+                    }
+                    catch (Exception ex)
+                    {
+                        log.Error("[PINNACLE] GiveUpHeld threw", ex);
+                    }
+                }));
+            }
+            catch (Exception ex)
+            {
+                log.Error("[PINNACLE] GiveUpHeld threw", ex);
             }
         }
 
@@ -350,6 +416,43 @@ namespace ACE.Server.Pinnacles
             }
         }
 
+        /// <summary>
+        /// The owner's Knot changed level (/knot lower): a copy built from it that has not begun still carries the old
+        /// level, and a use of the Knot would walk back into it (PinnacleEntryAction.ReuseArrival), so it is discarded
+        /// on its own landblock. Nothing was charged for it. A begun attempt is never touched. Never throws.
+        /// </summary>
+        internal static void DiscardUnstarted(uint ownerGuid, uint knotGuid, string reason)
+        {
+            try
+            {
+                if (!byOwner.TryGetValue(ownerGuid, out var lf))
+                    return;
+
+                lf.Landblock.EnqueueAction(new ActionEventDelegate(() => DiscardIfUnstarted(lf.Fight, knotGuid, reason)));
+            }
+            catch (Exception ex)
+            {
+                log.Error("[PINNACLE] DiscardUnstarted threw", ex);
+            }
+        }
+
+        /// <summary>The line for an owner who is standing in the copy <see cref="DiscardIfUnstarted"/> closes.</summary>
+        internal const string UnstartedDiscardedLine = "This trial has closed. Leave, then use your Knot again.";
+
+        /// <summary>
+        /// The fight half of <see cref="DiscardUnstarted"/>, judged on the fight's own thread so a head talk queued
+        /// ahead of it wins: only an unended, not-yet-begun fight of this Knot is reset. An owner standing in the copy
+        /// is told once, because the boss disappears and a Knot cannot be used inside an instance.
+        /// </summary>
+        internal static void DiscardIfUnstarted(PinnacleFight fight, uint knotGuid, string reason)
+        {
+            if (fight.IsEnded || fight.KnotGuid != knotGuid || fight.State != PinnacleFightState.NotStarted)
+                return;
+
+            fight.Reset(reason);
+            fight.SayIfOwnerPresent(UnstartedDiscardedLine);
+        }
+
         /// <summary>The login line for an owner relocated out of their own still-open pinnacle copy (WorldManager).</summary>
         public const string StillOpenLoginLine = "Your pinnacle trial is being held. Use your Knot to return before it closes.";
 
@@ -365,7 +468,17 @@ namespace ACE.Server.Pinnacles
                 if (player == null || !byOwner.TryGetValue(player.Guid.Full, out var lf))
                     return null;
 
-                return StillOpenLoginMessage(!lf.Fight.IsEnded && lf.Fight.Instance == savedInstance && lf.IsCopyLive);
+                var open = !lf.Fight.IsEnded && lf.Fight.Instance == savedInstance && lf.IsCopyLive;
+
+                // World Event shelter: the trial is being held for the event, and for the return window after it
+                if (open)
+                {
+                    var shelterLine = ACE.Server.WorldEvents.WorldEventShelter.PinnacleLoginLine(player.Guid.Full, DateTime.UtcNow);
+                    if (shelterLine != null)
+                        return shelterLine;
+                }
+
+                return StillOpenLoginMessage(open);
             }
             catch (Exception)
             {
@@ -374,6 +487,68 @@ namespace ACE.Server.Pinnacles
         }
 
         internal static string StillOpenLoginMessage(bool ownFightOpenOnThatInstance) => ownFightOpenOnThatInstance ? StillOpenLoginLine : null;
+
+        /// <summary>
+        /// The subset of live fights whose owner can still get the shelter's free return: Held because the owner walked out, pass not
+        /// used (<see cref="PinnacleFight.CanBeSpared"/>). The opening notice promises the free return only to these. Safe from any
+        /// thread (registry reads only). Never throws.
+        /// </summary>
+        internal static System.Collections.Generic.List<uint> LiveSparedOwners()
+        {
+            var owners = new System.Collections.Generic.List<uint>();
+
+            try
+            {
+                foreach (var kv in byOwner)
+                {
+                    var lf = kv.Value;
+
+                    if (!lf.Fight.IsEnded && lf.IsCopyLive && lf.Fight.CanBeSpared)
+                        owners.Add(kv.Key);
+                }
+            }
+            catch (Exception ex)
+            {
+                log.Error("[PINNACLE] LiveSparedOwners threw", ex);
+            }
+
+            return owners;
+        }
+
+        /// <summary>
+        /// The owners of the live Pinnacle fights the World Event shelter holds for their owner and tells: a fight that is Held, or Won and
+        /// awaiting its cache, not ended, whose copy is still loaded. A Running fight is left out (its owner is inside, and the event does
+        /// not touch a fight they stay in). Safe from any thread (registry reads only). Never throws.
+        /// </summary>
+        internal static System.Collections.Generic.List<uint> LiveFightOwners()
+        {
+            var owners = new System.Collections.Generic.List<uint>();
+
+            try
+            {
+                foreach (var kv in byOwner)
+                {
+                    var lf = kv.Value;
+
+                    if (lf.Fight.IsEnded || !lf.IsCopyLive)
+                        continue;
+
+                    var held = lf.Fight.State == PinnacleFightState.Held;
+                    var wonAwaiting = lf.Fight.State == PinnacleFightState.Won && lf.Fight.AwaitingDelivery;
+
+                    if (!held && !wonAwaiting)
+                        continue;
+
+                    owners.Add(kv.Key);
+                }
+            }
+            catch (Exception ex)
+            {
+                log.Error("[PINNACLE] LiveFightOwners threw", ex);
+            }
+
+            return owners;
+        }
 
         /// <summary>
         /// Registers the fight (replacing the owner's earlier one), attaches the hold and starts its tick chain.

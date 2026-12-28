@@ -131,6 +131,15 @@ namespace ACE.Server.Entity.RewardClaims
                     return true;
                 }
 
+                // The quest stamp crate / pack family is NOT on the allowlist (the ClaimRewardOnce emote must never gate it: its own
+                // handler claims it, QuestStampRewardClaims). It is recognised here only so /rewardclaim show|clear can reach a row, e.g.
+                // to recover a Drift Pack that was lost with a deleted character. Synthesized as a Forever entry owned by Watari Jun.
+                if (QuestStampRewardKeys.TryParse(stored, out _, out _))
+                {
+                    entry = new RewardClaimEntry(stored, QuestStampRewardClaims.NpcWcid, 0);
+                    return true;
+                }
+
                 return false;
             }
 

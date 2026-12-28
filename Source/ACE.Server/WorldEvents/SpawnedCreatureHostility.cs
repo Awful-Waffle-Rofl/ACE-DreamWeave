@@ -1,4 +1,5 @@
 using ACE.Entity.Enum;
+using ACE.Server.WorldEvents.Battle;
 using ACE.Server.WorldObjects;
 
 namespace ACE.Server.WorldEvents
@@ -113,6 +114,94 @@ namespace ACE.Server.WorldEvents
             creature.FoeType = null;
 
             creature.SetMonsterState();
+        }
+
+        /// <summary>
+        /// Pure half of <see cref="StampBattleSide"/>: the Faction1Bits value a creature of this side must carry, or
+        /// null when it must carry nothing (<see cref="BattleSide.None"/>).
+        /// </summary>
+        public static int? BattleFactionBitsFor(BattleSide side)
+            => side == BattleSide.None ? (int?)null : BattleSides.FactionBitsFor(side);
+
+        /// <summary>
+        /// Puts a Battle creature on its army: Faction1Bits becomes the side's value and SetMonsterState is re-run, so
+        /// the creature is a faction mob of exactly that faction. A no-op for <see cref="BattleSide.None"/>, which is
+        /// what keeps every other goal byte-identical. MUST be called AFTER <see cref="MakeHostileToPlayers"/> (that
+        /// method clears Faction1Bits, and this one writes it back) and BEFORE EnterWorld, for the same reasons as
+        /// MakeHostileToPlayers: SetMonsterState caches IsFactionMob, and the physics WeenieObject that
+        /// ObjectMaint.ApplyFilter reads is built later, during EnterWorld, from the corrected values.
+        ///
+        /// Faction2Bits, Faction3Bits, FoeType and the Tolerance bits stay as MakeHostileToPlayers left them, so the
+        /// creature still fights players; only the faction rule changes, and under it the two armies see each other.
+        /// </summary>
+        public static void StampBattleSide(Creature creature, BattleSide side)
+        {
+            var bits = BattleFactionBitsFor(side);
+
+            if (creature == null || bits == null)
+                return;
+
+            creature.Faction1Bits = (FactionBits)bits.Value;
+
+            creature.SetMonsterState();
+
+            StripBattleChildren(creature);
+        }
+
+        /// <summary>
+        /// Holds a Battle creature (any side but <see cref="BattleSide.None"/>) inside the battlefield: stamps the run's
+        /// <paramref name="perimeter"/> as its P_OutdoorPerimeter. A no-op for a side-less creature (every other goal) and for a
+        /// null perimeter (an indoor anchor, no arena). MUST run before EnterWorld: P_OutdoorPerimeter is read on landblock
+        /// threads and is written exactly once, here, during construction. HomeRadius is not touched.
+        /// </summary>
+        public static void StampBattlePerimeter(Creature creature, BattleSide side, ACE.Server.ThreadDungeons.OutdoorCreaturePerimeter perimeter)
+        {
+            if (creature == null || perimeter == null || side == BattleSide.None)
+                return;
+
+            creature.P_OutdoorPerimeter = perimeter;
+        }
+
+        /// <summary>
+        /// Gives a Battle WAVE creature its army-wide awareness and its opening window: <paramref name="awarenessRange"/> metres
+        /// become its VisualAwarenessRange (so every wake-up and target test across the battlefield reaches the other army), and
+        /// <paramref name="armyFirstSeconds"/> starts the window in which it prefers the other army, counted from
+        /// <paramref name="now"/> (server running time). MUST run before EnterWorld and before anything reads
+        /// <c>VisualAwarenessRangeSq</c>, which caches its first value. A no-op for a creature with no side (every other goal),
+        /// and for a value of 0 or less (the warlords pass none).
+        /// </summary>
+        public static void StampBattleArmy(Creature creature, double awarenessRange, double armyFirstSeconds, double now)
+        {
+            if (creature == null || creature.BattleSide == ACE.Server.WorldEvents.Battle.BattleSide.None)
+                return;
+
+            if (awarenessRange > 0 && double.IsFinite(awarenessRange))
+                creature.VisualAwarenessRange = awarenessRange;
+
+            if (armyFirstSeconds > 0)
+                creature.StampBattleArmyFirst(now, armyFirstSeconds);
+        }
+
+        /// <summary>
+        /// A Battle creature puts nothing into the world but itself. A roster weenie that carries generator profiles is a
+        /// generator the moment it is built (93 roster wcids), and one with a DeathSpawnWcid spawns on death: the children are
+        /// Attackable monsters that can only be adopted AFTER EnterWorld, where no property write is allowed, so they would stand
+        /// in the battle with no side. They are never created: the generator and the death-spawn trigger are removed in the same
+        /// construction step as the side stamp, before EnterWorld (ThreadDungeonSpawner.StripGenerator and StripDeathSpawn, the
+        /// same two routes the Thread run closes). Per instance: the shared weenie collections are replaced, never mutated.
+        /// Returns how many things were removed.
+        /// </summary>
+        public static int StripBattleChildren(Creature creature)
+        {
+            if (creature == null)
+                return 0;
+
+            var removed = ACE.Server.ThreadDungeons.ThreadDungeonSpawner.StripGenerator(creature);
+
+            if (ACE.Server.ThreadDungeons.ThreadDungeonSpawner.StripDeathSpawn(creature))
+                removed++;
+
+            return removed;
         }
 
         /// <summary>

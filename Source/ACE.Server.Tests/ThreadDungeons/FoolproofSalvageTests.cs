@@ -128,8 +128,14 @@ namespace ACE.Server.Tests.ThreadDungeons
             CollectionAssert.AreEqual(FoolproofSalvage.Wcids.ToArray(), bags.Select(e => e.GetProperty("wcid").GetUInt32()).ToArray());
             Assert.IsTrue(bags.All(e => e.GetProperty("qty").GetInt32() == 1 && e.GetProperty("scale").GetString() == "chance"));
 
-            var existing = pool.Where(e => e.GetProperty("weight").GetDouble() != 0.137).Sum(e => e.GetProperty("weight").GetDouble());
-            Assert.AreEqual(94.0, existing, 1e-9, "the existing entries are unchanged");
+            // the Mule's Gem of Knowledge (2026-12-24) is a later addition, pinned on its own
+            var gem = pool.Single(e => e.TryGetProperty("wcid", out var w) && w.GetUInt32() == 1009355);
+            Assert.AreEqual(4.0, gem.GetProperty("weight").GetDouble(), 1e-9);
+
+            var existing = pool.Where(e => e.GetProperty("weight").GetDouble() != 0.137 && !EventCrateRareDropsTests.IsRareDrop(e)
+                    && !(e.TryGetProperty("wcid", out var w) && w.GetUInt32() == 1009355))
+                .Sum(e => e.GetProperty("weight").GetDouble());
+            Assert.AreEqual(79.0, existing, 1e-9, "the existing entries are unchanged (94 less the Diamond Scarab, weight 15)");
             Assert.AreEqual(1.918, bags.Sum(e => e.GetProperty("weight").GetDouble()), 1e-9);
         }
 

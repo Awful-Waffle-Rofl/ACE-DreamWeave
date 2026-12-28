@@ -147,6 +147,20 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
+        public void PetHitMod_IsHitModWithoutTheWielderCut()
+        {
+            var owner = OwnerWielding(Wand(true));
+            var pet = Pet(owner);
+            var monster = TestCreatures.CreateDefender();
+
+            Assert.AreEqual(0.25f, SummonerFocus.HitMod(owner, monster), 1e-5f, "wielder hits monster: cut applies");
+            Assert.AreEqual(1.0f, SummonerFocus.PetHitMod(owner, monster), "the wielder cut never applies to drains");
+            Assert.AreEqual(1.0f, SummonerFocus.PetHitMod(owner, owner), "self");
+            Assert.AreEqual(1.70f, SummonerFocus.PetHitMod(pet, monster), 1e-5f, "a pet's dealt bonus still applies");
+            Assert.AreEqual(0.65f, SummonerFocus.PetHitMod(monster, pet), 1e-5f, "a monster draining the pet is still reduced");
+        }
+
+        [TestMethod]
         public void ResolvePetFocus_TargetlessReadReturnsTheFocus()
         {
             var focus = Wand(true);

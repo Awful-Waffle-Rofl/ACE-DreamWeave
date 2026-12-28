@@ -267,7 +267,13 @@ namespace ACE.Server.WorldEvents
             if (tuning.Spawner.KnightCount is int forced)
                 count = Math.Clamp(forced, 1, ProtectDef.MaxProtectedTargets);
 
-            var ring = WorldEventHoldRules.RingOffsets(count, radius);
+            // Moved off house cells BEFORE anything is laid out from it, so the knight, its wisps, pedestal and shrine stay together.
+            var shrine = protect.Shrine != null && protect.Shrine.Wcid != 0 ? WorldEventHoldRules.ShrineDecor(protect.Shrine) : null;
+            var land = new WorldEventDatLandscape();   // reads nothing unless a knight has to move
+            var clearArea = protect.ClearArea ?? new ClearAreaDef();
+            var ring = OpenRing(WorldEventHoldRules.RingOffsets(count, radius), shrine, tuning.Spawner.ShrineCount, centre,
+                p => WorldEventHouseBarrier.Blocks(p), p => evt.IsHeldLandblock(p.InstancedLandblock),
+                p => KnightGround(land, clearArea, p), NextBarrierPick);
             var tag = KnightTag(evt.RunId, run, protect.ShowHealthBar);
 
             var entries = new List<SpawnEntry>();
@@ -309,6 +315,80 @@ namespace ACE.Server.WorldEvents
             // Queued on the same landblock queue AFTER the knights, so a prop can never take a knight's spot first.
             if (scene.Count > 0)
                 SpawnDecor(evt, scene, centre, holdScene: true);
+        }
+
+        /// <summary>
+        /// <paramref name="ring"/> with every knight point moved off house cells (pure). A knight whose point, or whose shrine
+        /// (<paramref name="shrine"/>, for the first <paramref name="shrineCount"/> knights; null = all of them), is blocked is
+        /// moved to the nearest point where both are clear and <paramref name="held"/>, preferring one that is also
+        /// <paramref name="goodGround"/>; with none that is, the nearest clear and held point. Everything laid out from the ring
+        /// follows, and the shrine keeps its own offset from the knight, so it stays in range. A point with no such spot, and
+        /// every point of an indoor run, is left as it is.
+        /// </summary>
+        internal static List<WorldEventHoldRules.RingOffset> OpenRing(IReadOnlyList<WorldEventHoldRules.RingOffset> ring,
+            DecorDef shrine, int? shrineCount, Position centre, Func<Position, bool> blocked, Func<Position, bool> held,
+            Func<Position, bool> goodGround, Func<int, int> pick)
+        {
+            var result = ring.ToList();
+
+            if (centre == null || centre.Indoors)
+                return result;
+
+            var origin = centre.ToGlobal();
+
+            for (var i = 0; i < result.Count; i++)
+            {
+                var target = result[i];
+                var hasShrine = shrine != null && i < (shrineCount ?? result.Count);
+
+                // knight is where the knight would stand; its shrine sits at the same place relative to it as on the ring
+                bool Clear(Position knight)
+                {
+                    if (blocked(knight))
+                        return false;
+
+                    if (!hasShrine)
+                        return true;
+
+                    var at = knight.ToGlobal();
+                    var moved = new WorldEventHoldRules.RingOffset(at.X - origin.X, at.Y - origin.Y, target.YawDegrees);
+                    var spot = WorldEventHoldRules.PlaceTargetDecor(new[] { moved }, new[] { shrine })[0];
+
+                    return !blocked(NpcPosition(centre, spot.Dx, spot.Dy, 0f, 0f));
+                }
+
+                var position = NpcPosition(centre, target.Dx, target.Dy, 0f, target.YawDegrees);
+
+                if (Clear(position))
+                    continue;
+
+                var open = WorldEventHouseBarrier.FindOpenSpot(position, p => held(p) && Clear(p) && goodGround(p), pick)
+                    ?? WorldEventHouseBarrier.FindOpenSpot(position, p => held(p) && Clear(p), pick);
+
+                if (open == null)
+                {
+                    log.Warn($"[WORLDEVENT] knight point {position.ToLOCString()} is behind a house barrier and no open spot was found");
+                    continue;
+                }
+
+                var g = open.ToGlobal();
+                result[i] = new WorldEventHoldRules.RingOffset(g.X - origin.X, g.Y - origin.Y, target.YawDegrees);
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Whether a moved knight may stand at <paramref name="position"/> by the clear-area search's own rules:
+        /// <see cref="IWorldEventLandscape.GroundOk"/> (water, slope) and nothing (a building, a tree) within the target
+        /// clearance, which GroundOk does not look at.
+        /// </summary>
+        internal static bool KnightGround(IWorldEventLandscape land, ClearAreaDef def, Position position)
+        {
+            var g = position.ToGlobal();
+
+            return land.GroundOk(g.X, g.Y)
+                && WorldEventSpawnArea.BlockingSpot(0, 0, def.TargetClearance, land.ObstaclesNear(g.X, g.Y, def.TargetClearance, def.IgnoreRadius)) == null;
         }
 
         /// <summary>The landblock that owns <paramref name="positionLongId"/> (pure): null when the run does not hold it or none of the loaded blocks matches.</summary>
@@ -584,7 +664,7 @@ namespace ACE.Server.WorldEvents
                 return;
 
             var tuning = run?.Tuning ?? WorldEventHoldTuning.Defaults;
-            var entries = HoldWaveEntries(pick, plan);
+            var entries = HoldWaveEntries(pick, plan, RosterLevelOf(evt));
 
             if (entries.Count == 0)
                 return;
@@ -635,9 +715,9 @@ namespace ACE.Server.WorldEvents
 
         /// <summary>
         /// The spawn entries of one Hold wave batch (pure): see <see cref="SpawnHoldWave"/>. A finale boss batch is the champion
-        /// alone (entry 0); a level-offset slot keeps its moved level (no uplift back to the band, slot level moved with it).
+        /// alone (entry 0); a level-offset slot keeps its monster and is scaled to its moved level (<see cref="MovedSlotUplift"/>).
         /// </summary>
-        private static List<SpawnEntry> HoldWaveEntries(WavePick pick, HoldWavePlan plan)
+        internal static List<SpawnEntry> HoldWaveEntries(WavePick pick, HoldWavePlan plan, Func<uint, int?> levelOf = null)
         {
             var entries = new List<SpawnEntry>();
 
@@ -661,10 +741,17 @@ namespace ACE.Server.WorldEvents
                 var isElite = i == pick.EliteIndex;
                 var offset = plan.LevelOffsetSlots != null && plan.LevelOffsetSlots.TryGetValue(i, out var off) ? off : 0;
 
+                var slotLevel = WorldEventHoldRules.MovedSlotLevel(SlotLevelFor(pick, pick.TrashSlotLevelAt(i)), offset, NoSlotLevel);
+
+                // A moved slot keeps its monster and is scaled to the MOVED level: uplifted to it when the monster sits below that
+                // level's natural band, exactly as an unmoved slot is uplifted to its own level.
+                var uplift = offset == 0
+                    ? pick.TrashUpliftAt(i)
+                    : MovedSlotUplift(levelOf, trash[i], slotLevel);
+
                 entries.Add(new SpawnEntry(trash[i], overflowChampion: false,
                     isElite ? WorldEventWaveEntryKind.Elite : WorldEventWaveEntryKind.Trash,
-                    isElite && pick.EliteSynthetic, offset != 0 ? 0 : pick.TrashUpliftAt(i),
-                    WorldEventHoldRules.MovedSlotLevel(SlotLevelFor(pick, pick.TrashSlotLevelAt(i)), offset, NoSlotLevel)));
+                    isElite && pick.EliteSynthetic, uplift, slotLevel));
             }
 
             if (!plan.FinaleEscort)
@@ -682,6 +769,28 @@ namespace ACE.Server.WorldEvents
                 entries = entries.GetRange(0, Math.Max(1, keep));
 
             return entries;
+        }
+
+        /// <summary>The authored level of a roster member by wcid (null when the roster has no such member), for the moved-slot uplift.</summary>
+        private static Func<uint, int?> RosterLevelOf(WorldEvent evt)
+        {
+            var members = evt?.Composition?.Roster?.Members;
+
+            return wcid => members?.Find(m => m != null && m.Wcid == wcid)?.Level;
+        }
+
+        /// <summary>
+        /// The uplift level of a level-offset slot (pure): the moved slot level when the band uplift is on and the monster's authored
+        /// level sits below that level's natural trash band, else 0 (the same rule as an unmoved slot, evaluated at the moved level).
+        /// </summary>
+        internal static int MovedSlotUplift(Func<uint, int?> levelOf, uint wcid, int movedSlotLevel)
+        {
+            if (levelOf == null || movedSlotLevel <= 0 || !WorldEventRosterSelector.CurrentUpliftDials().Enabled)
+                return 0;
+
+            var level = levelOf(wcid);
+
+            return level == null ? 0 : WorldEventRosterSelector.UpliftLevelFor(level.Value, movedSlotLevel, WorldEventRosterSelector.TrashBand(movedSlotLevel).Low);
         }
 
         private static bool IsRangedSlot(HoldWavePlan plan, int i)
@@ -796,15 +905,15 @@ namespace ACE.Server.WorldEvents
         }
 
         /// <summary>
-        /// The finale's adds (finale_add_count of them, ordinary members of the boss's band, never the boss's own monster):
+        /// The finale's adds (finale_add_count of them, ordinary members of the roster, never the boss's own monster):
         /// placed as Wave kind under wave index -1 so they never count as a wave, each tagged as a plain seeker of the run.
         /// The caller (H6) times them every finale_add_interval_seconds. World thread.
         /// </summary>
-        public void SpawnHoldFinaleAdds(WorldEvent evt, IReadOnlyList<FamilyMember> members, LevelBand? band, uint bossWcid,
+        public void SpawnHoldFinaleAdds(WorldEvent evt, IReadOnlyList<FamilyMember> members, uint bossWcid,
             IReadOnlyList<Position> anchors, double healthMult, WorldEventHoldRun run, Random rng = null)
         {
             var tuning = run?.Tuning ?? WorldEventHoldTuning.Defaults;
-            var adds = WorldEventHoldRules.PickAdds(members, band, bossWcid, tuning.Spawner.FinaleAddCount, rng ?? new Random());
+            var adds = WorldEventHoldRules.PickAdds(members, bossWcid, tuning.Spawner.FinaleAddCount, rng ?? new Random());
 
             if (evt == null || adds.Count == 0)
                 return;
@@ -813,7 +922,7 @@ namespace ACE.Server.WorldEvents
             var entries = adds.Select(w => new SpawnEntry(w, overflowChampion: false, WorldEventWaveEntryKind.Trash, false, 0, NoSlotLevel)).ToList();
             var runId = evt.RunId;
 
-            Spawn(evt, entries, anchors, WorldEventSpawnKind.Wave, NoWaveIndex, band ?? default, healthMult, null,
+            Spawn(evt, entries, anchors, WorldEventSpawnKind.Wave, NoWaveIndex, default, healthMult, null,
                 (i, creature) =>
                 {
                     var tag = WorldEventHoldWavePlanner.BuildTag(plan, entries.Count, i, runId, run, tuning, null);

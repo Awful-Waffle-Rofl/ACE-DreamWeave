@@ -82,6 +82,8 @@ namespace ACE.Server.WorldObjects
             if (adminvision)
                 objDescriptionFlags &= ~ObjectDescriptionFlag.UiHidden;
 
+            objDescriptionFlags = ClientDescriptionFlags(this, objDescriptionFlags);
+
             writer.Write((uint)weenieFlags);
             writer.WriteString16L(Name ?? string.Empty);
             writer.WritePackedDword(WeenieClassId);
@@ -878,10 +880,38 @@ namespace ACE.Server.WorldObjects
             if ((CooldownDuration != null) && Math.Abs((float)CooldownDuration) >= 0.001)
                 weenieHeaderFlag2 |= WeenieHeaderFlag2.CooldownDuration;
 
-            if ((PetOwner != null) && (PetOwner != 0))
+            if (SendsPetOwnerToClient(this))
                 weenieHeaderFlag2 |= WeenieHeaderFlag2.PetOwner;
 
             return weenieHeaderFlag2;
+        }
+
+        /// <summary>
+        /// Whether the object description carries the pet owner. A pet does, so the client knows whose it is. A FightingMule does NOT:
+        /// the client refuses every spell on an object whose PublicWeenieDesc has a pet owner ("This spell cannot be cast on X",
+        /// ClientMagicSystem::ObjectCompatibleWithSpellTargetType), which would stop a player buffing a mule (owner ruling 2026-12-17).
+        /// Only the wire changes: the server-side PetOwner property and Player P_PetOwner link are untouched, and the server still refuses
+        /// every player harm to the mule (FightingMule.RefusesPlayerHarm). Same trade as the Allegiance Avatar fighter's ClientAttackable.
+        /// </summary>
+        internal static bool SendsPetOwnerToClient(WorldObject wo) =>
+            wo.PetOwner != null && wo.PetOwner != 0 && wo is not FightingMule;
+
+        /// <summary>
+        /// The description flags a client is sent. Identical to <paramref name="flags"/> for everything except a FightingMule while
+        /// mule_client_player_flag is on: that mule is described as a Player with the PK, PK-lite and free-PK bits clear. With no pet
+        /// owner on the wire (<see cref="SendsPetOwnerToClient"/>) the retail client then refuses to offer it as an attack target
+        /// (ClientCombatSystem::ObjectIsAttackable @ 0056a600: a player-flagged target is attackable only to a free-PK party or between two
+        /// PK or two PK-lite parties), yet still lets a helpful spell land on it (ClientMagicSystem::ObjectCompatibleWithSpellTargetType @ 00567230).
+        /// WIRE ONLY: it works on the local copy that SerializeCreateObject writes. The stored <see cref="ObjectDescriptionFlags"/> and every
+        /// property are untouched, so no server rule (duel hostility, damage gates, pet targeting) can see it.
+        /// </summary>
+        internal static ObjectDescriptionFlag ClientDescriptionFlags(WorldObject wo, ObjectDescriptionFlag flags)
+        {
+            if (wo is not FightingMule || !PropertyManager.GetBool("mule_client_player_flag").Item)
+                return flags;
+
+            return (flags | ObjectDescriptionFlag.Player)
+                & ~(ObjectDescriptionFlag.PlayerKiller | ObjectDescriptionFlag.PkLiteStatus | ObjectDescriptionFlag.FreePkStatus);
         }
 
         private void UpdateObjectDescriptionFlags()
@@ -903,11 +933,7 @@ namespace ACE.Server.WorldObjects
             if (WeenieType == WeenieType.Admin || WeenieType == WeenieType.Sentinel)
                 UpdateObjectDescriptionFlag(ObjectDescriptionFlag.Player, CloakStatus < CloakStatus.Creature);
 
-            // World Events Hold: a knight that shows its health bar is sent as attackable (the server still refuses every
-            // attack on it). The Allegiance Avatar fighter is sent as NOT attackable (monsters still fight it). Unchanged for
-            // everything else.
-            UpdateObjectDescriptionFlag(ObjectDescriptionFlag.Attackable,
-                ACE.Server.Avatars.Gauntlet.GauntletAvatarFighter.ClientAttackable(this, ACE.Server.WorldEvents.WorldEventHooks.HoldClientAttackable(this, Attackable)));
+            UpdateObjectDescriptionFlag(ObjectDescriptionFlag.Attackable, IsSentAsAttackable);
             UpdateObjectDescriptionFlag(ObjectDescriptionFlag.PlayerKiller, PlayerKillerStatus == PlayerKillerStatus.PK);
             UpdateObjectDescriptionFlag(ObjectDescriptionFlag.HiddenAdmin, HiddenAdmin);
             UpdateObjectDescriptionFlag(ObjectDescriptionFlag.UiHidden, UiHidden);
@@ -928,6 +954,15 @@ namespace ACE.Server.WorldObjects
             UpdateObjectDescriptionFlag(ObjectDescriptionFlag.WieldOnUse, WieldOnUse);
             UpdateObjectDescriptionFlag(ObjectDescriptionFlag.WieldLeft, WieldLeft);
         }
+
+        /// <summary>
+        /// The Attackable bit as SENT TO THE CLIENT, which is not always the server's <c>Attackable</c>. World Events
+        /// Hold: a knight that shows its health bar is sent as attackable (the server still refuses every attack on it).
+        /// The Allegiance Avatar fighter is sent as attackable too, so the client lets heals be cast on it (the server
+        /// refuses every player attack on it). Unchanged for everything else. The health feed reads it too.
+        /// </summary>
+        internal bool IsSentAsAttackable
+            => ACE.Server.Avatars.Gauntlet.GauntletAvatarFighter.ClientAttackable(this, ACE.Server.WorldEvents.WorldEventHooks.HoldClientAttackable(this, Attackable));
 
         private void UpdateObjectDescriptionFlag(ObjectDescriptionFlag flag, bool value)
         {

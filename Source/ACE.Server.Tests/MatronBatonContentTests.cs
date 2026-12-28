@@ -35,7 +35,7 @@ namespace ACE.Server.Tests
         {
             { 1, 32768 }, { 5, 150 }, { 8, 10 }, { 9, 16777216 }, { 16, 1 }, { 19, 8000 },
             { 46, 512 }, { 93, 1044 }, { 94, 16 }, { 105, 10 }, { 106, 350 }, { 107, 2000 },
-            { 108, 2000 }, { 109, 250 }, { 151, 2 }, { 158, 2 }, { 160, 355 }, { 179, 2 }, { 9095, 3 },
+            { 108, 2000 }, { 109, 250 }, { 151, 2 }, { 158, 2 }, { 160, 355 }, { 179, 2 }, { 9095, 11 },
         };
 
         private static readonly Dictionary<int, double> SharedFloats = new Dictionary<int, double>
@@ -81,13 +81,13 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void Batons_SalvageMaskIsThreeAndWorkmanshipIsTen()
+        public void Batons_SalvageMaskIsElevenAndWorkmanshipIsTen()
         {
             foreach (var b in Batons)
             {
                 var ints = ParseNumeric(b.Wcid, "weenie_properties_int");
 
-                Assert.AreEqual(3, (int)ints[9095], $"{b.Wcid}: ModSalvageAllowMask (Tourmaline | Amethyst).");
+                Assert.AreEqual(11, (int)ints[9095], $"{b.Wcid}: ModSalvageAllowMask (Tourmaline | Amethyst | Tailoring).");
                 Assert.AreEqual(10, (int)ints[105], $"{b.Wcid}: ItemWorkmanship (Tourmaline refuses casters without it).");
             }
         }

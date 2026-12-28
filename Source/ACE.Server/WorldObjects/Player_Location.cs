@@ -310,10 +310,12 @@ namespace ACE.Server.WorldObjects
         /// The instance is left at 0 - it is re-bound to realm 1's default instance at teleport time,
         /// because the realm registry is not populated when this static initialiser runs.
         /// </summary>
-        private static readonly Position DriftNetworkDrop = new Position(0x00070145, 70f, -85f, 0.005f, 0, 0, 1f, 0, 0);
+        // The one definition lives in NavRecalls (a pure type, so Nav eligibility and its tests never run this class's static
+        // initialiser, which reads the world database); the recall below and the Nav route offer the same drop.
+        private static readonly Position DriftNetworkDrop = ACE.Server.QuestTracker.Portals.Nav.NavRecalls.DriftNetworkDrop;
 
         /// <summary>Realm 1, "Weave Content 1" - the realm the Drift Network's content lives in.</summary>
-        private const ushort DriftNetworkRealmId = 1;
+        private const ushort DriftNetworkRealmId = ACE.Server.QuestTracker.Portals.Nav.NavRecalls.DriftNetworkRealmId;
 
         /// <summary>
         /// The traditional (retail) Town Network arrival point: the same hall, in the same landblock as
@@ -322,7 +324,7 @@ namespace ACE.Server.WorldObjects
         /// The instance is left at 0 for the same reason as DriftNetworkDrop - it is re-bound to the
         /// base realm's default instance at teleport time.
         /// </summary>
-        private static readonly Position TownNetworkDrop = new Position(0x00070145, 70f, -80f, 0.005f, 0, 0, 0, 1f, 0);
+        private static readonly Position TownNetworkDrop = ACE.Server.QuestTracker.Portals.Nav.NavRecalls.TownNetworkDrop;
 
         /// <summary>
         /// "/dn" - recall to the Drift Network, modelled on HandleActionTeleToMarketPlace: same guards,
@@ -1605,6 +1607,9 @@ namespace ACE.Server.WorldObjects
             // Threads (WaffleACE): we are past the pink-bubble retry above, so the player is really
             // in this instance now. Latch that on the run, if this instance is one.
             NoteThreadDungeonArrival();
+
+            // DreamWeave web client: tell a subscribed session whether it is now in a Thread (automation is banned there).
+            SendAutoPlayZoneIfSubscribed();
 
             // IP active-player limit (WaffleACE): enforced on arrival, after the exit reconciliations above so
             // activity confinement reflects the post-arrival state. Marshalled onto the world queue because this

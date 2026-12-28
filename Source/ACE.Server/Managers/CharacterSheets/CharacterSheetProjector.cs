@@ -228,7 +228,8 @@ namespace ACE.Server.Managers.CharacterSheets
         /// <summary>
         /// The carried (not worn) items that matter to a suit, each as a "pack" SuitItem. Walks the main pack and
         /// each side container's Inventory, one level deep, deduped by guid like Player.GetAllPossessions; anything
-        /// whose guid is in <paramref name="equippedGuids"/> is dropped. The suit-relevance filter runs BEFORE the
+        /// whose guid is in <paramref name="equippedGuids"/> is dropped. Each row says which it came from in
+        /// <c>InSidePack</c> (false for the main pack, true for a side container's contents). The suit-relevance filter runs BEFORE the
         /// projection, so a non-suit item costs one property read. At most <paramref name="maxItems"/> are projected,
         /// in a DETERMINISTIC order (main-pack items by guid, then side packs by PlacementPosition then guid, each
         /// with its items by guid), so which items survive the cap does not depend on dictionary order.
@@ -243,19 +244,20 @@ namespace ACE.Server.Managers.CharacterSheets
             var seen = new HashSet<uint>();
             var mainPack = inventory.Where(i => i != null).OrderBy(i => i.Guid.Full).ToList();
 
-            IEnumerable<WorldObject> Walk()
+            // The flag is where the item was FOUND: the main-pack list is false, a side container's contents are true.
+            IEnumerable<(WorldObject Item, bool InSidePack)> Walk()
             {
                 foreach (var item in mainPack)
-                    yield return item;
+                    yield return (item, false);
 
                 foreach (var container in mainPack.OfType<Container>().OrderBy(c => c.PlacementPosition ?? 0).ThenBy(c => c.Guid.Full))
                 {
                     foreach (var sub in container.Inventory.Values.OrderBy(i => i.Guid.Full).ToList())
-                        yield return sub;
+                        yield return (sub, true);
                 }
             }
 
-            foreach (var item in Walk())
+            foreach (var (item, inSidePack) in Walk())
             {
                 try
                 {
@@ -272,7 +274,7 @@ namespace ACE.Server.Managers.CharacterSheets
                         break;
                     }
 
-                    pack.Add(SuitItemProjector.FromItem(item, SuitItem.SourcePack) with { HolderGuid = holderGuid });
+                    pack.Add(SuitItemProjector.FromItem(item, SuitItem.SourcePack) with { HolderGuid = holderGuid, InSidePack = inSidePack });
                 }
                 catch (Exception ex)
                 {

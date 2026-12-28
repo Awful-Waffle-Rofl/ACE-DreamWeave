@@ -9,6 +9,7 @@ using ACE.Server.Entity;
 using ACE.Server.Entity.Actions;
 using ACE.Server.HazardMechanics;
 using ACE.Server.Managers;
+using ACE.Server.TestYourMight;
 using ACE.Server.WorldEvents.Defs;
 using ACE.Server.WorldEvents.Objectives;
 using ACE.Server.WorldObjects;
@@ -97,14 +98,28 @@ namespace ACE.Server.WorldEvents
         /// <summary>
         /// The floor on how long a run lasts (TECH-DESIGN 2.15). Measured from <see cref="ActiveAt"/>.
         ///
+        /// The default is 0 (owner decision 2026-12-12): a run ends on the tick its objective completes instead of lingering, and the
+        /// phased Destroy the Source fight is kept from being trivially short by <c>world_events_destroy_source_min_phase_seconds</c>
+        /// instead. A per-run <c>--min-duration</c> (or the admin panel field) still sets a real floor. This minimum now governs ONLY the
+        /// completion hold and its status text; the champion arrival, the hazard ramp and the wave suppression moved to
+        /// <see cref="PacingSeconds"/>, so they keep their 300 s timing.
+        ///
         /// A kill-count run used to be over the moment the target was met, which on a big turnout could be
         /// under a minute - the objective resolves against the audience at the FIRST evaluation and never
         /// grows, so twenty people arriving late made an event that was already sized for four evaporate.
-        /// Three things hang off this minimum: kill-count completion is deferred until it passes, the wave
+        /// Three things hung off this minimum: kill-count completion is deferred until it passes, the wave
         /// cadence stops suppressing waves against the remaining kill count until it passes, and the family
-        /// champion arrives at it rather than at a fixed wave index.
+        /// champion arrives at it rather than at a fixed wave index. Only the first still does; the other two
+        /// follow <see cref="PacingSeconds"/>.
         /// </summary>
-        public const int DefaultMinDurationSeconds = 300;
+        public const int DefaultMinDurationSeconds = 0;
+
+        /// <summary>
+        /// The default pacing horizon (the old default minimum duration): when the family champion or named boss arrives, over what time
+        /// the hazard count ramps, and when the wave suppression and the dead-source wave early-out switch on. Decoupled from the
+        /// completion hold on 2026-12-12 so ending a run at completion does not also pull the boss and the hazards to the first tick.
+        /// </summary>
+        public const int DefaultPacingSeconds = 300;
 
         public const int DefaultAbandonAfterSeconds = 90;
         public const int DefaultWipeGraceSeconds = 60;
@@ -166,6 +181,29 @@ namespace ACE.Server.WorldEvents
         /// Null only when the run has no anchor or no usable radius.
         /// </summary>
         public WorldEventArena Arena { get; private set; }
+
+        private readonly object battlePerimeterLock = new object();
+        private ACE.Server.ThreadDungeons.OutdoorCreaturePerimeter battlePerimeter;
+
+        /// <summary>
+        /// Battle only: the perimeter every army creature and warlord is stamped with (centre = the anchor, radius =
+        /// <see cref="Arena"/>.Radius; see <see cref="Battle.BattlePerimeter"/>). Built on first read, once per run, and immutable
+        /// after. The first read is Spawn on the world thread, before any creature is in the world; a read before the arena exists
+        /// returns null and is not cached. Null for every other goal, for no arena, and for an indoor anchor.
+        /// </summary>
+        public ACE.Server.ThreadDungeons.OutdoorCreaturePerimeter BattlePerimeter
+        {
+            get
+            {
+                lock (battlePerimeterLock)
+                {
+                    if (battlePerimeter == null)
+                        battlePerimeter = Battle.BattlePerimeter.Build(Composition?.Goal?.TypeKind, Arena);
+
+                    return battlePerimeter;
+                }
+            }
+        }
 
         /// <summary>
         /// The presence ledger (presence payout): how much of the window each player spent inside
@@ -671,13 +709,66 @@ namespace ACE.Server.WorldEvents
 
             pooledLootLatched = true;
 
-            if (enabled)
+            // Trash without corpses (world_events_trash_corpses_enabled off) never banks: the pool stays null, so a latched-on
+            // pooled-loot switch cannot bank event trash. LatchTrashCorpses runs first on the Active edge.
+            if (enabled && !TrashCorpseless)
                 LootPool = new WorldEventLootPool();
 
-            log.Info($"[WORLDEVENT] run={RunId} pooled loot {(enabled ? "on" : "off")}");
+            log.Info($"[WORLDEVENT] run={RunId} pooled loot {(LootPool != null ? "on" : "off")}{(enabled && LootPool == null ? " (switch on, suppressed: trash corpses off)" : "")}");
         }
 
         private bool pooledLootLatched;
+
+        /// <summary>The live switch the run latches at Active (see <see cref="LatchTrashCorpses"/>).</summary>
+        public const string TrashCorpsesTunable = "world_events_trash_corpses_enabled";
+
+        /// <summary>
+        /// True when this run's non-boss creatures leave no corpse and bank nothing (world_events_trash_corpses_enabled
+        /// latched OFF, the default). False for a run that never latched, so a run outside the Active edge keeps the old
+        /// corpse behaviour. Read by Creature.IsWorldEventTrashCorpselessDeath. See <see cref="LatchTrashCorpses"/>.
+        /// </summary>
+        public bool TrashCorpseless { get; private set; }
+
+        /// <summary>
+        /// True only once the run has latched world_events_trash_corpses_enabled ON (a run that never latched, or latched
+        /// corpseless, is false). The "corpses ON" side of <see cref="TrashCorpseless"/>, which cannot tell a never-latched run apart.
+        /// </summary>
+        public bool TrashCorpsesLatchedOn => trashCorpsesLatched && !TrashCorpseless;
+
+        /// <summary>
+        /// Latches the trash-corpse switch for this run: <paramref name="corpsesEnabled"/> false makes the run's non-boss
+        /// creatures corpseless. Only the first call has any effect, so a mid-run flip changes the NEXT run only. Called
+        /// ahead of <see cref="LatchPooledLoot"/>, which consults it. internal so tests can latch without a shard config.
+        /// </summary>
+        internal void LatchTrashCorpses(bool corpsesEnabled)
+        {
+            if (trashCorpsesLatched)
+                return;
+
+            trashCorpsesLatched = true;
+            TrashCorpseless = !corpsesEnabled;
+
+            log.Info($"[WORLDEVENT] run={RunId} trash corpses {(corpsesEnabled ? "on" : "off")}");
+        }
+
+        private bool trashCorpsesLatched;
+
+        /// <summary>
+        /// <see cref="TrashCorpsesTunable"/>, with an explicit false fallback (the new, corpseless behaviour is the default).
+        /// A read that throws - a unit test has no shard config - reads as corpses ON, the old behaviour and so the safe direction.
+        /// </summary>
+        private bool ReadTrashCorpsesSwitch()
+        {
+            try
+            {
+                return PropertyManager.GetBool(TrashCorpsesTunable, false).Item;
+            }
+            catch (Exception ex)
+            {
+                log.Error($"[WORLDEVENT] run={RunId} could not read {TrashCorpsesTunable}; trash leaves corpses for this run", ex);
+                return true;
+            }
+        }
 
         /// <summary>
         /// <see cref="PooledLootTunable"/>, with an explicit true fallback (GetBool's own fallback reads false before the
@@ -699,9 +790,12 @@ namespace ACE.Server.WorldEvents
 
         /// <summary>
         /// True when <paramref name="creatureGuid"/> is this run's boss - the one creature placed in the Boss spawn slot
-        /// (a Named boss, or the family champion standing in for one). It keeps its normal corpse and loot.
+        /// (a Named boss, or the family champion standing in for one), or one of a two-army run's warlords (placed as wave creatures
+        /// but recorded by the spawner as bosses). It keeps its normal corpse and loot, never a ground drop.
+        /// While the run's back-reference exists this is the lookup; once Finish nulls it, the creature's own
+        /// <see cref="Creature.WorldEventBoss"/> flag carries the same fact.
         /// </summary>
-        public bool IsPooledLootBoss(uint creatureGuid) => creatureGuid != 0 && Spawner.BossGuid == creatureGuid;
+        public bool IsPooledLootBoss(uint creatureGuid) => creatureGuid != 0 && (Spawner.BossGuid == creatureGuid || Spawner.IsBattleBossGuid(creatureGuid));
 
         /// <summary>
         /// Finish, entering Rewarding: freezes the seats (every character with a participation record - the
@@ -966,6 +1060,13 @@ namespace ACE.Server.WorldEvents
         public int MinDurationSeconds => Math.Max(0, Request?.MinDurationSeconds ?? DefaultMinDurationSeconds);
 
         /// <summary>
+        /// The pacing horizon for this run: the per-run minimum duration when one was set above 0, else
+        /// <see cref="DefaultPacingSeconds"/>. Never 0, so a default run keeps the old 300 s timing for the champion, the hazard
+        /// ramp and the wave suppression while its completion hold is off.
+        /// </summary>
+        public int PacingSeconds => MinDurationSeconds > 0 ? MinDurationSeconds : DefaultPacingSeconds;
+
+        /// <summary>
         /// Whether the minimum duration has elapsed (TECH-DESIGN 2.15, D6 - pure). A minimum of 0 or less
         /// is always elapsed, which is what makes the whole feature switchable off per run; a run that is
         /// not Active yet (<paramref name="activeAt"/> 0) never is.
@@ -989,9 +1090,9 @@ namespace ACE.Server.WorldEvents
         /// announcement, so a run that is won early keeps running rather than evaporating. The rift case
         /// carries one extra obligation, discharged in <see cref="SpawnWave"/>: with every rift already
         /// down there would be nothing left to fight, so the "no further waves" early-out is itself held
-        /// until the minimum passes.
+        /// until the pacing horizon passes.
         ///
-        /// kill_boss needs no rule here at all - its champion does not exist until the minimum passes, so
+        /// kill_boss needs no rule here at all - its champion does not exist until the pacing horizon passes, so
         /// its BossGuid is still 0 and the objective cannot report complete.
         /// </summary>
         public static bool CompletionAllowed(GoalType goal, bool minDurationElapsed)
@@ -1187,8 +1288,37 @@ namespace ACE.Server.WorldEvents
         /// The run maximum length in seconds: an explicit request maximum when one was given (it always wins),
         /// otherwise the larger of the 600 s default and the goal maxDurationSeconds. Min duration is unchanged.
         /// </summary>
-        public int EffectiveMaxDurationSeconds =>
-            ResolveMaxDuration(Request?.MaxDurationSeconds, Composition?.Goal?.MaxDurationSeconds ?? 0);
+        public int EffectiveMaxDurationSeconds
+        {
+            get
+            {
+                // A Battle goal's limit follows the world_events_battle_* settings and is latched with the objective (the settings'
+                // NextRun rule), so the clock the objective latched and this limit agree for the whole run. Other goals read it as ever.
+                if (Composition?.Goal?.TypeKind == GoalType.Battle)
+                    return ResolveMaxDuration(Request?.MaxDurationSeconds, battleGoalMax ??= GoalMaxSeconds(Composition.Goal));
+
+                return ResolveMaxDuration(Request?.MaxDurationSeconds, Composition?.Goal?.MaxDurationSeconds ?? 0);
+            }
+        }
+
+        // The Battle goal's own limit, latched from the objective's snapshot when the objective is built (LatchBattleGoalMax); read
+        // live once on first use if no objective latched it (a run built some other way).
+        private int? battleGoalMax;
+
+        /// <summary>Latches a Battle goal's limit from the snapshot its objective latched (the factory calls this once, while Idle). A value of 0 or less is ignored.</summary>
+        internal void LatchBattleGoalMax(int seconds)
+        {
+            if (seconds > 0)
+                battleGoalMax = seconds;
+        }
+
+        /// <summary>
+        /// The goal's own maxDurationSeconds as a run is sized by it: for a Battle goal the world_events_battle_run_max_seconds setting
+        /// over goals.json, never below the effective phase total (WorldEventBattleSettingsResolver.GoalMaxSeconds); for every other
+        /// goal the goal's value, 0 when there is none.
+        /// </summary>
+        public static int GoalMaxSeconds(GoalDef goal) =>
+            goal?.TypeKind == GoalType.Battle ? WorldEventBattleSettingsResolver.GoalMaxSeconds(goal) : goal?.MaxDurationSeconds ?? 0;
 
         /// <summary>
         /// The per-goal duration rule (D6 - pure): an EXPLICIT request maximum always wins, shorter or longer than
@@ -1416,7 +1546,7 @@ namespace ACE.Server.WorldEvents
 
             log.Info($"[WORLDEVENT] run={RunId} announce lead={AnnounceLeadSeconds}s flavour={flavour ?? "(none)"}");
 
-            Announce(WorldEventAnnouncer.StartLine(Composition?.Source, Composition?.FamilyDisplayName, AnchorName));
+            Announce(NameCaller(WorldEventAnnouncer.StartLine(Composition?.Source, Composition?.FamilyDisplayName, AnchorName)));
 
             // Asheron's Protection (WaffleACE): a second global line, immediately after the ordinary start
             // announcement, only while world events and death protection are both on. Latched so Finish
@@ -1946,6 +2076,7 @@ namespace ACE.Server.WorldEvents
                             // Pooled loot is latched HERE, once per run, before the first wave can spawn: a creature
                             // of this run either banks for its whole life or corpses for its whole life, whatever
                             // the switch does mid-run.
+                            LatchTrashCorpses(ReadTrashCorpsesSwitch());
                             LatchPooledLoot(ReadPooledLootSwitch());
 
                             // The wipe grace (TECH-DESIGN 2.2) starts counting only once a live participant
@@ -1959,9 +2090,9 @@ namespace ACE.Server.WorldEvents
                             // After the decor (the element may follow its style). Never throws.
                             StartHazard(now);
 
-                            Announce(WorldEventAnnouncer.ActiveLine(
+                            Announce(NameCaller(WorldEventAnnouncer.ActiveLine(
                                 Composition?.Source, Composition?.FamilyDisplayName, Composition?.Goal, AnchorName,
-                                Composition?.GoalDisplayName), relayToDiscord: true);
+                                Composition?.GoalDisplayName)), relayToDiscord: true);
 
                             relayedToDiscord = true;
                         }
@@ -2000,7 +2131,7 @@ namespace ACE.Server.WorldEvents
         ///
         /// The champion is NOT placed here any more (TECH-DESIGN 2.15). Both champion cases - the kill_boss
         /// goal's objective champion, which used to spawn on this edge, and the escalation champion, which
-        /// used to spawn at wave index 2 - now arrive together at the minimum-duration mark, from
+        /// used to spawn at wave index 2 - now arrive together at the pacing-horizon mark, from
         /// <see cref="TickChampion"/>.
         /// </summary>
         private void OnBecameActive(double now)
@@ -2062,7 +2193,9 @@ namespace ACE.Server.WorldEvents
 
                     if (styles != null && styles.Count > 0)
                     {
-                        var style = WorldEventSpawner.PickDecorStyle(styles, null);
+                        // --element pins the style: the one whose element matches (the composer already refused a source that has none).
+                        var pinnedIndex = WorldEventElementPin.PickStyleIndex(theme.Hazard?.StyleElements, styles.Count, Request?.Element, null);
+                        var style = pinnedIndex >= 0 ? styles[pinnedIndex] : WorldEventSpawner.PickDecorStyle(styles, null);
 
                         if (style != null)
                         {
@@ -2186,7 +2319,7 @@ namespace ACE.Server.WorldEvents
             // The UNION roster, not Composition.Family: every per-slot draw of a two-family run comes from
             // both families' members at once (TECH-DESIGN 2.3). For a one-family run Roster IS that family's
             // roster, so this path is unchanged there.
-            var family = Composition?.Roster;
+            var family = objectiveWave?.Roster ?? Composition?.Roster;
 
             if (theme == null || family == null)
                 return;
@@ -2195,7 +2328,7 @@ namespace ACE.Server.WorldEvents
                 WaveIndex++;
 
             if (ShouldStopWavesForDeadSources(sourcesSpawned, Spawner.AllSourcesDead,
-                    MinDurationElapsed(now, ActiveAt, MinDurationSeconds)))
+                    MinDurationElapsed(now, ActiveAt, PacingSeconds)))
             {
                 log.Info($"[WORLDEVENT] run={RunId} every objective spawn is down; no further waves");
                 return;
@@ -2235,7 +2368,7 @@ namespace ACE.Server.WorldEvents
             else
                 EvaluatePace(now);
 
-            var alive = Spawner.LiveCount;
+            var alive = objectiveWave?.Alive?.Invoke() ?? Spawner.LiveCount;
 
             var extraQuantity = objectiveWave?.ExtraQuantity?.Invoke(theme) ?? 0;
 
@@ -2358,7 +2491,7 @@ namespace ACE.Server.WorldEvents
         /// minimum duration - the first ended the run as soon as somebody killed it, and the second fired
         /// on a wave counter that has nothing to do with elapsed time.
         ///
-        /// It is placed at the first Active tick past the minimum, and RETRIED every Active tick after
+        /// It is placed at the first Active tick past the pacing horizon, and RETRIED every Active tick after
         /// that (2026-08-16) until it either lands or the run gives up - a stage run once latched a failed
         /// placement permanently and ground on for nine more minutes structurally unwinnable, because a
         /// jittered anchor can be transiently blocked (a wave that just landed on the same spot) without
@@ -2379,7 +2512,7 @@ namespace ACE.Server.WorldEvents
         /// <see cref="DecideChampionTick"/> below.
         ///
         /// A NAMED boss (BOSS-STANDARD.md) arrives on exactly the same edge, which is what keeps
-        /// KillBossObjective honest: BossGuid stays 0 until the minimum passes, so the objective cannot
+        /// KillBossObjective honest: BossGuid stays 0 until the pacing horizon passes, so the objective cannot
         /// complete before then however fast the boss dies afterwards.
         /// </summary>
         private void TickChampion(double now)
@@ -2388,7 +2521,7 @@ namespace ACE.Server.WorldEvents
                 return;
 
             var kind = Composition?.Boss?.Kind ?? BossKind.None;
-            var minElapsed = MinDurationElapsed(now, ActiveAt, MinDurationSeconds);
+            var minElapsed = MinDurationElapsed(now, ActiveAt, PacingSeconds);
 
             if (!ChampionDue(kind, minElapsed))
                 return;
@@ -2485,7 +2618,8 @@ namespace ACE.Server.WorldEvents
         /// <summary>
         /// Whether the boss should be placed on this tick (D6 - pure). Both non-None kinds spawn - the
         /// family champion picked from the roster, and the named boss's own wcid - and neither before the
-        /// minimum duration has elapsed.
+        /// pacing horizon has elapsed (callers pass <see cref="MinDurationElapsed"/> evaluated against
+        /// <see cref="PacingSeconds"/>, not against the completion-hold minimum).
         /// </summary>
         public static bool ChampionDue(BossKind kind, bool minDurationElapsed)
         {
@@ -3279,12 +3413,12 @@ namespace ACE.Server.WorldEvents
         ///
         /// The rift theme's pressure IS the rifts: once they are all down the run is decided, and another
         /// wave would only be something to fight after the objective is already satisfied. That reasoning
-        /// inverts while the minimum duration is still holding the run open (TECH-DESIGN 2.15):
+        /// inverts while the completion hold (a per-run minimum duration above 0) is holding the run open (TECH-DESIGN 2.15):
         /// destroy_source completion is now deferred exactly like kill_count, so between the last rift
         /// falling and the minimum expiring there IS a window to fill, and filling it is the whole point -
         /// that window is where the high score and the MVP announcement are decided.
         ///
-        /// After the minimum the original early-out applies again, unchanged. A theme that never placed an
+        /// After the pacing horizon the original early-out applies again, unchanged. A theme that never placed an
         /// objective spawn (<paramref name="sourcesSpawned"/> false) is unaffected either way.
         /// </summary>
         public static bool ShouldStopWavesForDeadSources(bool sourcesSpawned, bool allSourcesDead,
@@ -3395,6 +3529,7 @@ namespace ACE.Server.WorldEvents
             // (WorldEventSpawner.cs LiveCount / Adopt / CountsAsWavePressure). So a rift still standing or
             // the Sky Rift discs overhead can never masquerade as "the field is clear".
             var minElapsed = MinDurationElapsed(now, ActiveAt, MinDurationSeconds);
+            var pacingElapsed = MinDurationElapsed(now, ActiveAt, PacingSeconds);
 
             var active = State == WorldEventState.Active;
 
@@ -3406,11 +3541,11 @@ namespace ACE.Server.WorldEvents
 
             var alive = Spawner.LiveCount;
 
-            // TECH-DESIGN 2.15: before the minimum, WP-20's suppression is switched off entirely. Killing
+            // TECH-DESIGN 2.15: before the pacing horizon, WP-20's suppression is switched off entirely. Killing
             // past the target is fine and expected - overshoot costs nothing - but a run that stops
             // spawning at minute one and has four more minutes to serve is an empty field, which is the
-            // whole failure this minimum exists to prevent.
-            var remaining = minElapsed ? Objective?.RemainingKills : null;
+            // whole failure this horizon exists to prevent.
+            var remaining = pacingElapsed ? Objective?.RemainingKills : null;
 
             if (!ShouldSpawnNextWave(active, complete, lastWaveIndexSpawned, alive, now, lastWaveAt,
                     interval, MinWaveGapSeconds, remaining))
@@ -3479,12 +3614,12 @@ namespace ACE.Server.WorldEvents
             }
         }
 
-        /// <summary>The live count at <paramref name="now"/>: the ramp over the minimum duration, held a step short of the top until the boss is placed.</summary>
+        /// <summary>The live count at <paramref name="now"/>: the ramp over the pacing horizon, held a step short of the top until the boss is placed.</summary>
         private int HazardCountNow(double now)
         {
             var hasBoss = (Composition?.Boss?.Kind ?? BossKind.None) != BossKind.None;
 
-            return WorldEventHazards.CountAt(now, ActiveAt, MinDurationSeconds, hazardPlan.CountLow, hazardPlan.CountHigh, hasBoss, championSpawned);
+            return WorldEventHazards.CountAt(now, ActiveAt, PacingSeconds, hazardPlan.CountLow, hazardPlan.CountHigh, hasBoss, championSpawned);
         }
 
         /// <summary>
@@ -3501,7 +3636,7 @@ namespace ACE.Server.WorldEvents
 
             try
             {
-                hazardElement ??= WorldEventHazards.ResolveElement(hazardPlan, hazardDecorStyleIndex, hazardRng);
+                hazardElement ??= WorldEventHazards.ResolveElement(hazardPlan, hazardDecorStyleIndex, hazardRng, Request?.Element);
 
                 var kind = WorldEventHazards.NextRunKind(hazardPlan, hazardRng);
                 var anchorZ = Arena?.Centre?.PositionZ ?? 0f;
@@ -3771,6 +3906,8 @@ namespace ACE.Server.WorldEvents
 
             TickBossDamage();
 
+            TickWarlordDamage();
+
             TickBossHealthMilestones();
 
             try
@@ -3986,7 +4123,13 @@ namespace ACE.Server.WorldEvents
             // A friendly this run placed for the players to defend (WorldEventSpawner.IsFriendlyGuid) was killed by the
             // monsters, not by the players: it is no credit, so it neither keeps an empty run alive nor arms the wipe rule.
             // Every other death is credit exactly as before.
-            if (creature == null || !Spawner.IsFriendlyGuid(creature.Guid.Full))
+            //
+            // The objective may also refuse the death as credit (IWorldEventObjective.CountsAsCredit): a death that earned
+            // nothing then neither keeps the run alive nor feeds the throughput below. Everything else a death does -
+            // the spawner's bookkeeping, the participation ledger, the objective's own forward - still runs.
+            var countsAsCredit = ObjectiveCountsDeathAsCredit(creature);
+
+            if (countsAsCredit && (creature == null || !Spawner.IsFriendlyGuid(creature.Guid.Full)))
                 LastCreditAt = Now();
 
             // Before Spawner.OnDied, purely so the classification reads the spawner's sets exactly as they
@@ -3994,7 +4137,8 @@ namespace ACE.Server.WorldEvents
             // throughput must never cost the run its death bookkeeping (C16).
             try
             {
-                NoteThroughput(creature);
+                if (countsAsCredit)
+                    NoteThroughput(creature);
             }
             catch (Exception ex)
             {
@@ -4027,6 +4171,24 @@ namespace ACE.Server.WorldEvents
             }
 
             log.Info($"[WORLDEVENT] run={RunId} death wcid={creature?.WeenieClassId ?? 0} guid=0x{(creature?.Guid.Full ?? 0):X8} lastDamager={lastDamager?.Name ?? "none"} topDamager={topDamager?.Name ?? "none"}");
+        }
+
+        /// <summary>
+        /// The objective's say on whether this death is run credit (IWorldEventObjective.CountsAsCredit). True when there
+        /// is no objective, and when the hook throws: a broken hook must read as the old behaviour, never as a run that
+        /// can no longer be credited.
+        /// </summary>
+        private bool ObjectiveCountsDeathAsCredit(Creature creature)
+        {
+            try
+            {
+                return Objective == null || Objective.CountsAsCredit(creature);
+            }
+            catch (Exception ex)
+            {
+                log.Error($"[WORLDEVENT] run={RunId} objective CountsAsCredit threw", ex);
+                return true;
+            }
         }
 
         /// <summary>
@@ -4113,12 +4275,12 @@ namespace ACE.Server.WorldEvents
                     ? boss.DisplayName
                     : "the champion";
 
-                Announce(WorldEventAnnouncer.OutcomeLine(
+                Announce(NameCaller(WorldEventAnnouncer.OutcomeLine(
                     outcome, Composition?.Goal, AnchorName, mvp, Participation.TopKiller(), Participation.Count, bossName,
                     Composition?.GoalDisplayName,
                     ObjectiveOutcomeTemplate(Composition?.SuccessTemplate, success: true),
                     ObjectiveOutcomeTemplate(Composition?.FailTemplate, success: false),
-                    Composition?.ObjectiveNoun, Composition?.ObjectiveNounPlural),
+                    Composition?.ObjectiveNoun, Composition?.ObjectiveNounPlural)),
                     relayToDiscord: relayedToDiscord);
 
                 // Asheron's Protection (WaffleACE): the matching end line, immediately after the ordinary
@@ -4133,7 +4295,7 @@ namespace ACE.Server.WorldEvents
                 // about), and a family champion has no authored voice at all.
                 if (BossWins(outcome))
                 {
-                    var failLine = WorldEventAnnouncer.BossFailLine(Composition?.Boss, null);
+                    var failLine = WorldEventAnnouncer.BossFailLine(FailLineBoss(), null);
 
                     if (!string.IsNullOrEmpty(failLine))
                         Announce(failLine);
@@ -4170,6 +4332,22 @@ namespace ACE.Server.WorldEvents
                     log.Error($"[WORLDEVENT] run={RunId} cache spawn threw", ex);
                 }
 
+                // Test Your Might: hand the qualifier snapshot to the contest inbox. The ledgers are final here (the presence
+                // window closed above, the quiet-private members are frozen). Enqueue only: this runs under
+                // WorldEventManager.sync from a command thread too, so it must not block or touch a world object. Its own
+                // try/catch, so a broken hand-off can never stop the creature pass or the claim window below.
+                try
+                {
+                    var handoff = BuildContestHandoff(outcome);
+
+                    if (handoff != null)
+                        ContestHandoffSink(handoff);
+                }
+                catch (Exception ex)
+                {
+                    log.Error($"[WORLDEVENT] run={RunId} contest hand-off threw", ex);
+                }
+
                 // TECH-DESIGN 2.2 step 5 vs 2.7: the creatures go NOW, not at the end of the claim window.
                 // A run is over the moment it resolves, and no event monster may linger while players walk
                 // up to the caches. Only the caches themselves survive, until DestroyCaches runs at window
@@ -4183,6 +4361,67 @@ namespace ACE.Server.WorldEvents
             // Aborted outcomes never reach Rewarding, so there are no caches to exempt and the creature
             // pass is folded into the single cleanup below.
             CompleteCleanup(now, $"finish:{outcome}");
+        }
+
+        /// <summary>Test seam: where Finish sends the contest hand-off. Defaults to <see cref="TymInbox.Offer"/>. A test must restore it in a finally block.</summary>
+        internal static Action<TymHandoff> ContestHandoffSink = TymInbox.Offer;
+
+        /// <summary>
+        /// The Test Your Might hand-off for a run that just entered Rewarding, or null when there is none: the setting
+        /// <c>test_your_might_enabled</c> is off, the outcome is FailedNoParticipants (Aborted* never reach the call site), the
+        /// composition has no reward axis, or nobody qualifies. A qualifier is a character who would be paid the outcome crate by
+        /// a Weave Cache claim (<see cref="WorldEventCacheHandler.QualifiesForReward"/>), drawn from everyone the presence ledger
+        /// saw inside and everyone with a participation record. Reads ledgers and settings only; touches no world object.
+        /// </summary>
+        internal TymHandoff BuildContestHandoff(WorldEventOutcome outcome)
+        {
+            if (outcome == WorldEventOutcome.FailedNoParticipants || IsAborted(outcome))
+                return null;
+
+            if (!PropertyManager.GetBool("test_your_might_enabled", true).Item)
+                return null;
+
+            var reward = Composition?.Reward;
+            var anchor = Composition?.AnchorPosition;
+
+            if (reward == null || anchor == null)
+                return null;
+
+            var candidates = new SortedSet<uint>();
+
+            if (Presence != null)
+            {
+                foreach (var guid in Presence.LastInside.Keys)
+                    candidates.Add(guid);
+            }
+
+            // One snapshot of the ledger for the whole walk: Records clones every record, and Finish runs this under WorldEventManager.sync.
+            IReadOnlyCollection<ParticipantRecord> snapshot = Participation != null ? Participation.Records : Array.Empty<ParticipantRecord>();
+            var records = new Dictionary<uint, ParticipantRecord>();
+
+            foreach (var record in snapshot)
+            {
+                candidates.Add(record.CharacterGuid);
+                records[record.CharacterGuid] = record;
+            }
+
+            var policy = WorldEventCacheHandler.ClaimPolicyFor(this);
+            var settings = WorldEventCacheHandler.ReadClaimSettings();
+            var qualifiers = new List<TymQualifier>();
+
+            foreach (var guid in candidates)
+            {
+                if (!WorldEventCacheHandler.QualifiesForReward(this, guid, reward, policy, settings, snapshot))
+                    continue;
+
+                records.TryGetValue(guid, out var record);
+                qualifiers.Add(new TymQualifier(guid, record?.AccountId ?? 0, record?.Ip));
+            }
+
+            if (qualifiers.Count == 0)
+                return null;
+
+            return new TymHandoff(RunId, new Position(anchor), EffectiveParticipantRadius, qualifiers, true);
         }
 
         /// <summary>
@@ -4373,6 +4612,7 @@ namespace ACE.Server.WorldEvents
                 State = WorldEventState.Done;
                 SettleAvatarFavor(WorldEventState.Done);
                 WorldEventHooks.NotifyAvatarEventState(this, forcedFrom, WorldEventState.Done);
+                WorldEventHooks.NotifyStateListeners(this, forcedFrom, WorldEventState.Done);
             }
 
             log.Info($"[WORLDEVENT] run={RunId} finish outcome={Outcome} participants={Participation.Count} duration={duration:F0}");
@@ -4596,6 +4836,9 @@ namespace ACE.Server.WorldEvents
 
             // the private Avatar event's fighter (nothing for an ordinary run)
             WorldEventHooks.NotifyAvatarEventState(this, from, to);
+
+            // every state listener (the shelter), public and private runs alike
+            WorldEventHooks.NotifyStateListeners(this, from, to);
 
             return true;
         }

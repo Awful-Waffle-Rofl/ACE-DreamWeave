@@ -169,9 +169,10 @@ namespace ACE.Server.Tests.ThreadDungeons
         {
             var text = Read("ThreadDungeons", "ThreadDungeonGemHandler.cs");
             var read = text.IndexOf("var unravelCredit = run != null && run.HasUnravelReentry(player.Guid.Full);", StringComparison.Ordinal);
-            var decide = text.IndexOf("|| clearedReturn || unravelCredit);", StringComparison.Ordinal);
-            var consume = text.IndexOf("run.TryConsumeUnravelReentry(player.Guid.Full)", StringComparison.Ordinal);
-            var line = text.IndexOf("unravelFree ? DungeonGemRules.UnravelReturnMessage", StringComparison.Ordinal);
+            var decide = text.IndexOf("|| clearedReturn || unravelCredit || shelterCredit);", StringComparison.Ordinal);
+            var consume = text.IndexOf("DungeonGemRules.ClaimReentryCredit(run, player.Guid.Full, keyFree, clearedReturn)", StringComparison.Ordinal);
+            var line = text.IndexOf("credit == DungeonGemRules.ReentryCredit.Unravel ? DungeonGemRules.UnravelReturnMessage", StringComparison.Ordinal);
+            StringAssert.Contains(text, "run.TryConsumeUnravelReentry(memberGuid)");
             Assert.IsTrue(read > 0 && read < decide && decide < consume && consume < line, "read, then Decide, then consume after admission, then the line");
         }
 
@@ -274,8 +275,8 @@ namespace ACE.Server.Tests.ThreadDungeons
         public void Pin_the_gem_handler_spends_the_unravel_credit_before_deciding_the_charge()
         {
             var text = Read("ThreadDungeons", "ThreadDungeonGemHandler.cs");
-            var consume = text.IndexOf("run.TryConsumeUnravelReentry(player.Guid.Full)", StringComparison.Ordinal);
-            var decide = text.IndexOf("DungeonGemRules.DecideEntryCharge(keyFree || unravelFree", StringComparison.Ordinal);
+            var consume = text.IndexOf("DungeonGemRules.ClaimReentryCredit(run, player.Guid.Full, keyFree, clearedReturn)", StringComparison.Ordinal);
+            var decide = text.IndexOf("DungeonGemRules.DecideEntryCharge(keyFree || credit", StringComparison.Ordinal);
             Assert.IsTrue(consume > 0 && decide > consume);
         }
 

@@ -78,6 +78,9 @@ namespace ACE.Server.WorldEvents
             return has(fallback, script) == true;
         }
 
+        /// <summary>Whether <paramref name="table"/> lists <paramref name="script"/>: null when unknown (dats not loaded), false for table 0.</summary>
+        internal static bool? TableLists(uint table, PlayScript script) => TableHas(table, script);
+
         private static bool? TableHas(uint table, PlayScript script)
         {
             if (table == 0)

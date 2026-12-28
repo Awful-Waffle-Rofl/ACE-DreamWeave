@@ -448,6 +448,19 @@ namespace ACE.Server.Tests
             Assert.AreEqual(cache.InstancedLandblock, position.InstancedLandblock);
         }
 
+        /// <summary>The offset is in the cache's frame: a cache turned 90 degrees about Z (local +X is world +Y) puts a (2, 0) offset on world +Y.</summary>
+        [TestMethod]
+        public void CacheDecorPosition_TurnsTheOffsetByTheCacheFacing()
+        {
+            var s = (float)Math.Sqrt(0.5);
+            var cache = new Position(OutdoorCell, CacheX, CacheY, CacheZ, 0f, 0f, s, s, TestInstance);
+
+            var position = WorldEventRewardDelivery.CacheDecorPosition(cache, 2f, 0f, false, 0f);
+
+            Assert.AreEqual(CacheX, position.PositionX, 0.001f);
+            Assert.AreEqual(CacheY + 2f, position.PositionY, 0.001f);
+        }
+
         [TestMethod]
         public void CacheDecorPosition_ZeroOffset_SitsOnTheCache()
         {

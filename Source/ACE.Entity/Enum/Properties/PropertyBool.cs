@@ -569,6 +569,8 @@ namespace ACE.Entity.Enum.Properties
         // three Atlan Drift infusions), or - while weapon_mods_enabled is on - the fork's two weapon-mod salvage
         // bags (Tourmaline and Amethyst, WeaponModManager.IsModMaterial) may be used on it. Every other
         // use-on-target tinker source is refused, and refire/give-target stations refuse the weapon outright.
+        // Also stamped in place on a Rynthid weapon by the Drift Rynthid Stone (Content/sql/recipes/DriftRynthidStone.sql), which
+        // makes it a Drift Rynthid weapon under the same rule; that recipe refuses a target already carrying it.
         // See ACE.Server.Entity.TinkerLock. Read from the item's OWN biota only. Absent or false leaves an
         // item unaffected.
         DriftAtlanWeapon                      = 9080,
@@ -675,5 +677,31 @@ namespace ACE.Entity.Enum.Properties
         // Allegiance Gauntlet (Task 12): true on the Gauntlet reward cache weenie (wcid 1008506). GenericObject.ActOnUse dispatches it to
         // GauntletCacheHandler.TryHandleUse. The crate it pays is wcid 1008507, a World Event reward crate stamped with a gauntlet_tN profile.
         AllegianceGauntletCache               = 9104,
+
+        // Drift Tier Curator: true on a monster that may only cast (the Curator's turrets, wcid 1008801). Monster attack
+        // selection (Creature.SelectAttackType, the LOS reroll and its fallback) drops Melee and Missile; a spell roll that
+        // does not fire skips the attack for one magic interval instead of falling back to melee or missile. Meant for
+        // immobile creatures; a mobile cast-only creature stands still through each cast cooldown; World Event hold
+        // monsters' missile path ignores it.
+        AiCastOnly                            = 9105,
+
+        // Player opt-out of the offline experience bonus (/offlinebonus off). Absent = automatic mode. Distinct from the
+        // retired 9051 OfflineExperienceBonusPaused, which old biotas may still carry as true and which nothing reads.
+        OfflineExperienceBonusDisabled        = 9106,
+
+        // Drift Lock: true on a Drift Lock item (a Gem). Routes its use-on-target to DriftLockApplicator.
+        DriftLockItem                         = 9107,
+
+        // True on a Skeleton Vault chest (wcid 1008900): A Skeleton Key unlocks it and the rolled hoard is placed inside, owner-only until it resets.
+        SkeletonVault                         = 9108,
+
+        // First-level-up notice latch: true once the one-time "spend your experience" popup has been sent at the first level-up.
+        FirstLevelUpNoticeShown               = 9109,
+
+        // Fighting Mules (Docs/MuleVendor/2026-12-17-fighting-mules-design.md): true on the Combat Mule weenie (wcid 1003160); the factory opt-in that makes a summoned mule a fighting mule.
+        FightingMule                          = 9110,
+
+        // On a thrown weapon: a monster that throws it flies each projectile at the scale of the copy in its hand (Creature_Missile.ResolveThrownProjectileScale). Opt-in, so every other thrower keeps the weenie's own projectile scale.
+        ThrownProjectileMatchesHeldScale      = 9111,
     }
 }

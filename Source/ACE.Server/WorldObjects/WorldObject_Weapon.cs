@@ -167,8 +167,9 @@ namespace ACE.Server.WorldObjects
 
         private static float GetWeaponMeleeDefenseModifier(Creature wielder, WorldObject weapon)
         {
+            // an unarmed FightingMule reads the Defender aura on itself (FightingMule.ApplyOwnAuras); everyone else gets the default
             if (weapon == null)
-                return defaultModifier;
+                return wielder is FightingMule ? defaultModifier + wielder.EnchantmentManager.GetDefenseMod() : defaultModifier;
 
             //var defenseMod = (float)(weapon.WeaponDefense ?? defaultModifier) + weapon.EnchantmentManager.GetDefenseMod();
 
@@ -278,6 +279,10 @@ namespace ACE.Server.WorldObjects
              Ultimately, we decided to resolve the situation through our changes to the treasure system this month. From now on, missile launchers will have a chance of having an innate defensive bonus, but not an offensive one.
              While many old quest weapons still retain their (useless) attack bonus, we will not be putting any new ones into the system.
              */
+            // an unarmed FightingMule reads the Heart Seeker aura on itself (FightingMule.ApplyOwnAuras)
+            if (weapon == null && wielder is FightingMule)
+                return defaultModifier + wielder.EnchantmentManager.GetAttackMod();
+
             if (weapon == null || weapon.IsRanged /* see note above */)
                 return defaultModifier;
 
@@ -322,7 +327,7 @@ namespace ACE.Server.WorldObjects
             return defaultModifier;
         }
 
-        private const uint defaultSpeed = 40;   // TODO: find default speed
+        internal const uint defaultSpeed = 40;   // TODO: find default speed
 
         /// <summary>
         /// Returns the weapon speed, with enchantments factored in
@@ -382,7 +387,9 @@ namespace ACE.Server.WorldObjects
         /// </summary>
         public static float GetWeaponCriticalChancePreResist(WorldObject weapon, Creature wielder, CreatureSkill skill, Creature target)
         {
-            var critRate = (float)(weapon?.CriticalFrequency ?? defaultPhysicalCritFrequency);
+            // Biting Strike on a Summoner focus is shared with the wielder's combat pets: the focus's CriticalFrequency
+            // replaces the pet's default (or its own weapon's) chance when higher. Unchanged for anyone else.
+            var critRate = WithPetFocusBitingStrike((float)(weapon?.CriticalFrequency ?? defaultPhysicalCritFrequency), wielder, target);
             var unimbuedCritRate = critRate;
 
             if (weapon != null && weapon.HasImbuedEffect(ImbuedEffectType.CriticalStrike))
@@ -437,7 +444,11 @@ namespace ACE.Server.WorldObjects
         {
             // a pet casts with no launcher, so its owner's Summoner focus Critical Strike and Precision ride this return too
             if (weapon == null)
-                return WithPetFocusCriticalStrike(defaultMagicCritFrequency, defaultMagicCritFrequency, wielder, skill, target) + (float)SummonerFocus.PetFocusModValue(wielder, target, WeaponModId.Focus);
+            {
+                // the Biting-adjusted rate is both the base and the imbue baseline, as on the physical path and with a launcher
+                var petBitingStrike = WithPetFocusBitingStrike(defaultMagicCritFrequency, wielder, target);
+                return WithPetFocusCriticalStrike(petBitingStrike, petBitingStrike, wielder, skill, target) + (float)SummonerFocus.PetFocusModValue(wielder, target, WeaponModId.Focus);
+            }
 
             var critRate = GetWeaponMagicCritFrequencyPreResist(weapon, wielder, skill, target);
 
@@ -453,9 +464,13 @@ namespace ACE.Server.WorldObjects
             // TODO : merge with above function
 
             if (weapon == null)
-                return WithPetFocusCriticalStrike(defaultMagicCritFrequency, defaultMagicCritFrequency, wielder, skill, target) + (float)SummonerFocus.PetFocusModValue(wielder, target, WeaponModId.Focus);
+            {
+                // the Biting-adjusted rate is both the base and the imbue baseline, as on the physical path and with a launcher
+                var petBitingStrike = WithPetFocusBitingStrike(defaultMagicCritFrequency, wielder, target);
+                return WithPetFocusCriticalStrike(petBitingStrike, petBitingStrike, wielder, skill, target) + (float)SummonerFocus.PetFocusModValue(wielder, target, WeaponModId.Focus);
+            }
 
-            var critRate = (float)(weapon.GetProperty(PropertyFloat.CriticalFrequency) ?? defaultMagicCritFrequency);
+            var critRate = WithPetFocusBitingStrike((float)(weapon.GetProperty(PropertyFloat.CriticalFrequency) ?? defaultMagicCritFrequency), wielder, target);
             var unimbuedCritRate = critRate;
 
             if (weapon.HasImbuedEffect(ImbuedEffectType.CriticalStrike))
@@ -506,6 +521,20 @@ namespace ACE.Server.WorldObjects
             critDamageMod = WithPetFocusCripplingBlow(critDamageMod, wielder, skill, target);
 
             return critDamageMod;
+        }
+
+        /// <summary>
+        /// Summoner casters: Biting Strike (CriticalFrequency) is SHARED with the wielder's combat pets. The pet's crit
+        /// chance base becomes the larger of <paramref name="critRate"/> (its default or its own weapon's) and the
+        /// CriticalFrequency of the focus its owner wields (SummonerFocus.PetFocusCritFrequency), exactly how a wand's
+        /// CriticalFrequency replaces the 5 percent default for a player cast. The wielder keeps the wand's own Biting
+        /// Strike, so nothing is subtracted anywhere. Unchanged for anyone else (a Player, an Echo, a PvP pair).
+        /// </summary>
+        private static float WithPetFocusBitingStrike(float critRate, Creature wielder, Creature target)
+        {
+            var focusFrequency = SummonerFocus.PetFocusCritFrequency(wielder, target);
+
+            return focusFrequency > critRate ? focusFrequency : critRate;
         }
 
         /// <summary>
@@ -573,6 +602,10 @@ namespace ACE.Server.WorldObjects
         /// </summary>
         public static float GetCasterElementalDamageModifier(WorldObject weapon, Creature wielder, Creature target, DamageType damageType)
         {
+            // a wandless FightingMule (a caster mule carries none) reads the Spirit Drinker aura on itself, for any spell element
+            if (weapon == null && wielder is FightingMule)
+                return Math.Max(1.0f, 1.0f + wielder.EnchantmentManager.GetElementalDamageMod());
+
             if (wielder == null || !(weapon is Caster) || weapon.W_DamageType != damageType)
                 return 1.0f;
 
@@ -622,14 +655,20 @@ namespace ACE.Server.WorldObjects
         /// </summary>
         public static float GetWeaponCreatureSlayerModifier(WorldObject weapon, Creature wielder, Creature target)
         {
+            var slayerMod = defaultModifier;
+
             if (weapon != null && weapon.SlayerCreatureType != null && weapon.SlayerDamageBonus != null &&
                 target != null && weapon.SlayerCreatureType == target.CreatureType)
             {
                 // TODO: scale with base weapon skill?
-                return (float)weapon.SlayerDamageBonus;
+                slayerMod = (float)weapon.SlayerDamageBonus;
             }
-            else
-                return defaultModifier;
+
+            // Summoner casters: the slayer on the wand its owner wields is SHARED with the combat pet (1.0 for anyone
+            // else), the larger of the pet's own weapon slayer and the focus's
+            var petFocusSlayerMod = SummonerFocus.PetFocusSlayerMod(wielder, target);
+
+            return petFocusSlayerMod > slayerMod ? petFocusSlayerMod : slayerMod;
         }
 
         public DamageType? ResistanceModifierType

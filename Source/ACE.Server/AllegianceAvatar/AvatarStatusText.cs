@@ -11,6 +11,9 @@ public static class AvatarStatusText
     public const string EventUnlockLine = "Private World Events";
     public const string GauntletUnlockLine = "Allegiance Gauntlet";
 
+    /// <summary>How many ranked contributors /avatar top lists.</summary>
+    public const int LeaderboardRows = 25;
+
     /// <summary>Test seam: a character's name (the Keeper line). Defaults to the lifecycle's name lookup.</summary>
     internal static Func<uint, string> KeeperName = guid => AvatarLifecycle.NameOf?.Invoke(guid);
 
@@ -72,6 +75,50 @@ public static class AvatarStatusText
         lines.Add(BlessingDailyLine(a, t));
 
         lines.Add("Next unlock: " + NextUnlock(level, t.EventMinLevel, GauntletMinLevel()));
+
+        return lines;
+    }
+
+    /// <summary>The /avatar top lines: the ranked top <see cref="LeaderboardRows"/> and the viewer's own standing when it is not among them.</summary>
+    public static IReadOnlyList<string> LeaderboardLines(AvatarState a, AvatarTuning t, uint? viewerAccountId, Func<uint, string> accountDisplayName)
+    {
+        var lines = new List<string>();
+        var all = Top(a.AvatarId, int.MaxValue, t.TopContributorsDays);
+        if (all == null || all.Count == 0)
+        {
+            lines.Add(string.Format(CultureInfo.InvariantCulture, "Favor leaderboard, last {0} days: no contributions yet.", t.TopContributorsDays));
+            if (viewerAccountId.HasValue)
+                lines.Add(string.Format(CultureInfo.InvariantCulture, "Your account has not contributed in the last {0} days.", t.TopContributorsDays));
+            return lines;
+        }
+
+        lines.Add(string.Format(CultureInfo.InvariantCulture, "Favor leaderboard, last {0} days ({1} contributing accounts):", t.TopContributorsDays, all.Count));
+        var shown = Math.Min(all.Count, LeaderboardRows);
+        for (var i = 0; i < shown; i++)
+        {
+            var name = accountDisplayName?.Invoke(all[i].AccountId);
+            if (string.IsNullOrEmpty(name))
+                name = "an unnamed account";
+            lines.Add(string.Format(CultureInfo.InvariantCulture, "  {0}. {1} - {2}", i + 1, name, all[i].Credited));
+        }
+
+        if (viewerAccountId.HasValue)
+        {
+            var idx = -1;
+            for (var i = 0; i < all.Count; i++)
+            {
+                if (all[i].AccountId == viewerAccountId.Value)
+                {
+                    idx = i;
+                    break;
+                }
+            }
+
+            if (idx < 0)
+                lines.Add(string.Format(CultureInfo.InvariantCulture, "Your account has not contributed in the last {0} days.", t.TopContributorsDays));
+            else if (idx >= LeaderboardRows)
+                lines.Add(string.Format(CultureInfo.InvariantCulture, "Your account: #{0} - {1}.", idx + 1, all[idx].Credited));
+        }
 
         return lines;
     }

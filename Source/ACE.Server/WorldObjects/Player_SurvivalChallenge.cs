@@ -354,7 +354,7 @@ namespace ACE.Server.WorldObjects
         /// penetration, the melee attribute-damage mod, and (via DamageRating) both melee and spell damage escalate
         /// through the native formulas.
         /// </summary>
-        private static void RaiseSurvivalCreaturePower(Creature creature, double rampRate, int ratingPerTier)
+        internal static void RaiseSurvivalCreaturePower(Creature creature, double rampRate, int ratingPerTier)
         {
             // attributes (StartingValue == the biota InitLevel; Base/Current derive from it on read)
             foreach (var attr in SurvivalPowerAttributes)
@@ -370,6 +370,9 @@ namespace ACE.Server.WorldObjects
                 if (creatureSkill != null && creatureSkill.InitLevel > 0)
                     creatureSkill.InitLevel = ScaleSurvivalPower(creatureSkill.InitLevel, rampRate);
             }
+
+            // Endurance moves maximum health, and nothing here writes Health.Current
+            creature.MarkHealthFeedDirty();
 
             // the uniform damage lever: DamageRating feeds (100+rating)/100 in both the melee and spell paths
             creature.DamageRating = (creature.DamageRating ?? 0) + ratingPerTier;

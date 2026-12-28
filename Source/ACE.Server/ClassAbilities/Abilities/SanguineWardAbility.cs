@@ -98,8 +98,8 @@ namespace ACE.Server.ClassAbilities.Abilities
             DescriptionTemplate = "Martyr's Hecatomb and Curse of Raven Fury still deal damage from their full health cost, but you " +
                           "lose only part of it, and what you lose comes back as a ward for " +
                           "{v:class_ability_sanguine_ward_duration_seconds|num} seconds that absorbs damage from creatures. While " +
-                          "the ward holds, it also works as a shield against creatures' physical attacks from the front and adds its " +
-                          "shield level to what Thorns reflects. It refreshes rather than stacks, and fades if unused. " +
+                          "the ward holds, it also works as a shield against creatures' physical attacks from the front. " +
+                          "It refreshes rather than stacks, and fades if unused. " +
                           "Its affinity never raises the health you pay.",
             RankTailTemplate = "you lose {ranks:class_ability_sanguine_ward_selfcost_r|pct}% of the cost, ward worth " +
                           "{ranks:class_ability_sanguine_ward_absorb_r|pct}% of that",

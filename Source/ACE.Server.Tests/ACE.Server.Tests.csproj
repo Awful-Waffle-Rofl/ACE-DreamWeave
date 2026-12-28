@@ -34,6 +34,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Real ace_world emote rows for QuestStatusRetailNpcTests (read without walking the repo tree). -->
+    <EmbeddedResource Include="QuestStatus\Fixtures\retail-npc-emotes.tsv" />
+    <!-- The shipped Andrilos overlay unit, so the test reads the value that ships rather than a copy of it. -->
+    <EmbeddedResource Include="..\..\Content\sql\patches\andrilos_quest_indicator_off.sql" LogicalName="andrilos_quest_indicator_off.sql" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\ACE.Server\ACE.Server.csproj" />
   </ItemGroup>
 

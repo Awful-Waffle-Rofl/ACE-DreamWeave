@@ -13,7 +13,7 @@ namespace ACE.Server.WorldObjects
         /// The melee range the monster AI gates on (IsMeleeRange, and GetMaxRange's melee branch): the Pinnacle reach
         /// when one is set and wider than retail, else exactly <see cref="MaxMeleeRange"/>.
         /// </summary>
-        public float MeleeRange => MeleeRangeFor(PinnacleMeleeReach);
+        public virtual float MeleeRange => MeleeRangeFor(PinnacleMeleeReach);
 
         /// <summary>The pure half of <see cref="MeleeRange"/>: a finite reach wider than retail, else retail.</summary>
         internal static float MeleeRangeFor(float? reach) => reach is float r && float.IsFinite(r) && r > MaxMeleeRange ? r : MaxMeleeRange;

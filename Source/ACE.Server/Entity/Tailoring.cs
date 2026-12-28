@@ -420,14 +420,17 @@ namespace ACE.Server.Entity
         }
 
         /// <summary>
-        /// Replaces the target's instance-level ObjDesc rows (texture map, palette) with the source's.
+        /// Replaces the target's instance-level ObjDesc rows (texture map, palette, anim part) with the source's.
         ///
         /// Replacement, not merge: tailoring means "wear this other thing's appearance", so a target
         /// that had rows of its own and a source that has none must end up with none. Assigning null
         /// is how that is expressed - BiotaUpdater removes any surplus child rows on the next save.
         ///
-        /// AnimPart rows are left alone. They are model swaps rather than surface detail, and no
-        /// tailoring path copies a Setup part list today.
+        /// AnimPart rows are carried too. They are model swaps keyed to a part index of the Setup, and
+        /// tailoring copies SetupTableId, so the part list belongs to the look: without it a kit taken
+        /// from an item that swaps part 0 to another mesh (the Harbinger Eyes) would lose the swap, and
+        /// a look applied onto such an item would keep a stale swap on a different Setup. The client
+        /// sees the rows through CalculateObjDesc, which both callers' GameMessageUpdateObject re-runs.
         ///
         /// Internal rather than private so the test assembly can exercise it directly: the two
         /// callers around it need a live Player and a world database, this does not.
@@ -439,6 +442,9 @@ namespace ACE.Server.Entity
 
             var palettes = source.Biota.PropertiesPalette.Clone(source.BiotaDatabaseLock);
             target.Biota.PropertiesPalette = palettes?.ConvertAll(row => row.Clone());
+
+            var animParts = source.Biota.PropertiesAnimPart.Clone(source.BiotaDatabaseLock);
+            target.Biota.PropertiesAnimPart = animParts?.ConvertAll(row => row.Clone());
 
             target.ChangesDetected = true;
         }

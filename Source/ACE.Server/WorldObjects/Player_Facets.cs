@@ -1839,6 +1839,46 @@ namespace ACE.Server.WorldObjects
         }
 
         /// <summary>
+        /// The items a facet switch stripped and then wore again: present in both sets. Pure, so the selection
+        /// rule is testable without a Player.
+        /// </summary>
+        internal static List<uint> SelectFacetItemsToResync(IEnumerable<uint> strippedGuids, IEnumerable<uint> equippedNowGuids)
+        {
+            var now = new HashSet<uint>(equippedNowGuids ?? Enumerable.Empty<uint>());
+
+            return (strippedGuids ?? Enumerable.Empty<uint>()).Distinct().Where(now.Contains).ToList();
+        }
+
+        /// <summary>
+        /// Re-introduces every item the switch stripped and re-equipped to the client with one
+        /// GameMessageCreateObject describing its final wielded state (SmartboxQueue, so it is enqueued after
+        /// the strip's PickupEvent and lands after it), then re-sends the visual effect with rebuilt:true,
+        /// which must follow the create. Mirrors TryEquipWithdrawnForFacet; read its remarks for why both
+        /// halves are needed. Never throws: it runs in a finally and must not mask the restore's outcome.
+        /// </summary>
+        internal void ResyncFacetSharedItems(List<uint> wornBeforeStrip)
+        {
+            try
+            {
+                var shared = SelectFacetItemsToResync(wornBeforeStrip, EquippedObjects.Keys.Select(g => g.Full));
+
+                foreach (var guid in shared)
+                {
+                    if (!EquippedObjects.TryGetValue(new ObjectGuid(guid), out var item))
+                        continue;
+
+                    Session?.Network.EnqueueSend(new GameMessageCreateObject(item));
+
+                    VisualEffectManager.SendTo(Session, item, rebuilt: true);
+                }
+            }
+            catch (Exception ex)
+            {
+                log.Error($"[FACET] {Name} (0x{Guid.Full:X8}): re-sending gear worn on both facets threw; the client view may be stale until relog.", ex);
+            }
+        }
+
+        /// <summary>
         /// Withdraws one vault-resolved entry (VaultItem or VaultLedger) and puts it back on the
         /// character - straight onto the body when it is going to be worn, into the pack otherwise -
         /// reporting every outcome by name; a withdrawal succeeding is reported
@@ -3645,6 +3685,10 @@ namespace ACE.Server.WorldObjects
             if (!CheckFacetGates(targetSlot, out refusal))
                 return false;
 
+            // Snapshot of what is worn just before the strip, so that after the restore the items this switch
+            // stripped AND put back (gear worn on both facets) can be told apart. See ResyncFacetSharedItems.
+            var wornBeforeStrip = EquippedObjects.Keys.Select(g => g.Full).ToList();
+
             if (!TryStripForFacetSwitch(out refusal))
                 return false;
 
@@ -3748,6 +3792,21 @@ namespace ACE.Server.WorldObjects
                 log.Error($"[FACET] {Name} (0x{Guid.Full:X8}): the gear restore threw AFTER the switch to slot {targetSlot} had committed (slot, pools and both saves are already applied). Some gear may be unequipped, in the pack, or still in the account vault; this needs checking against account_vault_log if any vault withdrawal was involved.", ex);
 
                 restoreReport = new List<string> { "Your build was switched, but some gear could not be restored - contact staff." };
+            }
+            finally
+            {
+                // RUNS WHENEVER THE STRIP SUCCEEDED AND THE RESTORE WAS ATTEMPTED, including a throw or early
+                // return inside it, because the strip's GameMessagePickupEvent is already queued by then. NOT
+                // reached when the strip refused (that returns above; nothing moved).
+                //
+                // THE RACE: an item worn on BOTH facets is dequipped by the strip (PickupEvent, SmartboxQueue)
+                // and re-equipped by the restore (PublicUpdateInstanceID / WieldItem, UIQueue) in this one
+                // synchronous call. NetworkSession flushes bundles in ascending group order and UIQueue (0x09)
+                // sorts below SmartboxQueue (0x0A), so the client gets the wield first and the PickupEvent
+                // last, and its final word on the item is "picked up": gone from the equipment panel, maybe
+                // in the pack, while the ObjDesc still draws the model. Same trap, same fix as
+                // TryEquipWithdrawnForFacet - see its remarks.
+                ResyncFacetSharedItems(wornBeforeStrip);
             }
 
             // THE FACET VAULT DEPOSIT, after the switch has committed and AFTER the restore, which is what keeps a

@@ -44,7 +44,7 @@ namespace ACE.Server.Tests
         // The exact allow-list: the 4 Ward-Stones (target all 8 weapons) + the Defender Stone
         // (1005493, owner-approved 2026-10-29, also targets all 8 weapons) + 2 Thirst-Stones (each
         // targets only its own weapon category - Blood-Thirst the 5 melee/missile weapons,
-        // Spirit-Thirst the 3 casters - via the existing rows in BluespireUpgradeGemsCookbook.sql).
+        // Spirit-Thirst the 3 casters - via the existing rows in BluespireUpgradeGemsRecipes.sql).
         private static readonly HashSet<int> WardStoneWcids = new HashSet<int>
         {
             1004110, // Aun Ward-Stone

@@ -111,6 +111,12 @@ namespace ACE.Server.Entity.AccountVault
         WorldObject MaterializeClass(uint wcid, VaultItemClassOverrides overrides, int? pooledValue);
 
         /// <summary>
+        /// The weenie template of a wcid, for a cheap read that needs no object, or null when this source cannot say.
+        /// The instance is SHARED and cached: callers must never write into it.
+        /// </summary>
+        ACE.Entity.Models.Weenie GetTemplate(uint weenieClassId) => null;
+
+        /// <summary>
         /// Enqueues a biota save. "Persisted" means the callback fired with true, not that this
         /// returned (DESIGN R5) - the save is a fire-and-forget enqueue onto SerializedShardDatabase's
         /// worker thread, so the call returns long before anything reaches MySQL.
@@ -144,6 +150,19 @@ namespace ACE.Server.Entity.AccountVault
         /// such character is known.
         /// </summary>
         bool TryResolveCharacter(string characterName, out uint characterGuid, out string canonicalName, out uint accountId);
+
+        /// <summary>
+        /// The account a character belongs to, or 0 when it is not known (no such character, a deleted
+        /// one, or an account that could not be read). Sharing grants are account-wide, so this runs on
+        /// every authorization of a non-owner: it MUST answer from memory and never read the database.
+        /// </summary>
+        uint ResolveCharacterAccountId(uint characterGuid);
+
+        /// <summary>
+        /// Whether the character is still on the in-memory roster. A character pending deletion is; a
+        /// deleted one is not. No database read.
+        /// </summary>
+        bool CharacterExists(uint characterGuid);
     }
 
     /// <summary>
@@ -237,6 +256,11 @@ namespace ACE.Server.Entity.AccountVault
             return VaultItemClass.Materialize(wcid, overrides, pooledValue);
         }
 
+        public ACE.Entity.Models.Weenie GetTemplate(uint weenieClassId)
+        {
+            return DatabaseManager.World.GetCachedWeenie(weenieClassId);
+        }
+
         public bool IsPristine(WorldObject item)
         {
             return VaultCollapse.IsPristine(item);
@@ -306,6 +330,16 @@ namespace ACE.Server.Entity.AccountVault
         public bool TryResolveCharacter(string characterName, out uint characterGuid, out string canonicalName, out uint accountId)
         {
             return AccountVaultManager.TryResolveCharacter(characterName, out characterGuid, out canonicalName, out accountId);
+        }
+
+        public uint ResolveCharacterAccountId(uint characterGuid)
+        {
+            return AccountVaultManager.ResolveCharacterAccountId(characterGuid);
+        }
+
+        public bool CharacterExists(uint characterGuid)
+        {
+            return PlayerManager.FindByGuid(characterGuid) != null;
         }
     }
 }

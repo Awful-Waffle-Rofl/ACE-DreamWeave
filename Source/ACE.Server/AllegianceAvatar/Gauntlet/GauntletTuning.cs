@@ -82,7 +82,7 @@ public sealed record GauntletTuning
         Price = 1000,
         PricePerAccount = 300,
         MinAvatarLevel = 75,
-        CooldownHours = 24,
+        CooldownHours = 20,
         MaxConcurrent = 2,
         StagingSeconds = 120,
         IntermissionSeconds = 20,

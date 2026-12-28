@@ -18,6 +18,12 @@ namespace ACE.Server.ThreadDungeons
         NotAComponent,
         OverLimit,
         NotEnough,
+
+        /// <summary>
+        /// A Thread-Guide fragment follows a fixed path and refuses a Lure (Encounter Lures). Appended rather
+        /// than inserted so no existing member's value moves; checked right after NotAComponent.
+        /// </summary>
+        GuideRefusesLure,
     }
 
     /// <summary>
@@ -293,6 +299,9 @@ namespace ACE.Server.ThreadDungeons
         /// <summary>{0} is the component's dose. Parameterised, so it is a format rather than a flat const.</summary>
         public const string RefuseNotEnoughFormat = "There is not enough there. It takes {0} at a time.";
 
+        /// <summary>A Lure clicked onto a Thread-Guide fragment (<see cref="LoadRefusal.GuideRefusesLure"/>).</summary>
+        public const string RefuseGuideTakesNoLure = "A Thread-Guide fragment follows a fixed path and will not take a Lure.";
+
         // ---- the slot board (press v2) ---------------------------------------------------------------
 
         public const string ScarabType = "scarab";
@@ -301,6 +310,16 @@ namespace ACE.Server.ThreadDungeons
         public const string TaperType = "taper";
         public const string PotionType = "potion";
         public const string TalismanType = "talisman";
+
+        /// <summary>
+        /// The Encounter Lure slot. NOT part of the nine-slot RNG board: it is absent from
+        /// <see cref="SlotCounts"/> and <see cref="SlotOrder"/>, so ResolveSlots never offers, fills or draws
+        /// for it. <see cref="ResolveLure"/> reads it instead, with no Random call.
+        /// </summary>
+        public const string LureType = "lure";
+
+        /// <summary>One Lure per pressing.</summary>
+        public const int LureSlots = 1;
 
         /// <summary>
         /// The six slot types and how many slots each owns (owner ruling, 2026-09-07: "1 scarab, 1 herb,
@@ -345,6 +364,16 @@ namespace ACE.Server.ThreadDungeons
         };
 
         /// <summary>
+        /// Every component type the fragment ACCEPTS and its per-type load limit: <see cref="SlotCounts"/> plus
+        /// the one <see cref="LureType"/> slot. The store's lint reads this (type validity, rule 5; limit
+        /// against slot count, rule 22). The press board itself reads only SlotCounts and SlotOrder, which this
+        /// leaves untouched, so adding the Lure slot cannot shift a single draw.
+        /// </summary>
+        public static readonly IReadOnlyDictionary<string, int> BoardSlotCounts =
+            SlotCounts.Concat(new[] { new KeyValuePair<string, int>(LureType, LureSlots) })
+                .ToDictionary(kv => kv.Key, kv => kv.Value);
+
+        /// <summary>
         /// Check order is BINDING - it is what makes the refusals informative. NotAComponent comes first so an
         /// unmapped item clicked at a full fragment says "does not take that" rather than the misleading
         /// "will take no more of that", then NotEnough, then OverLimit.
@@ -364,6 +393,14 @@ namespace ACE.Server.ThreadDungeons
                 component = null;
                 refusal = RefuseNotAComponent;
                 return LoadRefusal.NotAComponent;
+            }
+
+            // A Thread-Guide fragment follows a fixed path: its rung decides the run, and a Lure would add a
+            // trial the guide never promised. Ahead of NotEnough so the answer names the real reason.
+            if (component.Type == LureType && ThreadGuideRules.IsGuide(spec))
+            {
+                refusal = RefuseGuideTakesNoLure;
+                return LoadRefusal.GuideRefusesLure;
             }
 
             if (stackSize < component.Dose)
@@ -447,8 +484,9 @@ namespace ACE.Server.ThreadDungeons
         /// result.
         ///
         /// A loaded dose whose type is not one of the six is DROPPED, silently as far as the press is
-        /// concerned: the store's lint already refused that component with a diagnostic, so the only way one
-        /// reaches here is on a spec written by an older build.
+        /// concerned. For a <see cref="LureType"/> dose that is by design: the Lure slot is off the board and
+        /// <see cref="ResolveLure"/> reads it instead. For anything else the store's lint already refused that
+        /// component with a diagnostic, so the only way one reaches here is on a spec written by an older build.
         ///
         /// THE EMPTY-SLOT DRAW IS WEIGHTED by each candidate component's derived draw weight (see
         /// <see cref="ComponentDrawWeight"/>), so a component that can produce a reduced-weight modifier is
@@ -505,6 +543,37 @@ namespace ACE.Server.ThreadDungeons
         }
 
         /// <summary>
+        /// The Lure slot's resolution: the FIRST loaded dose of a <see cref="LureType"/> component, in load
+        /// order, as a LureTag (kind from its "lure" op, null for Wayward; strength; the component's wcid).
+        /// Null when nothing in the load is a Lure - an empty Lure slot resolves to nothing, and is never
+        /// auto-filled.
+        ///
+        /// PURE AND DRAW-FREE: no Random is taken or passed, which is what lets Resolve place it anywhere
+        /// without moving a single board draw. A component the lint would have refused (no lure op, or values
+        /// LureTag.IsLegal rejects) resolves to null rather than throwing, since only a hand-built def can
+        /// carry one.
+        /// </summary>
+        public static LureTag ResolveLure(IReadOnlyList<(uint Wcid, int Doses)> load, AttunementDef defs)
+        {
+            if (load == null || defs == null) return null;
+
+            foreach (var entry in load)
+            {
+                if (entry.Doses < 1) continue;
+                if (!defs.TryGet(entry.Wcid, out var component) || component?.Type != LureType) continue;
+
+                var op = component.Ops?.FirstOrDefault(o => o?.Op == AttunementOps.Lure);
+                if (op == null) return null;
+
+                return LureTag.IsLegal(op.Kind, op.Taut, component.Wcid, out _)
+                    ? new LureTag(op.Kind, op.Taut, component.Wcid)
+                    : null;
+            }
+
+            return null;
+        }
+
+        /// <summary>
         /// Resolves the whole nine-slot board and returns the pressed spec. An empty load still presses, and
         /// under press v2 it presses into a COMPLETE gem rather than a bare one: every slot resolves, so a
         /// bare fragment comes out fully random and a fully loaded one comes out fully chosen.
@@ -530,6 +599,12 @@ namespace ACE.Server.ThreadDungeons
             if (rng == null) throw new ArgumentNullException(nameof(rng));
 
             var spec = state.Spec;
+
+            // The Lure slot, read BEFORE the load is cleared below. It takes no draw, so where it sits in this
+            // method cannot shift the board; it is "last" only conceptually. No DoseLogEntry is written for it
+            // (the dose log is pinned slot-for-slot against SlotOrder); FragmentPressStation logs it instead.
+            var lure = ResolveLure(spec.Load, defs);
+
             var work = new Work
             {
                 Mods = spec.Modifiers.ToList(),
@@ -606,6 +681,7 @@ namespace ACE.Server.ThreadDungeons
                 .WithLevel(work.Level)
                 .WithPresses(spec.Presses + 1)
                 .WithLoad(new List<(uint Wcid, int Doses)>())
+                .WithLure(lure)
                 .WithSeed(rng.Next(1, int.MaxValue));
 
             return new PressState(pressed, work.Entries);

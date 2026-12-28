@@ -627,6 +627,12 @@ namespace ACE.Server.WorldObjects
             if (sourceCreature != null && !sourceCreature.CanDamage(creatureTarget))
                 return;
 
+            // Fighting Mules (owner ruling 2026-12-17): a player's projectile lands NOTHING on a combat mule - no damage, no enchantment, no
+            // rider, no proc - whatever shape it has (bolt, arc, blast, ring, wall, volley, streak). Player.CanDamage already turns a combat pet
+            // away; this names the mule rule itself so it holds if that ever relaxes. DamageTarget keeps its own backstop.
+            if (FightingMule.RefusesPlayerHarm(ProjectileSource, creatureTarget))
+                return;
+
             // Open World Threads R12: a projectile whose source (a player, or a player's pet judged at its own position)
             // stands past R lands NOTHING on a run creature - no damage, no enchantment, no class-ability or weapon-mod
             // hit, no OnAttackMonster. DamageTarget keeps its own gate as a backstop.
@@ -939,7 +945,8 @@ namespace ACE.Server.WorldObjects
                 resistanceMod = (float)Math.Max(0.0f, target.GetResistanceMod(resistanceType, this, null, weaponResistanceMod));
 
                 // Jewelry Aspects Penetration (life projectiles): a player's spell against a non-player, resisted mods only
-                if (sourceCreature is Player lifePenetrationCaster && target is not Player)
+                var lifePenetrationCaster = Player.GetPenetrationSource(sourceCreature, target);
+                if (lifePenetrationCaster != null && target is not Player)
                 {
                     var lifePenetrationP = lifePenetrationCaster.GetPenetrationAgainst(target);
                     resistanceMod = JewelryAspectMath.Penetrate(resistanceMod, lifePenetrationP, lifePenetrationP > 0 ? lifePenetrationCaster.GetPenetrationAmplify() : 0.0);
@@ -996,6 +1003,9 @@ namespace ACE.Server.WorldObjects
                 {
                     finalDamage *= CombatPet.FocusSpellDamageModFor(sourceCreature);
                 }
+
+                // Fighting Mules (owner ruling 2026-12-20): a mule's spell damage grows with its level (MuleSpellDamage). Gated exactly like the Focus bonus (a direct cast on a non-player, no proc or AOE child); 1.0 for every other source and hit
+                finalDamage *= FightingMule.SpellDamageModFor(sourceCreature, (int)Spell.Id, IncomingDamageOrigin == IncomingDamageOrigin.DirectHit, targetPlayer != null, FromProc, IsClassAbilityProc);
             }
             // war/void magic projectiles
             else
@@ -1076,7 +1086,8 @@ namespace ACE.Server.WorldObjects
                 resistanceMod = (float)Math.Max(0.0f, target.GetResistanceMod(resistanceType, this, null, weaponResistanceMod, archmageInnate));
 
                 // Jewelry Aspects Penetration (war/void projectiles): before the void PvP modifier below, which is PvP only
-                if (sourceCreature is Player warPenetrationCaster && target is not Player)
+                var warPenetrationCaster = Player.GetPenetrationSource(sourceCreature, target);
+                if (warPenetrationCaster != null && target is not Player)
                 {
                     var warPenetrationP = warPenetrationCaster.GetPenetrationAgainst(target);
                     resistanceMod = JewelryAspectMath.Penetrate(resistanceMod, warPenetrationP, warPenetrationP > 0 ? warPenetrationCaster.GetPenetrationAmplify() : 0.0);
@@ -1147,6 +1158,9 @@ namespace ACE.Server.WorldObjects
                 {
                     finalDamage *= CombatPet.FocusSpellDamageModFor(sourceCreature);
                 }
+
+                // Fighting Mules (owner ruling 2026-12-20): a mule's spell damage grows with its level (MuleSpellDamage). Gated exactly like the Focus bonus (a direct cast on a non-player, no proc or AOE child); 1.0 for every other source and hit
+                finalDamage *= FightingMule.SpellDamageModFor(sourceCreature, (int)Spell.Id, IncomingDamageOrigin == IncomingDamageOrigin.DirectHit, target is Player, FromProc, IsClassAbilityProc);
 
                 // Tier B weapon mods: Ambush's spell half, read off the equipped WAND. Same PvE-only
                 // condition, and the same reason this site rather than the hit site - it is the only place a
@@ -1400,9 +1414,23 @@ namespace ACE.Server.WorldObjects
             if (targetPlayer != null && targetPlayer.Invincible || target.IsDead)
                 return;
 
+            // Fighting Mules (owner ruling 2026-12-17): the direct vital write never reaches TakeDamage, so a player's spell damage to a
+            // combat mule is refused here too (OnCollideObject refuses first; this is the backstop).
+            if (FightingMule.RefusesPlayerHarm(ProjectileSource, target))
+                return;
+
             // Open World Threads R12: a projectile writes the target's vitals directly, never through TakeDamage, so it
             // is judged here: a player (or a player's pet) past an outdoor run's circle deals nothing on impact.
             if (target.P_OutdoorPerimeter != null && target.RefusesOutdoorPerimeterDamage(ProjectileSource))
+                return;
+
+            // Drift Tier level gate, chokepoint C for the direct vital write: a gated creature's projectile deals nothing to a
+            // player below its level or a low owner's pet (OnCollideObject's CanDamage check normally stops it first).
+            if (TargetLevelGate.RefusesHit(ProjectileSource, target))
+                return;
+
+            // the mule side (Fighting Mules I2): a mule's spell lands nothing on a gated creature whose owner is below the gate
+            if (TargetLevelGate.RefusesMuleHit(ProjectileSource, target))
                 return;
 
             var sourceCreature = ProjectileSource as Creature;
@@ -1511,7 +1539,7 @@ namespace ACE.Server.WorldObjects
                 // applied straight to the vital here rather than through Creature.TakeDamage, so the pet's
                 // melee/missile site (CombatPet.TakeDamage) does not cover this path and the mod is read
                 // again - live, so a rank learned mid-fight applies immediately.
-                if (target is CombatPet soulTetherPet && !soulTetherPet.IsHuntersEcho)
+                if (target is CombatPet soulTetherPet && !soulTetherPet.IsHuntersEcho && !(soulTetherPet is FightingMule))
                     damage *= soulTetherPet.P_PetOwner?.GetSoulTetherDamageReductionMod() ?? 1.0f;
 
                 // Hunter's Echo: no Soul Tether (it is not a summon); its owner-equivalent resistance and magic damage
@@ -1577,6 +1605,15 @@ namespace ACE.Server.WorldObjects
                         damage = (float)(damage * holdMult);
                         percent = damage / target.Health.MaxValue;
                     }
+
+                    // Drift Tiers: a tier creature's bolt on a player takes its tier's damage dial (drift_tier_<tier>_damage_mult).
+                    var driftMult = ACE.Server.DriftTiers.DriftDifficulty.PlayerDamageMult(sourceCreature);
+
+                    if (driftMult != 1.0)
+                    {
+                        damage = (float)(damage * driftMult);
+                        percent = damage / target.Health.MaxValue;
+                    }
                 }
 
                 // Pre-write class ability mitigation (Sanguine Ward, then Mana Barrier). Spell damage never
@@ -1640,7 +1677,7 @@ namespace ACE.Server.WorldObjects
                     damage = ACE.Server.WorldEvents.WorldEventHooks.ScaleHoldKnightHit(target, ProjectileSource, damage);
 
                     // Allegiance Gauntlet: the Avatar fighter's cap on a war bolt, which never reaches Creature.TakeDamage.
-                    damage = ACE.Server.Avatars.Gauntlet.GauntletAvatarFighter.CapGauntletFighterHit(target, damage);
+                    damage = ACE.Server.Avatars.Gauntlet.GauntletAvatarFighter.CapGauntletFighterHit(target, ProjectileSource, damage);
 
                     if (damage != beforeHold)
                         percent = damage / target.Health.MaxValue;

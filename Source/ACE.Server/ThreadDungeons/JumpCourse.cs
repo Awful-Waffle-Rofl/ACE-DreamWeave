@@ -121,51 +121,51 @@ namespace ACE.Server.ThreadDungeons
         // ---- geometry helpers ----------------------------------------------------------------------------------------
 
         /// <summary>The edge-to-edge (closest-point) distance between two axis-aligned squares of half side <see cref="PadHalf"/>. Pure.</summary>
-        public static float EdgeGap(float dx, float dy)
+        public static float EdgeGap(float dx, float dy, float padHalf = PadHalf)
         {
-            var gx = Math.Max(0f, Math.Abs(dx) - 2 * PadHalf);
-            var gy = Math.Max(0f, Math.Abs(dy) - 2 * PadHalf);
+            var gx = Math.Max(0f, Math.Abs(dx) - 2 * padHalf);
+            var gy = Math.Max(0f, Math.Abs(dy) - 2 * padHalf);
             return MathF.Sqrt(gx * gx + gy * gy);
         }
 
         /// <summary>The distance from a point to a pad's footprint (0 inside it). Pure.</summary>
-        public static float DistanceToFootprint(float px, float py, float cx, float cy)
+        public static float DistanceToFootprint(float px, float py, float cx, float cy, float padHalf = PadHalf)
         {
-            var gx = Math.Max(0f, Math.Abs(px - cx) - PadHalf);
-            var gy = Math.Max(0f, Math.Abs(py - cy) - PadHalf);
+            var gx = Math.Max(0f, Math.Abs(px - cx) - padHalf);
+            var gy = Math.Max(0f, Math.Abs(py - cy) - padHalf);
             return MathF.Sqrt(gx * gx + gy * gy);
         }
 
         /// <summary>Do the two footprints overlap once each is inflated by <see cref="OverlapInflation"/>? Pure.</summary>
-        public static bool InflatedOverlap(float ax, float ay, float bx, float by)
+        public static bool InflatedOverlap(float ax, float ay, float bx, float by, float padHalf = PadHalf)
         {
-            var span = 2 * (PadHalf + OverlapInflation);
+            var span = 2 * (padHalf + OverlapInflation);
             return Math.Abs(ax - bx) < span && Math.Abs(ay - by) < span;
         }
 
         /// <summary>The centre and the four corners of a pad's footprint: the points every ground and bounds check samples.</summary>
-        public static IEnumerable<(float X, float Y)> FootprintSamples(float cx, float cy)
+        public static IEnumerable<(float X, float Y)> FootprintSamples(float cx, float cy, float padHalf = PadHalf)
         {
             yield return (cx, cy);
-            yield return (cx - PadHalf, cy - PadHalf);
-            yield return (cx + PadHalf, cy - PadHalf);
-            yield return (cx - PadHalf, cy + PadHalf);
-            yield return (cx + PadHalf, cy + PadHalf);
+            yield return (cx - padHalf, cy - padHalf);
+            yield return (cx + padHalf, cy - padHalf);
+            yield return (cx - padHalf, cy + padHalf);
+            yield return (cx + padHalf, cy + padHalf);
         }
 
         /// <summary>
         /// The centre-to-centre distance along <paramref name="dir"/> (a unit vector) at which two pads are exactly
         /// <paramref name="gap"/> apart edge to edge. EdgeGap is monotone in the distance, so a bisection is exact enough.
         /// </summary>
-        public static float CentreDistanceForGap(Vector2 dir, float gap)
+        public static float CentreDistanceForGap(Vector2 dir, float gap, float padHalf = PadHalf)
         {
-            float lo = 0f, hi = gap + 4 * PadHalf + 1f;
+            float lo = 0f, hi = gap + 4 * padHalf + 1f;
 
             for (var i = 0; i < 40; i++)
             {
                 var mid = (lo + hi) * 0.5f;
 
-                if (EdgeGap(dir.X * mid, dir.Y * mid) < gap)
+                if (EdgeGap(dir.X * mid, dir.Y * mid, padHalf) < gap)
                     lo = mid;
                 else
                     hi = mid;
@@ -182,11 +182,11 @@ namespace ACE.Server.ThreadDungeons
         /// points on a ring of <see cref="ApproachRingOffset"/> around the pad's centre (points outside the bounds, or
         /// whose ground is refused, are skipped). Pure.
         /// </summary>
-        public static float LowestApproachGround(Vector3 npc, float cx, float cy, Func<float, float, float?> ground, Func<float, float, bool> allowed)
+        public static float LowestApproachGround(Vector3 npc, float cx, float cy, Func<float, float, float?> ground, Func<float, float, bool> allowed, float padHalf = PadHalf)
         {
             var lowest = npc.Z;
 
-            foreach (var (x, y) in ApproachSamples(cx, cy))
+            foreach (var (x, y) in ApproachSamples(cx, cy, padHalf))
             {
                 if (allowed != null && !allowed(x, y))
                     continue;
@@ -201,12 +201,14 @@ namespace ACE.Server.ThreadDungeons
         }
 
         /// <summary>The 8 approach-ring points around a pad centre.</summary>
-        public static IEnumerable<(float X, float Y)> ApproachSamples(float cx, float cy)
+        public static IEnumerable<(float X, float Y)> ApproachSamples(float cx, float cy, float padHalf = PadHalf)
         {
+            var offset = padHalf + 1.0f;
+
             for (var i = 0; i < 8; i++)
             {
                 var a = i * Math.PI / 4;
-                yield return (cx + (float)Math.Cos(a) * ApproachRingOffset, cy + (float)Math.Sin(a) * ApproachRingOffset);
+                yield return (cx + (float)Math.Cos(a) * offset, cy + (float)Math.Sin(a) * offset);
             }
         }
 
@@ -255,6 +257,7 @@ namespace ACE.Server.ThreadDungeons
         {
             why = null;
             var pads = new List<JumpPad>(config.Platforms);
+            var half = config.PadHalfSize;
             var heading = rng.NextDouble() * Math.PI * 2;
 
             for (var i = 0; i < config.Platforms; i++)
@@ -271,7 +274,7 @@ namespace ACE.Server.ThreadDungeons
                         // Anywhere around the NPC, its footprint FirstDistance to FirstDistance + gap.max away.
                         dirAngle = rng.NextDouble() * Math.PI * 2;
                         var edge = config.FirstDistance + (float)rng.NextDouble() * config.GapMax;
-                        var d = DistanceAlong(new Vector2((float)Math.Cos(dirAngle), (float)Math.Sin(dirAngle)), edge);
+                        var d = DistanceAlong(new Vector2((float)Math.Cos(dirAngle), (float)Math.Sin(dirAngle)), edge, half);
                         cx = npc.X + (float)Math.Cos(dirAngle) * d;
                         cy = npc.Y + (float)Math.Sin(dirAngle) * d;
                         gap = 0f;
@@ -282,7 +285,7 @@ namespace ACE.Server.ThreadDungeons
                         dirAngle = heading + (rng.NextDouble() * 2 - 1) * (100.0 * Math.PI / 180.0);
                         gap = config.GapMin + (float)rng.NextDouble() * (config.GapMax - config.GapMin);
                         var dir = new Vector2((float)Math.Cos(dirAngle), (float)Math.Sin(dirAngle));
-                        var d = CentreDistanceForGap(dir, gap);
+                        var d = CentreDistanceForGap(dir, gap, half);
                         cx = pads[i - 1].X + dir.X * d;
                         cy = pads[i - 1].Y + dir.Y * d;
                     }
@@ -305,15 +308,15 @@ namespace ACE.Server.ThreadDungeons
         }
 
         /// <summary>Centre distance from a POINT (the NPC) to a pad whose footprint is <paramref name="edge"/> away along <paramref name="dir"/>.</summary>
-        private static float DistanceAlong(Vector2 dir, float edge)
+        private static float DistanceAlong(Vector2 dir, float edge, float padHalf)
         {
-            float lo = 0f, hi = edge + 2 * PadHalf + 1f;
+            float lo = 0f, hi = edge + 2 * padHalf + 1f;
 
             for (var i = 0; i < 40; i++)
             {
                 var mid = (lo + hi) * 0.5f;
 
-                if (DistanceToFootprint(0f, 0f, dir.X * mid, dir.Y * mid) < edge)
+                if (DistanceToFootprint(0f, 0f, dir.X * mid, dir.Y * mid, padHalf) < edge)
                     lo = mid;
                 else
                     hi = mid;
@@ -326,9 +329,10 @@ namespace ACE.Server.ThreadDungeons
             Func<float, float, float?> ground, Func<float, float, bool> allowed, out JumpPad pad, out string why)
         {
             pad = default;
+            var half = config.PadHalfSize;
 
             // Bounds: every sample inside the disc and allowed.
-            foreach (var (x, y) in FootprintSamples(cx, cy))
+            foreach (var (x, y) in FootprintSamples(cx, cy, half))
             {
                 if (Vector2.Distance(new Vector2(x, y), new Vector2(npc.X, npc.Y)) > config.Radius)
                 {
@@ -343,7 +347,7 @@ namespace ACE.Server.ThreadDungeons
                 }
             }
 
-            if (DistanceToFootprint(npc.X, npc.Y, cx, cy) < config.FirstDistance)
+            if (DistanceToFootprint(npc.X, npc.Y, cx, cy, half) < config.FirstDistance)
             {
                 why = "too close to the NPC";
                 return false;
@@ -351,7 +355,7 @@ namespace ACE.Server.ThreadDungeons
 
             foreach (var other in pads)
             {
-                if (InflatedOverlap(cx, cy, other.X, other.Y))
+                if (InflatedOverlap(cx, cy, other.X, other.Y, half))
                 {
                     why = "overlaps another pad";
                     return false;
@@ -361,7 +365,7 @@ namespace ACE.Server.ThreadDungeons
             // Ground under every sample: refused anywhere refuses the candidate.
             float minGround = float.MaxValue, maxGround = float.MinValue;
 
-            foreach (var (x, y) in FootprintSamples(cx, cy))
+            foreach (var (x, y) in FootprintSamples(cx, cy, half))
             {
                 var g = ground(x, y);
 
@@ -376,7 +380,7 @@ namespace ACE.Server.ThreadDungeons
             }
 
             var top = pads.Count == 0 ? minGround + rise : pads[pads.Count - 1].Top + rise;
-            var bottom = top - PadThickness;
+            var bottom = top - config.PadThicknessSize;
 
             if (bottom < maxGround + GroundClearance)
             {
@@ -392,7 +396,7 @@ namespace ACE.Server.ThreadDungeons
             // ApproachRingOffset beyond its edge.
             if (pads.Count == 0)
             {
-                var lowest = LowestApproachGround(npc, cx, cy, ground, allowed);
+                var lowest = LowestApproachGround(npc, cx, cy, ground, allowed, half);
 
                 if (!(top - lowest <= JumpHeight(config.DesignJumpSkill) - RiseMargin))
                 {
@@ -418,13 +422,19 @@ namespace ACE.Server.ThreadDungeons
         public const uint DefaultGoalWcid = 1007962;
 
         public const int MinPlatforms = 7;
-        public const int MaxPlatforms = 9;
+        public const int MaxPlatforms = 12;
 
         public uint NpcWcid { get; init; } = DefaultNpcWcid;
         public uint PlatformWcid { get; init; } = DefaultPlatformWcid;
         public uint GoalWcid { get; init; } = DefaultGoalWcid;
 
-        /// <summary>Platforms per course, 7 to 9.</summary>
+        /// <summary>Prize rolls per finisher (config "prizeRolls", 1 to 4); a Taut row pays 2.</summary>
+        public int PrizeRolls { get; init; } = 1;
+
+        /// <summary>This row's course timer in seconds (config "timeSeconds", 15 to 300). Null uses the run's dynamic_dungeons_jump_time_seconds.</summary>
+        public long? TimeSeconds { get; init; }
+
+        /// <summary>Platforms per course, 7 to 12.</summary>
         public int Platforms { get; init; } = 8;
 
         /// <summary>Each pad's rise above the last (the first: above the lowest terrain under it), metres.</summary>
@@ -446,5 +456,17 @@ namespace ACE.Server.ThreadDungeons
 
         /// <summary>The horizontal speed the reach maths assumes: MotionInterp.RunAnimSpeed, 4 m/s, a run rate of 1.</summary>
         public float DesignRunSpeed { get; init; } = 4.0f;
+
+        /// <summary>
+        /// The pad's size as a multiple of the weenie's 2 x 2 x 0.4 m slab (Test Your Might shrinks its pads round by round). 1 is the
+        /// Thread encounter's pad; every footprint, overlap and clearance check uses the scaled half side and thickness.
+        /// </summary>
+        public float PadScale { get; init; } = 1.0f;
+
+        /// <summary>The scaled pad's half side, metres.</summary>
+        public float PadHalfSize => JumpCourse.PadHalf * PadScale;
+
+        /// <summary>The scaled pad's thickness, metres.</summary>
+        public float PadThicknessSize => JumpCourse.PadThickness * PadScale;
     }
 }

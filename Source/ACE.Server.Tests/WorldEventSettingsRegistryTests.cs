@@ -256,7 +256,8 @@ namespace ACE.Server.Tests
             // The Hold slice (WorldEventSettingsRegistry.Hold.cs) added goal-scoped rows; the global rows are still exactly these 18.
             CollectionAssert.AreEquivalent(ExpectedGlobalKeys, rows.Where(r => r.Scope.IsGlobal).Select(r => r.Key).ToArray());
             Assert.IsTrue(rows.Where(r => !r.Scope.IsGlobal).All(r =>
-                r.Scope.Equals(WorldEventSettingsRegistry.HoldScope) || r.Scope.Equals(WorldEventSettingsRegistry.DestroySourceScope)));
+                r.Scope.Equals(WorldEventSettingsRegistry.HoldScope) || r.Scope.Equals(WorldEventSettingsRegistry.DestroySourceScope)
+                || r.Scope.Equals(WorldEventSettingsRegistry.BattleScope)));
 
             // seek_share is the Hold goal's own row, never a global one.
             Assert.IsTrue(WorldEventSettingsRegistry.Default.TryFind("world_events_hold_seek_share", out var seek));

@@ -13,6 +13,7 @@ using ACE.Server.Managers;
 using ACE.Server.Network;
 using ACE.Server.Network.GameMessages.Messages;
 using ACE.Server.WorldEvents;
+using ACE.Server.WorldEvents.Battle;
 using ACE.Server.WorldEvents.Defs;
 
 namespace ACE.Server.Command.Handlers
@@ -33,8 +34,8 @@ namespace ACE.Server.Command.Handlers
 
         // TECH-DESIGN 5.3, one line per subcommand collapsed onto one usage string per CommandHandlerAttribute.
         private const string Usage =
-            "start random [--here | --anchor <name>] [--source <id>] [--family <id>[,<id2>]] [--goal <id>] [--boss <id>] [--hazard <random|none|wisps|balls|rain>] [--dry] [--teaser <seconds>] (rolls whichever axes are not pinned by a flag; an unpinned family rolls a PAIR) | " +
-            "start <preset> [--here | --anchor <name>] [--source <id>] [--family <id>[,<id2>]] [--boss <id> (required for kill_boss; auto = a named boss bound to either composed family, random named boss if none bound)] [--goal <id>] [--reward <id>] [--hazard <random|none|wisps|balls|rain>] [--min-duration <seconds>] [--teaser <seconds>] [--dry] | " +
+            "start random [--here | --anchor <name>] [--source <id>] [--family <id>[,<id2>]] [--goal <id>] [--boss <id>] [--hazard <random|none|wisps|balls|rain>] [--element <frost|acid|fire|lightning|earth> (pins the run's element: a sky_rift shows that colour; refused when the source cannot host it)] [--warlords <bossA>,<bossB> (Battle only)] [--dry] [--teaser <seconds>] (rolls whichever axes are not pinned by a flag; an unpinned family rolls a PAIR) | " +
+            "start <preset> [--here | --anchor <name>] [--source <id>] [--family <id>[,<id2>]] [--boss <id> (required for kill_boss; auto = a named boss bound to either composed family, random named boss if none bound)] [--goal <id>] [--reward <id>] [--hazard <random|none|wisps|balls|rain>] [--element <frost|acid|fire|lightning|earth> (pins the run's element: a sky_rift shows that colour; refused when the source cannot host it)] [--warlords <bossA>,<bossB> (Battle only: pins each army's warlord, side A first; a manual-only boss may be pinned; fills --reward from a warlord's rewardId when none is given)] [--min-duration <seconds> (completion hold; default 0 = none)] [--teaser <seconds>] [--dry] | " +
             "stop [fail|abort] | " +
             "status | " +
             "list [axes|families|presets] | " +
@@ -43,7 +44,8 @@ namespace ACE.Server.Command.Handlers
             "simulate [--players <n>] [--level <L>] [--source <id>] [--family <id>[,<id2>]] [--goal <id>] | " +
             "scene <sourceId> [--players <n>] [--yaw <deg>] | scene clear [<n>] | scene list | " +
             "settings [describe [group|all|set|<name>]] | settings check <name> <value> | settings set <name> <value> | settings reset <name|group|all> | settings export <name> [--all] | settings import <name> [--merge] (global-scope tuning of typed world_events_ properties) | " +
-            "hold settings [group|all|set|<key>] | hold check <key> <value> | hold set <key> <value> | hold reset <key|group|all> | hold export <name> [--all] | hold import <name> [--merge] (the Hold goal's own tuning; never writes a global key)";
+            "hold settings [group|all|set|<key>] | hold check <key> <value> | hold set <key> <value> | hold reset <key|group|all> | hold export <name> [--all] | hold import <name> [--merge] (the Hold goal's own tuning; never writes a global key) | " +
+            "battle settings [group|all|set|<key>] | battle check <key> <value> | battle set <key> <value> | battle reset <key|group|all> | battle export <name> [--all] | battle import <name> [--merge] (the Battle goal's own tuning; never writes a global key)";
 
         private const string DisabledMessage = "World events are disabled (world_events_enabled).";
 
@@ -110,6 +112,10 @@ namespace ACE.Server.Command.Handlers
                         HandleHold(session, rest);
                         break;
 
+                    case "battle":
+                        HandleBattle(session, rest);
+                        break;
+
                     default:
                         foreach (var piece in WrapChatLine(Usage, 240))
                             Reply(session, piece);
@@ -158,8 +164,8 @@ namespace ACE.Server.Command.Handlers
                 // A NEW Position copy (keeps Instance) - the composition must not alias the live player's
                 // mutable Location.
                 anchorPosition = new Position(session.Player.Location);
-                // Nearest Town Network town plus map coordinates, e.g. "Holtburg (43.2N, 34.0E)":
-                // players navigate by town, not by coordinate.
+                // Nearest Town Network town plus map coordinates, e.g. "Holtburg (43.2N, 34.0E)", with the distance
+                // ("a spot 18 clicks from Holtburg (...)") away from it: players navigate by town, not by coordinate.
                 anchorLabel = WorldEventTownIndex.Describe(session.Player.Location);
             }
             else
@@ -186,23 +192,7 @@ namespace ACE.Server.Command.Handlers
                 anchorId = parsed.AnchorId;
             }
 
-            var request = new WorldEventRequest
-            {
-                SourceId = parsed.SourceId,
-                FamilyIds = new List<string>(parsed.FamilyIds),
-                BossId = parsed.BossId,
-                GoalId = parsed.GoalId,
-                RewardId = parsed.RewardId,
-                AnchorId = anchorId,
-                AnchorPosition = anchorPosition,
-                AnchorLabel = anchorLabel,
-                Invoker = session.Player.Name,
-                DryRun = parsed.Dry,
-                Hazard = parsed.Hazard,
-                MinDurationSeconds = parsed.MinDurationSeconds,
-                Random = parsed.Random,
-                TeaserLeadSeconds = parsed.TeaserLeadSeconds
-            };
+            var request = BuildStartRequest(parsed, anchorId, anchorPosition, anchorLabel, session.Player.Name);
 
             // Identifies a randomly composed run in the reply/audit text - "[WORLDEVENT] compose" log
             // lines and ToAxisSummary() stay a fixed format (TECH-DESIGN 5.2, monitoring reads them), so
@@ -238,7 +228,9 @@ namespace ACE.Server.Command.Handlers
                     return;
                 }
 
-                Reply(session, $"{randomTag}{composition.ToAxisSummary()}, dry run, nothing started");
+                foreach (var line in DryRunLines(randomTag, composition, request.Element, request.RewardId))
+                    Reply(session, line);
+
                 return;
             }
 
@@ -252,8 +244,75 @@ namespace ACE.Server.Command.Handlers
                 ? $"teaser out, staging in {evt.TeaserLeadSeconds}s"
                 : "started";
 
-            Reply(session, $"{randomTag}World event run {evt.RunId} {began}: {evt.Composition.ToAxisSummary()}");
+            Reply(session, $"{randomTag}World event run {evt.RunId} {began}: {evt.Composition.ToAxisSummary()}{(string.IsNullOrEmpty(request.Element) ? string.Empty : $", element={request.Element}")}");
             Audit(session, $"{randomTag}{session.Player.Name} started world event run {evt.RunId} ({evt.Composition.ToAxisSummary()})");
+
+            foreach (var line in PinnedWarlordLines(evt.Composition, request.RewardId))
+                Reply(session, line);
+
+            var kinWarning = evt.Composition.BattleSameKinWarning();
+
+            if (kinWarning != null)
+                Reply(session, kinWarning);
+        }
+
+        /// <summary>The request "/worldevent start" hands the manager, built from the parsed flags (pure, so a test pins every forwarded flag).</summary>
+        internal static WorldEventRequest BuildStartRequest(WorldEventStartArgs parsed, string anchorId, Position anchorPosition, string anchorLabel, string invoker)
+        {
+            return new WorldEventRequest
+            {
+                SourceId = parsed.SourceId,
+                FamilyIds = new List<string>(parsed.FamilyIds),
+                BossId = parsed.BossId,
+                GoalId = parsed.GoalId,
+                RewardId = parsed.RewardId,
+                AnchorId = anchorId,
+                AnchorPosition = anchorPosition,
+                AnchorLabel = anchorLabel,
+                Invoker = invoker,
+                DryRun = parsed.Dry,
+                Hazard = parsed.Hazard,
+                Element = parsed.Element,
+                WarlordIds = parsed.WarlordIds,
+                MinDurationSeconds = parsed.MinDurationSeconds,
+                Random = parsed.Random,
+                TeaserLeadSeconds = parsed.TeaserLeadSeconds
+            };
+        }
+
+        /// <summary>
+        /// The lines a pinned Battle adds to the dry run and to the live start reply (pure): the pinned warlords, then the note that side A's
+        /// reward was used when the two warlords differ and no --reward was given. Empty for an unpinned Battle.
+        /// </summary>
+        internal static IEnumerable<string> PinnedWarlordLines(WorldEventComposition composition, string explicitReward)
+        {
+            if (composition == null || !composition.WarlordsPinned)
+                yield break;
+
+            yield return $"pinned {composition.BattleWarlordsSummary()}";
+
+            if (!string.IsNullOrWhiteSpace(composition.WarlordRewardNote) && string.IsNullOrWhiteSpace(explicitReward))
+                yield return composition.WarlordRewardNote;
+        }
+
+        /// <summary>
+        /// The reply lines of "/worldevent start --dry" (pure): the composition summary, then the same-kin Battle warning a live
+        /// start shows, so a dry run reports everything the start would.
+        /// </summary>
+        internal static IEnumerable<string> DryRunLines(string randomTag, WorldEventComposition composition, string element = null, string explicitReward = null)
+        {
+            var elementTag = string.IsNullOrEmpty(element) ? string.Empty : $", element={element}";
+
+            yield return $"{randomTag}{composition.ToAxisSummary()}{elementTag}, dry run, nothing started";
+
+            // A pinned Battle names its warlords (and says which reward rode in from them); an unpinned one adds nothing.
+            foreach (var line in PinnedWarlordLines(composition, explicitReward))
+                yield return line;
+
+            var kinWarning = composition.BattleSameKinWarning();
+
+            if (kinWarning != null)
+                yield return kinWarning;
         }
 
         private static void HandleStop(Session session, string[] args)
@@ -337,8 +396,12 @@ namespace ACE.Server.Command.Handlers
         {
             var summary = WorldEventManager.Reload();
 
+            // The same command reloads the Test Your Might tuning file (its contests are world event follow-ups); the next contest uses it.
+            var tymSummary = ACE.Server.TestYourMight.TestYourMightManager.LoadTuning();
+
             Reply(session, summary);
-            Audit(session, $"{session?.Player?.Name ?? "console"} reloaded World Events axes: {summary}");
+            Reply(session, tymSummary);
+            Audit(session, $"{session?.Player?.Name ?? "console"} reloaded World Events axes: {summary}; {tymSummary}");
         }
 
         /// <summary>
@@ -399,16 +462,38 @@ namespace ACE.Server.Command.Handlers
         internal static readonly SettingScope HoldCaller = WorldEventSettingsRegistry.HoldScope;
 
         /// <summary>The reply lines of "/worldevent hold &lt;args&gt;": "settings" is the listing; the rest are the settings subcommands unchanged.</summary>
-        internal static List<string> HoldReplies(WorldEventSettingsService service, string[] args, Session session)
+        internal static List<string> HoldReplies(WorldEventSettingsService service, string[] args, Session session) =>
+            GoalReplies(service, HoldCaller, args, session);
+
+        /// <summary>
+        /// "/worldevent battle ...": the Battle goal's settings (world_events_battle_*), through the same path as the Hold command at
+        /// <see cref="BattleCaller"/> scope, so it lists, writes, resets, exports and imports Battle rows only and refuses a global key.
+        /// </summary>
+        internal static void HandleBattle(Session session, string[] args)
+        {
+            foreach (var line in BattleReplies(SettingsService(), args, session))
+                foreach (var piece in WrapChatLine(line, 240))
+                    Reply(session, piece);
+        }
+
+        /// <summary>The scope "/worldevent battle" writes as: the Battle goal's.</summary>
+        internal static readonly SettingScope BattleCaller = WorldEventSettingsRegistry.BattleScope;
+
+        /// <summary>The reply lines of "/worldevent battle &lt;args&gt;": "settings" is the listing; the rest are the settings subcommands unchanged.</summary>
+        internal static List<string> BattleReplies(WorldEventSettingsService service, string[] args, Session session) =>
+            GoalReplies(service, BattleCaller, args, session);
+
+        /// <summary>The reply lines of a goal's own settings command ("/worldevent hold|battle &lt;args&gt;") at that goal's scope.</summary>
+        private static List<string> GoalReplies(WorldEventSettingsService service, SettingScope caller, string[] args, Session session)
         {
             var sub = args == null || args.Length == 0 ? "settings" : args[0].ToLowerInvariant();
             var rest = args == null ? new string[0] : args.Skip(1).ToArray();
 
             if (sub == "settings")
-                return SettingsReplies(service, HoldCaller, new[] { "describe" }.Concat(rest).ToArray(), session);
+                return SettingsReplies(service, caller, new[] { "describe" }.Concat(rest).ToArray(), session);
 
             if (sub == "describe")
-                return SettingsReplies(service, HoldCaller, args, session);
+                return SettingsReplies(service, caller, args, session);
 
             switch (sub)
             {
@@ -417,10 +502,10 @@ namespace ACE.Server.Command.Handlers
                 case "reset":
                 case "export":
                 case "import":
-                    return SettingsReplies(service, HoldCaller, args, session);
+                    return SettingsReplies(service, caller, args, session);
 
                 default:
-                    return SettingsReplies(service, HoldCaller, new[] { "?" }, session);
+                    return SettingsReplies(service, caller, new[] { "?" }, session);
             }
         }
 
@@ -653,7 +738,7 @@ namespace ACE.Server.Command.Handlers
                 }
 
                 // WP-24: a '*' marks a synthetic elite/champion - a role-0 member promoted (renamed, extra
-                // health) because the band had no real one - see the legend line appended below.
+                // health) because the roster had no real one - see the legend line appended below.
                 var trashDescriptions = wave.Trash.Select((wcid, i) =>
                     ((i == wave.EliteIndex && wave.EliteSynthetic) ? "*" : "") +
                     DescribeMember(family, wcid, trashBand, eliteBand));
@@ -678,13 +763,13 @@ namespace ACE.Server.Command.Handlers
 
             if (championPick.IsNone)
             {
-                lines.Add("champion: none - nothing in the elite/champion band and no role-0 member to promote");
+                lines.Add("champion: none - the roster has no role-2, role-1 or role-0 member");
             }
             else
             {
                 lines.Add($"champion: {(championPick.Synthetic ? "*" : "")}{DescribeMember(family, championPick.Wcid, trashBand, eliteBand)} " +
-                          $"- arrives at the minimum duration ({WorldEvent.DefaultMinDurationSeconds}s by default, " +
-                          $"--min-duration overrides), not at a fixed wave index" +
+                          $"- arrives at the pacing horizon ({WorldEvent.DefaultPacingSeconds}s by default, " +
+                          $"--min-duration above 0 overrides), not at a fixed wave index" +
                           (championPick.UpliftLevel > 0 ? $" [band uplift to level {championPick.UpliftLevel}]" : ""));
             }
 
@@ -705,30 +790,9 @@ namespace ACE.Server.Command.Handlers
             foreach (var npc in theme.Npcs ?? new List<NpcDef>())
                 lines.Add($"npc: wcid {npc.Wcid} at ({npc.Dx}, {npc.Dy}, {npc.Dz}) yaw {npc.Yaw}");
 
-            // Band coverage gaps: detected by comparing every picked member's actual level against the
-            // band it should have been drawn from, per TECH-DESIGN 2.14 - not just family membership, since
-            // a family can have members outside both bands and still resolve fine via the nearest-member
-            // fallthrough in WorldEventRosterSelector.SelectPool.
-            //
-            // Reported per composed family AND for the union: a gap in one half of a pair is worth seeing
-            // even when the other half covers it (that is the half whose members will never be drawn at
-            // this audience level), while the union line is what actually decides whether the run has a
-            // coverage problem at all.
-            foreach (var composedFamily in composition.Families)
-            {
-                if (!composedFamily.Members.Any(m => m.Role == 0 && trashBand.Contains(m.Level)))
-                    lines.Add($"gap: {composedFamily.Id} has no member in trash band [{trashBand.Low}-{trashBand.High}]");
-
-                if (!composedFamily.Members.Any(m => m.Role != 0 && eliteBand.Contains(m.Level)))
-                    lines.Add($"gap: {composedFamily.Id} has no member in elite band [{eliteBand.Low}-{eliteBand.High}]");
-            }
-
-            if (!family.Members.Any(m => m.Role == 0 && trashBand.Contains(m.Level)))
-                lines.Add($"gap: no member in trash band [{trashBand.Low}-{trashBand.High}]");
-
-            if (!family.Members.Any(m => m.Role != 0 && eliteBand.Contains(m.Level)))
-                lines.Add($"gap: no member in elite band [{eliteBand.Low}-{eliteBand.High}]");
-
+            // Monster selection does not read the crowd's level (owner ruling 2026-12-20): every member of the roster is drawable at
+            // any audience, so there is no band coverage gap to report. What the audience level sets is how a drawn member is scaled
+            // (the "scaled to slot" mark on a wave line, and the band uplift note).
             Reply(session, string.Join("\n", lines));
         }
 
@@ -833,7 +897,9 @@ namespace ACE.Server.Command.Handlers
             };
 
             var band = member.Role == 0 ? trashBand : eliteBand;
-            var fallthrough = band.Contains(member.Level) ? "" : " (fallthrough)";
+            var fallthrough = member.Level < band.Low ? " (below slot band: uplifted to slot)"
+                : member.Level > band.High ? " (above slot band)"
+                : "";
 
             // Which of the composed families this member came from (two-family composition, 2026-08-29).
             // Without it a two-family wave line is unreadable: the wcids are merged and there is no other
@@ -869,7 +935,7 @@ namespace ACE.Server.Command.Handlers
             }
 
             foreach (var boss in store.Bosses.Values.OrderBy(b => b.Id, StringComparer.Ordinal))
-                lines.Add($"boss {boss.Id}: {boss.DisplayName}");
+                lines.Add($"boss {boss.Id}: {boss.DisplayName}" + DescribeBossPins(boss));
 
             foreach (var goal in store.Goals.Values.OrderBy(g => g.Id, StringComparer.Ordinal))
             {
@@ -930,6 +996,23 @@ namespace ACE.Server.Command.Handlers
             return count == null ? "n/a" : $"base={count.Base} perParticipant={count.PerParticipant} cap={count.Cap}";
         }
 
+        /// <summary>The list line's tail for a boss that brings pins of its own (empty for an ordinary boss, so existing lines are unchanged).</summary>
+        internal static string DescribeBossPins(BossDef boss)
+        {
+            var parts = new List<string>();
+
+            if (boss.ManualOnly)
+                parts.Add("manualOnly");
+
+            if (boss.MinionFamilyIds != null && boss.MinionFamilyIds.Count > 0)
+                parts.Add($"minions={string.Join("+", boss.MinionFamilyIds)}");
+
+            if (!string.IsNullOrEmpty(boss.RewardId))
+                parts.Add($"reward={boss.RewardId}");
+
+            return parts.Count == 0 ? string.Empty : " [" + string.Join(", ", parts) + "]";
+        }
+
         private static string JoinOrNone(List<string> ids)
         {
             return ids == null || ids.Count == 0 ? "none" : string.Join(",", ids);
@@ -983,6 +1066,12 @@ namespace ACE.Server.Command.Handlers
 
             /// <summary>"--hazard &lt;x&gt;", lowercased: random | none | wisps | balls | rain. Null when the flag was not passed (the source default).</summary>
             public string Hazard { get; set; }
+
+            /// <summary>"--element &lt;x&gt;", lowercased: fire | acid | frost | lightning | earth. Null when the flag was not passed.</summary>
+            public string Element { get; set; }
+
+            /// <summary>"--warlords a,b": two distinct named-boss ids, side A first (a Battle's warlords). Null when the flag was not passed.</summary>
+            public List<string> WarlordIds { get; set; }
 
             public bool Dry { get; set; }
 
@@ -1116,6 +1205,32 @@ namespace ACE.Server.Command.Handlers
                         }
 
                         result.Hazard = hazardWord;
+                        break;
+
+                    case "--element":
+                        if (!TryTakeValue(args, ref i, flag, out var elementRaw, out error))
+                            return false;
+
+                        if (!WorldEventElementPin.TryNormalize(elementRaw, out var elementWord, out var elementError) || elementWord == null)
+                        {
+                            error = $"--{elementError ?? "element needs a value: " + string.Join(", ", WorldEventElementPin.Words)}";
+                            return false;
+                        }
+
+                        result.Element = elementWord;
+                        break;
+
+                    case "--warlords":
+                        if (!TryTakeValue(args, ref i, flag, out var warlordsRaw, out error))
+                            return false;
+
+                        if (!WorldEventWarlordPin.TrySplit(warlordsRaw, out var warlordIds, out var warlordsError))
+                        {
+                            error = $"--{warlordsError}";
+                            return false;
+                        }
+
+                        result.WarlordIds = warlordIds;
                         break;
 
                     case "--min-duration":

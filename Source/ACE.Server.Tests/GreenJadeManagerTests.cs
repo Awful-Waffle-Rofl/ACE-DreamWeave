@@ -535,13 +535,13 @@ namespace ACE.Server.Tests
             Assert.AreEqual(Skill.MagicItemTinkering, info.Skill);
             Assert.AreEqual(1008001u, (uint)info.HammerWcid);
             Assert.AreEqual("Green Jade", info.DisplayName);
-            Assert.AreEqual(6, SalvageForge.MaterialTable.Count);
+            Assert.AreEqual(13, SalvageForge.MaterialTable.Count);
         }
 
         [TestMethod]
         public void SalvageForge_RefusalTexts_NameGreenJade()
         {
-            const string list = "tiger eye, obsidian, tourmaline, amethyst, serpentine or green jade salvage.";
+            const string list = "tiger eye, obsidian, tourmaline, amethyst, serpentine, green jade, steel, iron, granite, brass, mahogany, green garnet or velvet salvage.";
 
             StringAssert.Contains(PooledLootSourceText.Read("Source/ACE.Server/Entity/SalvageForge.cs"), "must be used on a full bag of " + list);
             StringAssert.Contains(PooledLootSourceText.Read("Source/ACE.Server/RefireStations/SalvageForgeStation.cs"), "only takes a full bag of " + list);

@@ -325,6 +325,18 @@ namespace ACE.Server.WorldObjects
             if (keepExplicitTarget || this is Gem || this is Food || this is Hook)
                 targetCreature = target as Creature;
 
+            // Fighting Mules: a harmful spell a mule casts DIRECTLY (a drain, a debuff, a dispel: nothing that flies, which SpellProjectile gates
+            // through Creature.CanDamage) never lands on a player. The mule picks only monsters and hostile mules as targets, so this is the
+            // backstop for a target it was somehow given; a beneficial spell on its owner is untouched.
+            if (FightingMule.RefusesHarmfulCast(this, targetCreature ?? target, spell.IsHarmful))
+                return false;
+
+            // Fighting Mules (owner ruling 2026-12-17): a player, or a gem or proc of theirs, may cast only the buff and heal whitelist at a
+            // mule (a beneficial PortalSending would teleport it away, a Dispel would strip its buffs). Held here for the paths that never
+            // met Player.IsInvalidTarget.
+            if (FightingMule.RefusesPlayerSpell(this, targetCreature ?? target, spell))
+                return false;
+
             if (spell.School == MagicSchool.LifeMagic || spell.MetaSpellType == SpellType.Dispel)
             {
                 // NonComponentTargetType should be 0 for untargeted spells.
@@ -659,7 +671,8 @@ namespace ACE.Server.WorldObjects
             var harmResistanceMod = targetCreature.GetResistanceMod(resistanceType, this, null, lifeWeaponResistMod);
 
             // Jewelry Aspects Penetration (Harm only: Drain is out of scope, ruling 3): a player's Harm against a non-player
-            if (isHarmfulLifeBoost && this is Player harmPenetrationCaster && targetCreature is not Player)
+            var harmPenetrationCaster = isHarmfulLifeBoost ? Player.GetPenetrationSource(this, targetCreature) : null;
+            if (harmPenetrationCaster != null && targetCreature is not Player)
             {
                 var harmPenetrationP = harmPenetrationCaster.GetPenetrationAgainst(targetCreature);
                 harmResistanceMod = JewelryAspectMath.Penetrate((float)harmResistanceMod, harmPenetrationP, harmPenetrationP > 0 ? harmPenetrationCaster.GetPenetrationAmplify() : 0.0);
@@ -806,6 +819,12 @@ namespace ACE.Server.WorldObjects
 
                     if (holdMult != 1.0)
                         holdHarm = (float)(holdHarm * holdMult);
+
+                    // Drift Tiers: a tier creature's Harm on a player takes its tier's damage dial (drift_tier_<tier>_damage_mult).
+                    var driftMult = ACE.Server.DriftTiers.DriftDifficulty.PlayerDamageMult(creature);
+
+                    if (driftMult != 1.0)
+                        holdHarm = (float)(holdHarm * driftMult);
                 }
                 else
                 {
@@ -813,7 +832,7 @@ namespace ACE.Server.WorldObjects
                     holdHarm = ACE.Server.WorldEvents.WorldEventHooks.ScaleHoldKnightHit(targetCreature, this, holdHarm);
 
                     // Allegiance Gauntlet: the Avatar fighter's cap on a Harm, which writes health directly.
-                    holdHarm = ACE.Server.Avatars.Gauntlet.GauntletAvatarFighter.CapGauntletFighterHit(targetCreature, holdHarm);
+                    holdHarm = ACE.Server.Avatars.Gauntlet.GauntletAvatarFighter.CapGauntletFighterHit(targetCreature, this, holdHarm);
                 }
 
                 if (holdHarm != -tryBoost)
@@ -1235,7 +1254,7 @@ namespace ACE.Server.WorldObjects
         /// abilities. Only the cascade is behind Transfusion.
         ///
         /// A recipient is eligible when they are in the caster's fellowship OR are one of the caster's own
-        /// summons, are not the caster, are alive, are on the CASTER'S OWN LANDBLOCK, and are within
+        /// summons (either pet slot or their own fighting mule), are not the caster, are alive, are on the CASTER'S OWN LANDBLOCK, and are within
         /// <see cref="DrainSurplusRange"/> of the caster. Two more recipient kinds follow, each with its own scan: World Events Hold
         /// envoys, then the Allegiance Avatar's fighter (a Gauntlet run's or a private event's, any Blood Mage in reach; its share is
         /// raw heal points through the shared kit heal bucket).
@@ -1246,9 +1265,9 @@ namespace ACE.Server.WorldObjects
         /// "fix" it by widening the check - reading a position owned by another landblock's thread is the
         /// thing this is avoiding, and the lost edge case is worth far less than that.
         ///
-        /// Cost: one pass over the fellowship roster per Drain cast, plus two direct property reads for the
+        /// Cost: one pass over the fellowship roster per Drain cast, plus three direct property reads for the
         /// summons. Fellowship.MaxFellows defaults to 20 and is hard-clamped to 100 (Entity/Fellowship.cs),
-        /// so the worst case is a 102-element scan on a spell that already does far more work than that.
+        /// so the worst case is a 103-element scan on a spell that already does far more work than that.
         /// No caching, and none is wanted.
         ///
         /// NAMING: the out parameters stay fellowMissing / fellowMissingTotal, and the returned list is
@@ -1256,8 +1275,9 @@ namespace ACE.Server.WorldObjects
         /// <see cref="DrainSurplusDistribution.Distribute"/> unchanged. Read "fellow" throughout this
         /// mechanic as "surplus recipient" - a fellowship member or one of the caster's own summons.
         /// </summary>
-        private List<Creature> GetDrainSurplusFellows(Spell spell, bool isDrain, Creature destination, Creature targetCreature, out List<uint> fellowMissing, out ulong fellowMissingTotal, out double shareFraction, bool isSecondaryStrike = false)
+        private List<Creature> GetDrainSurplusFellows(Spell spell, bool isDrain, Creature destination, Creature targetCreature, out List<uint> fellowMissing, out ulong fellowMissingTotal, out double shareFraction, out List<Creature> dryFighters, bool isSecondaryStrike = false)
         {
+            dryFighters = null;
             fellowMissing = null;
             fellowMissingTotal = 0;
             shareFraction = 0.0;
@@ -1301,7 +1321,7 @@ namespace ACE.Server.WorldObjects
                     targetIsEligibleVictim: targetCreature != null && targetCreature is not Player,
                     transfusionRank: transfusionRank,
                     hasFellowship: caster?.Fellowship != null,
-                    hasSummon: caster?.CurrentActivePet != null || caster?.SecondaryActivePet != null,
+                    hasSummon: HasOwnDrainSummon(caster),
                     hasHoldKnight: holdKnights != null,
                     hasAvatarFighter: avatarFighters != null))
                 return null;
@@ -1318,61 +1338,9 @@ namespace ACE.Server.WorldObjects
             if (casterLandblock == null || casterLocation == null)
                 return null;
 
-            List<Creature> results = null;
-            List<uint> missingByRecipient = null;
-            ulong missingTotal = 0;
-
-            // The per-recipient filter, identical for fellows and summons. A local function rather than a
-            // method because it closes over the caster's landblock and location, which are read exactly once
-            // above; note it cannot capture the out parameters directly (C# forbids that), so the totals are
-            // accumulated into locals and handed to the out parameters at the end.
-            void TryAddRecipient(Creature recipient)
-            {
-                if (recipient == null || recipient == caster || !recipient.IsAlive)
-                    return;
-
-                // landblock first - see the approximation note above
-                if (recipient.CurrentLandblock != casterLandblock)
-                    return;
-
-                if (recipient.Location == null || casterLocation.DistanceTo(recipient.Location) > DrainSurplusRange)
-                    return;
-
-                var missing = recipient.Health.Missing;
-
-                if (missing == 0)
-                    return;
-
-                // a recipient must never appear twice, or Distribute would hand them two shares against one
-                // pool of missing health. Fellowship members are unique by construction; the summon slots are
-                // the case this actually guards, since nothing structurally forbids the same Pet object
-                // sitting in both CurrentActivePet and SecondaryActivePet.
-                if (results != null && results.Contains(recipient))
-                    return;
-
-                results ??= new List<Creature>();
-                missingByRecipient ??= new List<uint>();
-
-                results.Add(recipient);
-                missingByRecipient.Add(missing);
-
-                missingTotal += missing;
-            }
-
-            // fellows first, then summons. The order is what Distribute's largest-remainder tie-break reads,
-            // so it must stay deterministic - it is index order, not an arbitrary enumeration.
-            var fellowship = caster.Fellowship;
-
-            if (fellowship != null)
-            {
-                foreach (var fellow in fellowship.GetFellowshipMembers().Values)
-                    TryAddRecipient(fellow);
-            }
-
-            // THE CASTER'S OWN SUMMONS ONLY. Never a fellow's pet - these two properties are read off the
-            // caster and nowhere else. SecondaryActivePet is null unless the caster holds Summon 2x.
-            TryAddRecipient(caster.CurrentActivePet);
-            TryAddRecipient(caster.SecondaryActivePet);
+            // fellows first, then the caster's own summons (see CollectDrainSurplusRecipients)
+            var results = CollectDrainSurplusRecipients(caster, caster.Fellowship?.GetFellowshipMembers().Values,
+                casterLandblock, casterLocation, out var missingByRecipient, out var missingTotal);
 
             // World Events Hold envoys, after the summons. Their "missing" is the raw player-heal points they ask for
             // (HoldTransfusionKnightDemand), so the split stays in one unit; the payout queues it as a player heal.
@@ -1405,6 +1373,11 @@ namespace ACE.Server.WorldObjects
                 {
                     var demand = ACE.Server.Avatars.Gauntlet.GauntletHooks.TransfusionDemand(fighter, now);
 
+                    // a hurt fighter whose heal budget is dry is skipped, and collected so the caster can be told once a
+                    // surplus really is passed over (owner ruling 2026-12-03; sent at the payout, never from this scan)
+                    if (demand == 0 && ACE.Server.Avatars.Gauntlet.GauntletHooks.IsTransfusionBudgetDry(fighter, demand))
+                        (dryFighters ??= new List<Creature>()).Add(fighter);
+
                     if (demand == 0 || (results != null && results.Contains(fighter)))
                         continue;
 
@@ -1420,6 +1393,84 @@ namespace ACE.Server.WorldObjects
 
             fellowMissing = missingByRecipient;
             fellowMissingTotal = missingTotal;
+
+            return results;
+        }
+
+        /// <summary>
+        /// Whether the caster has a summon of their own out for Drain Health's surplus: either pet slot, or their own fighting mule
+        /// (<see cref="Player.CombatMule"/>, which holds no pet slot). A presence check only, the same granularity as the fellowship
+        /// check beside it (DrainSurplusEligibility.CasterQualifies). False for a null caster (a monster).
+        /// </summary>
+        internal static bool HasOwnDrainSummon(Player caster) =>
+            caster?.CurrentActivePet != null || caster?.SecondaryActivePet != null || caster?.CombatMule != null;
+
+        /// <summary>
+        /// The fellowship members and the caster's own summons that Drain Health's surplus may reach, in recipient order, with each
+        /// one's missing health. World Events envoys and Avatar fighters are appended by the caller, after these. Null lists when
+        /// nobody qualifies.
+        /// </summary>
+        internal static List<Creature> CollectDrainSurplusRecipients(Player caster, IEnumerable<Creature> fellows, Landblock casterLandblock,
+            Position casterLocation, out List<uint> missingByRecipient, out ulong total)
+        {
+            List<Creature> results = null;
+            List<uint> missingAmounts = null;
+            ulong missingTotal = 0;
+
+            // The per-recipient filter, identical for fellows and summons. A local function rather than a
+            // method because it closes over the caster's landblock and location, which the caller reads exactly
+            // once; note it cannot capture the out parameters directly (C# forbids that), so the totals are
+            // accumulated into locals and handed to the out parameters at the end.
+            void TryAddRecipient(Creature recipient)
+            {
+                if (recipient == null || recipient == caster || recipient.IsDestroyed || !recipient.IsAlive)
+                    return;
+
+                // landblock first - see the approximation note on GetDrainSurplusFellows
+                if (recipient.CurrentLandblock != casterLandblock)
+                    return;
+
+                if (recipient.Location == null || casterLocation.DistanceTo(recipient.Location) > DrainSurplusRange)
+                    return;
+
+                var missing = recipient.Health.Missing;
+
+                if (missing == 0)
+                    return;
+
+                // a recipient must never appear twice, or Distribute would hand them two shares against one
+                // pool of missing health. Fellowship members are unique by construction; the summon slots are
+                // the case this actually guards, since nothing structurally forbids the same Pet object
+                // sitting in both CurrentActivePet and SecondaryActivePet.
+                if (results != null && results.Contains(recipient))
+                    return;
+
+                results ??= new List<Creature>();
+                missingAmounts ??= new List<uint>();
+
+                results.Add(recipient);
+                missingAmounts.Add(missing);
+
+                missingTotal += missing;
+            }
+
+            // fellows first, then summons. The order is what Distribute's largest-remainder tie-break reads,
+            // so it must stay deterministic - it is index order, not an arbitrary enumeration.
+            if (fellows != null)
+            {
+                foreach (var fellow in fellows)
+                    TryAddRecipient(fellow);
+            }
+
+            // THE CASTER'S OWN SUMMONS ONLY. Never a fellow's pet or mule - these three properties are read off the
+            // caster and nowhere else. SecondaryActivePet is null unless the caster holds Summon 2x. CombatMule is
+            // the caster's own fighting mule; it is healed like a pet, in a mule duel too, as any player heal is.
+            TryAddRecipient(caster.CurrentActivePet);
+            TryAddRecipient(caster.SecondaryActivePet);
+            TryAddRecipient(caster.CombatMule);
+
+            missingByRecipient = missingAmounts;
+            total = missingTotal;
 
             return results;
         }
@@ -1630,6 +1681,13 @@ namespace ACE.Server.WorldObjects
             // scale srcVitalChange to destVitalChange?
             var missingDest = destination.GetCreatureVital(spell.Destination).Missing;
 
+            // Allegiance Gauntlet: a player's heal transfer on the Avatar fighter may heal only what its ten-second budget
+            // accepts now (HealTransferDemand: raw heal points, the unit destVitalChange is in, no 250-point ceiling), so the overflow rescale below
+            // scales the source cost down with it and a dry budget costs the source nothing. One type test otherwise.
+            // May run from a neighbouring landblock's thread (the caster's); it reads only the fighter's Health, its volatile Owner / IsDead, and the lock-protected kitTokens.
+            if (this is Player && ACE.Server.Avatars.Gauntlet.GauntletHooks.IsHealTransferOnFighter(destination, spell))
+                missingDest = Math.Min(missingDest, ACE.Server.Avatars.Gauntlet.GauntletHooks.HealTransferDemand(destination, ACE.Common.Time.GetUnixTime()));
+
             // FORK: a Health drain's SURPLUS now flows to nearby fellows AND to the caster's own summons
             // instead of being thrown away (user, 2026-08-03).
             //
@@ -1645,7 +1703,14 @@ namespace ACE.Server.WorldObjects
             // nothing. It does NOT widen the ceiling: effectiveTransferCap still clamps
             // maxDestVitalChange immediately below, so the most a single cast can ever move is unchanged.
             // The drain simply reaches that cap more often.
-            var drainFellows = GetDrainSurplusFellows(spell, isDrain, destination, targetCreature, out var fellowMissing, out var fellowMissingTotal, out var drainShareFraction, isSecondaryStrike);
+            var drainFellows = GetDrainSurplusFellows(spell, isDrain, destination, targetCreature, out var fellowMissing, out var fellowMissingTotal, out var drainShareFraction, out var dryFighters, isSecondaryStrike);
+
+            // Allegiance Gauntlet: the surplus this cast offers past the caster's own missing health, BEFORE the recipient cap
+            // below (a dry fighter adds no missing health, so with no other recipient the cap would hide the surplus it passed
+            // over), bounded by the transfer cap and with the Transfusion share applied, as the payout applies it. Read only
+            // when a dry fighter was found (the dry-budget line); 0 otherwise.
+            var offeredSurplus = dryFighters != null
+                ? ACE.Server.Avatars.Gauntlet.GauntletHooks.OfferedDrainSurplus(destVitalChange, effectiveTransferCap, missingDest, drainShareFraction) : 0u;
 
             var maxDestVitalChange = missingDest;
 
@@ -1666,7 +1731,8 @@ namespace ACE.Server.WorldObjects
             // Summoner casters (Docs/SummonerCasters/DESIGN.md): the live focus multiplier, read at the hit
             if (isDrain && spell.Source == PropertyAttribute2nd.Health && srcVitalChange > 0)
             {
-                var summonerMod = SummonerFocus.HitMod(this, transferSource);
+                // the wielder cut is deliberately not applied to drains (damage or recoup): pet halves only
+                var summonerMod = SummonerFocus.PetHitMod(this, transferSource);
 
                 if (summonerMod != 1.0f)
                 {
@@ -1720,6 +1786,21 @@ namespace ACE.Server.WorldObjects
                 }
             }
 
+            // Drift Tiers: a tier creature's Health drain on a player takes its tier's damage dial (drift_tier_<tier>_damage_mult),
+            // on the final loss, before the cloak proc and its percent capture (the pin rider's place). The caster's gain is
+            // recomputed through PvpRules.RecomputeDrainGain, which never raises it, so a raised drain does not also heal more.
+            if (isDrain && spell.Source == PropertyAttribute2nd.Health && srcVitalChange > 0 && transferSource is Player)
+            {
+                var driftMult = ACE.Server.DriftTiers.DriftDifficulty.PlayerDamageMult(caster);
+
+                if (driftMult != 1.0)
+                {
+                    srcVitalChange = (uint)Math.Round(srcVitalChange * driftMult);
+
+                    destVitalChange = PvpRules.RecomputeDrainGain(srcVitalChange, destVitalChange, spell.LossPercent, boostMod: boostMod);
+                }
+            }
+
             // handle cloak damage procs for drain health other
             var equippedCloak = targetCreature?.EquippedCloak;
 
@@ -1763,6 +1844,11 @@ namespace ACE.Server.WorldObjects
             // drain damage) are byte-identical at every rank of the ability. The rank changes only how much
             // of what the caster COULD NOT USE gets passed on.
             uint[] fellowShares = null;
+
+            // Allegiance Gauntlet: a dry fighter in reach is reported only when this cast really offered a surplus (computed
+            // above, before the recipient cap): once per cast, primary strike only (the scan is), throttled per caster.
+            if (dryFighters != null)
+                ACE.Server.Avatars.Gauntlet.GauntletHooks.TryTellTransfusionBudgetDry(this as Player, dryFighters, offeredSurplus, ACE.Common.Time.GetUnixTime());
 
             if (drainFellows != null && destVitalChange > missingDest)
             {
@@ -1905,6 +1991,19 @@ namespace ACE.Server.WorldObjects
                     break;
                 default:   // Health
                     destVital = "health";
+
+                    // Allegiance Gauntlet (owner ruling 2026-12-03): a player's heal transfer on the Avatar fighter (Infuse /
+                    // Stamina / Mana to Health Other) goes through the kit heal's conversion and ten-second bucket, queued on
+                    // the fighter's landblock, which writes it and sends the caster the result line. The source above was paid
+                    // as the spell always pays it. One type test for every other destination.
+                    if (player != null && destVitalChange > 0
+                        && ACE.Server.Avatars.Gauntlet.GauntletHooks.IsHealTransferOnFighter(destination, spell)
+                        && ACE.Server.Avatars.Gauntlet.GauntletHooks.TryQueueFighterSpellHeal(player, destination, destVitalChange))
+                    {
+                        destVitalChange = 0;
+                        break;
+                    }
+
                     destVitalChange = (uint)destination.UpdateVitalDelta(destination.Health, destVitalChange);
 
                     destination.DamageHistory.OnHeal(destVitalChange);
@@ -2442,7 +2541,7 @@ namespace ACE.Server.WorldObjects
         /// <summary>
         /// Returns a Portal object for a WCID
         /// </summary>
-        private static Portal GetPortal(uint wcid)
+        internal static Portal GetPortal(uint wcid)
         {
             var weenie = DatabaseManager.World.GetCachedWeenie(wcid);
 
@@ -3782,16 +3881,27 @@ namespace ACE.Server.WorldObjects
         /// Null means the cast fails to affect that creature.
         /// </summary>
         public static WorldObject ItemEnchantmentLandingItem(Spell spell, Creature targetCreature) =>
-            ItemEnchantmentLandingItem(spell.IsImpenBaneType, spell.IsOtherNegativeRedirectable || spell.IsItemRedirectableType, spell.NonComponentTargetType, targetCreature);
+            ItemEnchantmentLandingItem(spell.IsImpenBaneType, spell.IsOtherNegativeRedirectable || spell.IsItemRedirectableType, spell.NonComponentTargetType, targetCreature, spell.IsBeneficial);
 
         /// <summary>The rule behind <see cref="ItemEnchantmentLandingItem(Spell, Creature)"/> over the spell's flags (unit-testable without a dat).</summary>
-        public static WorldObject ItemEnchantmentLandingItem(bool impenBaneType, bool weaponRedirectType, ItemType nonComponentTargetType, Creature targetCreature)
+        public static WorldObject ItemEnchantmentLandingItem(bool impenBaneType, bool weaponRedirectType, ItemType nonComponentTargetType, Creature targetCreature) =>
+            ItemEnchantmentLandingItem(impenBaneType, weaponRedirectType, nonComponentTargetType, targetCreature, beneficial: false);
+
+        /// <summary>
+        /// The full rule. <paramref name="beneficial"/> is the spell's Beneficial flag: only a BENEFICIAL spell may land on a FightingMule itself
+        /// (owner ruling 2026-12-18, a player buffing its mule). A monster's or enemy mule's impen/bane/redirect DEBUFF keeps the old
+        /// "fails to affect", because the mule's own readers (FightingMule.ApplyOwnAuras / OwnArmorVsType) would otherwise turn it into a real
+        /// debuff that the retail rule never allowed on a creature without that gear.
+        /// </summary>
+        public static WorldObject ItemEnchantmentLandingItem(bool impenBaneType, bool weaponRedirectType, ItemType nonComponentTargetType, Creature targetCreature, bool beneficial)
         {
             if (targetCreature == null)
                 return null;
 
+            // a FightingMule that lacks the gear the spell would redirect to takes a BENEFICIAL spell itself (owner ruling 2026-12-18): its
+            // combat reads these mods from its own enchantment manager (FightingMule.ApplyOwnAuras). Every other creature is decided as before.
             if (impenBaneType)
-                return targetCreature.EquippedObjects.Values.FirstOrDefault(i => i.IsShield && i.IsEnchantable);
+                return targetCreature.EquippedObjects.Values.FirstOrDefault(i => i.IsShield && i.IsEnchantable) ?? MuleItself(targetCreature, beneficial);
 
             if (weaponRedirectType)
             {
@@ -3805,11 +3915,19 @@ namespace ACE.Server.WorldObjects
                     _ => null
                 };
 
-                return weapon != null && weapon.IsEnchantable ? weapon : null;
+                // a mule takes it only with the weapon slot EMPTY: a non-enchantable weapon it holds keeps the old "fails to affect", because
+                // the mule's readers look at wielder auras only for an enchantable weapon, so a buff landed on the mule would do nothing
+                if (weapon == null)
+                    return MuleItself(targetCreature, beneficial);
+
+                return weapon.IsEnchantable ? weapon : null;
             }
 
             return targetCreature;
         }
+
+        /// <summary>The mule itself when <paramref name="targetCreature"/> is a FightingMule and the spell is beneficial, else null (the redirect fails as before).</summary>
+        private static WorldObject MuleItself(Creature targetCreature, bool beneficial) => beneficial && targetCreature is FightingMule ? targetCreature : null;
 
         public void TryCastItemEnchantment_WithRedirects(Spell spell, WorldObject target, WorldObject itemCaster = null)
         {

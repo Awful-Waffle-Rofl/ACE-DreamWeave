@@ -91,6 +91,7 @@ namespace ACE.Server.Tests.Avatars
             AvatarNpcs.ResetSeams();
             AvatarRights.ResetSeams();
             AvatarLifecycle.ResetSeams();
+            AvatarVendor.ResetSeams();
             AllegianceAvatarCommands.ResetSeams();
             AvatarAnnouncer.Sink = null;
             AvatarManager.Initialize(new Store { LoadAllReturnsNull = true }, () => T, () => Start, () => new AccountActivityIndex(), () => new List<AvatarRoster>());
@@ -293,6 +294,143 @@ namespace ACE.Server.Tests.Avatars
             Assert.AreEqual(0, popups.Count);
         }
 
+        // ---- /avatar top -----------------------------------------------------------------------------------------
+
+        private static IReadOnlyList<(uint AccountId, long Credited)> Ranked(int n) =>
+            Enumerable.Range(0, n).Select(i => ((uint)(500 + i), (long)(1000 - i))).ToList();
+
+        [TestMethod]
+        public void Parse_Top_IsTop_AndExtraArgsAreUsageError()
+        {
+            var (verb, arg, error) = AllegianceAvatarCommands.Parse(new[] { "top" });
+            Assert.AreEqual(AvatarCommandVerb.Top, verb);
+            Assert.IsNull(arg);
+            Assert.IsNull(error);
+
+            var (_, _, extra) = AllegianceAvatarCommands.Parse(new[] { "top", "x" });
+            Assert.AreEqual(AllegianceAvatarCommands.UsageText, extra);
+            StringAssert.Contains(AllegianceAvatarCommands.UsageText, "top");
+        }
+
+        [TestMethod]
+        public void Leaderboard_Empty_SaysNoContributions()
+        {
+            var a = Init();
+            AvatarStatusText.Top = (id, count, days) => new List<(uint, long)>();
+
+            var lines = AvatarStatusText.LeaderboardLines(a, T, null, id => "n" + id);
+
+            CollectionAssert.AreEqual(new[] { $"Favor leaderboard, last {T.TopContributorsDays} days: no contributions yet." }, lines.ToList());
+        }
+
+        [TestMethod]
+        public void Leaderboard_FewerThanLimit_ListsAllWithHeaderCount_AndUnnamedFallback()
+        {
+            var a = Init();
+            AvatarStatusText.Top = (id, count, days) => new List<(uint, long)> { (500, 90), (501, 40) };
+
+            var lines = AvatarStatusText.LeaderboardLines(a, T, 500, id => id == 500 ? "Alpha" : null);
+
+            CollectionAssert.AreEqual(new[]
+            {
+                $"Favor leaderboard, last {T.TopContributorsDays} days (2 contributing accounts):",
+                "  1. Alpha - 90",
+                "  2. an unnamed account - 40",
+            }, lines.ToList());
+        }
+
+        [TestMethod]
+        public void Leaderboard_ViewerBelowLimit_GetsRankLine()
+        {
+            var a = Init();
+            AvatarStatusText.Top = (id, count, days) => Ranked(30);
+
+            var lines = AvatarStatusText.LeaderboardLines(a, T, 529, id => "n" + id);
+
+            Assert.AreEqual(1 + AvatarStatusText.LeaderboardRows + 1, lines.Count);
+            StringAssert.Contains(lines[0], "(30 contributing accounts)");
+            Assert.AreEqual("  25. n524 - 976", lines[AvatarStatusText.LeaderboardRows]);
+            Assert.AreEqual("Your account: #30 - 971.", lines[^1]);
+        }
+
+        [TestMethod]
+        public void Leaderboard_ViewerAtLastShownRank_NoExtraLine()
+        {
+            var a = Init();
+            AvatarStatusText.Top = (id, count, days) => Ranked(30);
+
+            var lines = AvatarStatusText.LeaderboardLines(a, T, 524, id => "n" + id);
+
+            Assert.AreEqual(1 + AvatarStatusText.LeaderboardRows, lines.Count);
+            Assert.IsFalse(lines.Any(l => l.StartsWith("Your account")));
+        }
+
+        [TestMethod]
+        public void Leaderboard_ViewerAtFirstHiddenRank_GetsRankLine()
+        {
+            var a = Init();
+            AvatarStatusText.Top = (id, count, days) => Ranked(30);
+
+            var lines = AvatarStatusText.LeaderboardLines(a, T, 525, id => "n" + id);
+
+            Assert.AreEqual(1 + AvatarStatusText.LeaderboardRows + 1, lines.Count);
+            Assert.AreEqual("Your account: #26 - 975.", lines[^1]);
+        }
+
+        [TestMethod]
+        public void Leaderboard_EmptyWithKnownViewer_HeaderAndNotContributedLine()
+        {
+            var a = Init();
+            AvatarStatusText.Top = (id, count, days) => new List<(uint, long)>();
+
+            var lines = AvatarStatusText.LeaderboardLines(a, T, 500, id => "n" + id);
+
+            CollectionAssert.AreEqual(new[]
+            {
+                $"Favor leaderboard, last {T.TopContributorsDays} days: no contributions yet.",
+                $"Your account has not contributed in the last {T.TopContributorsDays} days.",
+            }, lines.ToList());
+        }
+
+        [TestMethod]
+        public void Leaderboard_ViewerInsideLimit_NoExtraLine()
+        {
+            var a = Init();
+            AvatarStatusText.Top = (id, count, days) => Ranked(30);
+
+            var lines = AvatarStatusText.LeaderboardLines(a, T, 504, id => "n" + id);
+
+            Assert.AreEqual(1 + AvatarStatusText.LeaderboardRows, lines.Count);
+            Assert.IsFalse(lines.Any(l => l.StartsWith("Your account")));
+        }
+
+        [TestMethod]
+        public void Leaderboard_ViewerNotInLedger_GetsNotContributedLine()
+        {
+            var a = Init();
+            AvatarStatusText.Top = (id, count, days) => Ranked(3);
+
+            var lines = AvatarStatusText.LeaderboardLines(a, T, 9999, id => "n" + id);
+
+            Assert.AreEqual($"Your account has not contributed in the last {T.TopContributorsDays} days.", lines[^1]);
+        }
+
+        [TestMethod]
+        public void Run_Top_ServedWhileAvatarSwitchedOff()
+        {
+            Init();
+            cur = T with { Enabled = false };
+            AvatarStatusText.Top = (id, count, days) => Ranked(2);
+            AllegianceAvatarCommands.ViewerAccountId = p => 500;
+            AvatarVendor.AccountNames = id => new[] { "n" + id };
+
+            AllegianceAvatarCommands.Run(monarch, new[] { "top" });
+
+            Assert.AreEqual(3, told.Count);
+            StringAssert.StartsWith(told[0].Text, "Favor leaderboard, last");
+            Assert.AreEqual("  1. n500 - 1000", told[1].Text);
+        }
+
         // ---- master switch and routing ---------------------------------------------------------------------------
 
         [TestMethod]
@@ -340,8 +478,8 @@ namespace ACE.Server.Tests.Avatars
         [TestMethod]
         public void Parse_TrailingArgsOnSummonAndSeat_AreUsageErrors()
         {
-            Assert.AreEqual("Usage: /avatar [summon | seat | heir <name> | dress [reset] | gauntlet [enter]]", AllegianceAvatarCommands.Parse(new[] { "summon", "now" }).Error);
-            Assert.AreEqual("Usage: /avatar [summon | seat | heir <name> | dress [reset] | gauntlet [enter]]", AllegianceAvatarCommands.Parse(new[] { "seat", "here" }).Error);
+            Assert.AreEqual("Usage: /avatar [top | summon | seat | heir <name> | dress [reset] | gauntlet [enter]]", AllegianceAvatarCommands.Parse(new[] { "summon", "now" }).Error);
+            Assert.AreEqual("Usage: /avatar [top | summon | seat | heir <name> | dress [reset] | gauntlet [enter]]", AllegianceAvatarCommands.Parse(new[] { "seat", "here" }).Error);
             Assert.AreEqual(AvatarCommandVerb.Summon, AllegianceAvatarCommands.Parse(new[] { "SUMMON" }).Verb);
             Assert.IsNull(AllegianceAvatarCommands.Parse(new[] { "SUMMON" }).Error);
         }

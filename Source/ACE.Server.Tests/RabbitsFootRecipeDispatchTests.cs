@@ -37,7 +37,7 @@ namespace ACE.Server.Tests
         {
             var source = StripComments(File.ReadAllText(FindInSourceTree(RecipeManagerNew)));
 
-            var guardAt = source.IndexOf("source.WeenieClassId == LuckyRabbitsFootWcid", StringComparison.Ordinal);
+            var guardAt = source.IndexOf("sourceWcid == LuckyRabbitsFootWcid", StringComparison.Ordinal);
             Assert.IsTrue(guardAt >= 0,
                 "RecipeManager_New.GetNewRecipe must gate on wcid 1004136 (LuckyRabbitsFootWcid) ahead of "
                 + "the WeenieClassName switch, the same way it already does for 1002700 (Foolproof White "

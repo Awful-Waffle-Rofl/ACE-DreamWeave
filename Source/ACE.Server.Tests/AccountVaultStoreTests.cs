@@ -1127,7 +1127,7 @@ namespace ACE.Server.Tests
             // TryGetAccess re-reads the grant list inside every deposit and withdraw, so a grant
             // written off the queue races an in-flight transaction's authorization decision.
             Assert.ThrowsExactly<InvalidOperationException>(() => store.TryGrantCore(Owner, "Somebodyelse", true, out _, out _, out _));
-            Assert.ThrowsExactly<InvalidOperationException>(() => store.TryRevokeCore(Owner, "Somebodyelse", out _));
+            Assert.ThrowsExactly<InvalidOperationException>(() => store.TryRevokeCore(Owner, "Somebodyelse", out _, out _, out _));
 
             Assert.AreEqual(0, backend.Grants.Count);
 

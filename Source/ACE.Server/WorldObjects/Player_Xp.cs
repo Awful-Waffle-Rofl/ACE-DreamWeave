@@ -25,6 +25,16 @@ namespace ACE.Server.WorldObjects
         /// <param name="shareable">True if this XP can be shared with Fellowship</param>
         public void EarnXP(long amount, XpType xpType, ShareType shareType = ShareType.All)
         {
+            EarnXPGranted(amount, xpType, shareType);
+        }
+
+        /// <summary>
+        /// EarnXP, returning the amount it handed to GrantXP: the input after xp_modifier, quest_xp_modifier (quest XP) and the XP
+        /// enchantment bonus, rounded. Returns 0 when the product was out of range or negative and nothing was granted. Callers that price
+        /// a companion reward off the XP actually credited (GrantDecayingLevelXp) read it here instead of recomputing the modifiers.
+        /// </summary>
+        public long EarnXPGranted(long amount, XpType xpType, ShareType shareType = ShareType.All)
+        {
             //Console.WriteLine($"{Name}.EarnXP({amount}, {sharable}, {fixedAmount})");
 
             // apply xp modifiers.  Quest XP is multiplicative with general XP modification
@@ -44,7 +54,7 @@ namespace ACE.Server.WorldObjects
             if (!double.IsFinite(product) || Math.Abs(product) >= long.MaxValue)
             {
                 log.Warn($"{Name}.EarnXP({amount}, {shareType}) - out of range; modifier: {modifier}, enchantment: {enchantment}, product: {product}");
-                return;
+                return 0;
             }
 
             var m_amount = (long)Math.Round(product);
@@ -53,10 +63,12 @@ namespace ACE.Server.WorldObjects
             {
                 log.Warn($"{Name}.EarnXP({amount}, {shareType})");
                 log.Warn($"modifier: {modifier}, enchantment: {enchantment}, m_amount: {m_amount}");
-                return;
+                return 0;
             }
 
             GrantXP(m_amount, xpType, shareType);
+
+            return m_amount;
         }
 
         /// <summary>
@@ -511,6 +523,13 @@ namespace ACE.Server.WorldObjects
                 PlayParticleEffect(PlayScript.LevelUp, Guid);
 
                 Session.Network.EnqueueSend(new GameMessageSystemChat(message, ChatMessageType.Advancement), currentCredits);
+
+                // one-time "spend your experience" notice on the first level-up out of level 1, after the level-up line
+                SendFirstLevelUpNoticeIfDue(startingLevel ?? 1, Level ?? 1);
+
+                // the account's mule level cap follows its best character, so the vault capacity cached from it is refreshed (see
+                // RefreshMuleCapAfterLevelUp; runs on this player's thread with no lock held)
+                RefreshMuleCapAfterLevelUp();
             }
         }
 
@@ -687,6 +706,46 @@ namespace ACE.Server.WorldObjects
 
             // apply xp modifiers?
             EarnXP(scaledXP, XpType.Quest, ShareType.Allegiance);
+        }
+
+        /// <summary>
+        /// False when GrantXP would silently drop an XP grant for this player (a mule, a PvP-templated player, an Olthoi), so a caller
+        /// that reports the XP it paid can say nothing instead of a figure that was never credited. Sends no mule notice.
+        /// </summary>
+        public bool CanReceiveXpGrant
+            => !MuleBlocked(MuleAction.GainExperience, false) && PvpTemplateBlocked(PvpTemplateAction.Experience) == null && !IsOlthoiPlayer;
+
+        /// <summary>
+        /// Raise the available XP by a full level up to anchorLevel, then by a growing raw amount that covers a shrinking
+        /// fraction of a level (see EnlightenmentXpCurve.DecayingLevelXp). Shared like GrantLevelProportionalXp.
+        /// </summary>
+        /// <param name="luminanceFraction">
+        /// Opt-in luminance companion (the emote row's max_Dbl; 0 = none, today's behaviour for every row that does not set it). When
+        /// above 0, the player also receives luminance of this fraction of the XP actually credited (see EnlightenmentXpCurve.LuminanceFromXp),
+        /// granted as plain quest luminance WITHOUT luminance_modifier, quest_lum_modifier or the XP/lum enchantment bonus: the XP side
+        /// already carried its modifiers, and scaling the fraction of a scaled amount again would double count them.
+        /// </param>
+        /// <param name="fraction">
+        /// Prorating fraction in [0, 1] applied to the amount before it is paid (World Events claim XP: the share of the event the
+        /// player was present for). 1 = the full amount, today's behaviour for every caller that does not pass it.
+        /// </param>
+        /// <returns>The XP actually credited (after xp_modifier and the rest, see EarnXPGranted); 0 when nothing was paid.</returns>
+        public long GrantDecayingLevelXp(int anchorLevel, double growth, long max, double luminanceFraction = 0, double fraction = 1.0)
+        {
+            if (anchorLevel < 1 || !double.IsFinite(growth) || growth <= 0)
+            {
+                log.Warn($"{Name}.GrantDecayingLevelXp(anchor {anchorLevel}, growth {growth}, max {max}): invalid input, nothing awarded");
+                return 0;
+            }
+
+            var amount = EnlightenmentXpCurve.ProratedDecayingLevelXp(EnlightenmentXpCurve.ExtendedTotals, Level.Value, anchorLevel, growth, max, fraction);
+            var granted = 0L;
+
+            EnlightenmentXpCurve.PayXpAndLuminance(amount, luminanceFraction,
+                a => granted = EarnXPGranted(a, XpType.Quest, ShareType.Allegiance),
+                lum => GrantLuminance(lum, XpType.Quest, ShareType.None));
+
+            return granted;
         }
 
         /// <summary>

@@ -637,19 +637,19 @@ namespace ACE.Server.Tests
         /// <summary>
         /// weapon_mod_special_chance_4 DEFAULTED TO 0 until the 2026-08-06 v3 magnitude pass, which is what kept
         /// the 2026-08-06 cap raise (3 -> 4, a separate structural change that landed first) inert on its own.
-        /// The v3 pass then opened the band to 0.10. This test now pins the LIVE default (0.10, reachable) and
+        /// The v3 pass then opened the band to 0.10, and on 2026-12-24 the default moved to the live 0.05. This test pins that default (reachable) and
         /// keeps the pure-function coverage of the "band closed" shape (fourth chance 0.0) as a literal-input
         /// case, so both the historical and the current behaviour stay asserted.
         /// </summary>
         [TestMethod]
         public void Odds_TheFourthBandIsOpenAtItsDefaultAndReachableAtARollOfZero()
         {
-            Assert.AreEqual(0.10, PropertyManager.GetDouble("weapon_mod_special_chance_4").Item, 1e-12,
-                "weapon_mod_special_chance_4 must default to 0.10 after the 2026-08-06 v3 magnitude pass");
+            Assert.AreEqual(0.05, PropertyManager.GetDouble("weapon_mod_special_chance_4").Item, 1e-12,
+                "weapon_mod_special_chance_4 must default to 0.05, the live value adopted on 2026-12-24");
 
             // a roll of exactly 0 - which ThreadSafeRandom.Next(0f, 1f) can return - buys a fourth special
             // whenever the fourth band is open at all, since every cumulative band includes 0
-            Assert.AreEqual(4, WeaponModRoller.ResolveSpecialCount(0.0, 1.00, 0.60, 0.30, 0.10),
+            Assert.AreEqual(4, WeaponModRoller.ResolveSpecialCount(0.0, 1.00, 0.35, 0.15, 0.05),
                 "a roll of exactly 0 against the live defaults must reach the fourth band");
 
             // the CLOSED-band shape from before the v3 pass, pinned as a literal-input case rather than through
@@ -673,7 +673,7 @@ namespace ACE.Server.Tests
 
         /// <summary>
         /// The four tunables are CUMULATIVE - P(at least one), P(at least two), P(at least three), P(all four) -
-        /// and the defaults are specified to give none 65%, one 25%, two 8%, three 2%, four 0%. Asserted over a
+        /// and the literal set below (the defaults before 2026-08-06) gives none 65%, one 25%, two 8%, three 2%, four 0%. Asserted over a
         /// deterministic sweep of the pure resolution function rather than by sampling, so it cannot flake.
         /// </summary>
         [TestMethod]
@@ -694,7 +694,7 @@ namespace ACE.Server.Tests
             Assert.AreEqual(0.25, counts[1] / (double)samples, 1e-4, "P(exactly one)");
             Assert.AreEqual(0.08, counts[2] / (double)samples, 1e-4, "P(exactly two)");
             Assert.AreEqual(0.02, counts[3] / (double)samples, 1e-4, "P(exactly three)");
-            Assert.AreEqual(0.00, counts[4] / (double)samples, 1e-9, "P(exactly four) at the shipped default");
+            Assert.AreEqual(0.00, counts[4] / (double)samples, 1e-9, "P(exactly four) with the fourth band closed");
 
             // the same sweep with the fourth band opened to 0.005, to prove the split is a real partition rather
             // than a fourth arm that can never be taken

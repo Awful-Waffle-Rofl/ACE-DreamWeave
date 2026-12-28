@@ -624,6 +624,49 @@ CREATE TABLE IF NOT EXISTS `dungeon_run_detail` (
     KEY `ix_family` (`family_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- One row per run that carried an Encounter Lure, honoured or returned (child of dungeon_run, 1:1 where
+-- present). A run with no Lure has NO row here, so a missing row means "no Lure", never a Lure that did
+-- nothing. Written from the run's locked Lure record (ThreadDungeonRun.LureRecord) at telemetry time.
+--
+-- `lure_kind` is the Lure's kind, or 'any' for a Wayward Lure (which names no kind). `taut` is whether it
+-- was a Taut Lure. `lure_wcid` is the Lure item's weenie.
+--
+-- `outcome` is placed | converted | fellback | lost | returned. 'returned' means a kill switch refused the
+-- Lure at start: the item went back into the creator's pack, or (pack full, or the item could not be
+-- created) its price went to their banked Promissory Notes instead, with `refunded_notes` set. 'lost' means
+-- the Lure never produced a placed encounter after start; its price was refunded to the bank at once, so a
+-- lost row carries `refunded_notes` too. A Lure still pending at telemetry time is written as 'lost'.
+--
+-- `placed_row` / `placed_kind` / `placed_taut` describe the encounter row the Lure slot actually placed, and
+-- are NULL when nothing placed (lost, returned, planned but never placed). `placed_kind` and `placed_taut`
+-- are resolved from encounters.json at run end, so they are NULL if the row id is gone by then. `reason` is the record's Why, clipped to 160.
+-- `prize_rolls_paid` is every prize roll paid by the Lure's slot and by the encounters its Taut upgrade made
+-- Taut (base rolls included). A lost Taut Lure can show rolls here AND a refund: its upgraded random slots
+-- placed while its own slot did not, and it is refunded in full anyway (accepted edge, owner ruling).
+--
+-- `refunded_notes` is the Promissory Notes credited to the owner's bank for this Lure (its weenie Value: 2
+-- Wayward, 4 typed, 8 Taut), or NULL when no refund was made (placed, converted, fellback, or returned into
+-- the pack). A lost or bank-refunded Lure with NULL here is a refund that found no character to credit, and
+-- its `reason` ends in 'refund failed'.
+--
+-- `completed` is RESERVED and always NULL: did the lured encounter reach its win hook. The shape freezes
+-- on first deploy, so the column exists now and gets a writer later.
+CREATE TABLE IF NOT EXISTS `dungeon_run_lure` (
+    `run_fk`           BIGINT UNSIGNED NOT NULL,
+    `lure_wcid`        INT UNSIGNED NOT NULL,
+    `lure_kind`        VARCHAR(16) NOT NULL,   -- 'any' = Wayward
+    `taut`             TINYINT(1)  NOT NULL,
+    `outcome`          VARCHAR(16) NOT NULL,   -- placed|converted|fellback|lost|returned
+    `placed_row`       VARCHAR(32) NULL,
+    `placed_kind`      VARCHAR(16) NULL,
+    `placed_taut`      TINYINT(1)  NULL,
+    `reason`           VARCHAR(160) NULL,
+    `prize_rolls_paid` INT         NOT NULL,
+    `refunded_notes`   INT         NULL,       -- NULL = no refund made
+    `completed`        TINYINT(1)  NULL,       -- RESERVED, no writer
+    PRIMARY KEY (`run_fk`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- Banked pyreals over time, written from the same flush as the roster and rate rows.
 --
 -- THE VALUE IS THE ACCOUNT'S POOL, NOT A PER-CHARACTER BALANCE, and this is the one way to get a
@@ -1041,4 +1084,67 @@ CREATE TABLE IF NOT EXISTS `player_death_event` (
     KEY `ix_ts` (`ts_utc`),
     KEY `ix_char_ts` (`character_id`, `ts_utc`),
     KEY `ix_thread_start_group` (`thread_start_group`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------------------------------
+-- Web client first-minute telemetry. One row per report from the DreamWeave web client, read from the
+-- NDJSON files dw-relay writes to a shared volume and inserted by WebTelemetryIngester.
+-- `entry_index = 1` is the first report of a page load, so filtering on it gives one row per page load.
+--
+-- Deliberately carries NO IP address and NO account or character: the setup (browser, GPU, canvas,
+-- zoom) is the subject, never the person.
+--
+-- `eid` is UNIQUE, which makes re-ingest idempotent: a replayed line is a duplicate-key no-op.
+--
+-- RETENTION: rows older than `AnalyticsWebClientRetentionDays` (default 180) are pruned hourly by the
+-- Maintenance pass.
+--
+-- *** FROZEN TABLE: see the warning above the Thread run telemetry tables. This CREATE is skipped whole
+-- on a database that already has the table, and AnalyticsDatabase has no ALTER path, so this column
+-- list is final the day it first deploys. `extra` (JSON) absorbs unmapped keys. ***
+-- ---------------------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `web_client_first_minute` (
+    `id`                    BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `ts_utc`                DATETIME NOT NULL,
+    `eid`                   VARCHAR(32) NOT NULL,
+    `entry_index`           INT UNSIGNED NULL,
+    `trace`                 VARCHAR(32) NULL,
+    `build`                 VARCHAR(64) NULL,
+    `era`                   VARCHAR(32) NULL,
+    `exit`                  VARCHAR(16) NULL,
+    `left_after_ms`         INT UNSIGNED NULL,
+    `resumed`               TINYINT(1) NULL,
+    `started_hidden`        TINYINT(1) NULL,
+    `frames`                INT UNSIGNED NULL,
+    `world_frames`          INT UNSIGNED NULL,
+    `frame_median_ms`       INT UNSIGNED NULL,
+    `frame_p95_ms`          INT UNSIGNED NULL,
+    `frame_max_ms`          INT UNSIGNED NULL,
+    `frame_mean_ms`         INT UNSIGNED NULL,
+    `work_median_ms`        INT UNSIGNED NULL,
+    `work_p95_ms`           INT UNSIGNED NULL,
+    `draw_calls`            INT UNSIGNED NULL,
+    `triangles`             INT UNSIGNED NULL,
+    `context_lost`          TINYINT(1) NULL,
+    `context_loss_count`    INT UNSIGNED NULL,
+    `gpu`                   VARCHAR(16) NULL,
+    `gpu_name`              VARCHAR(96) NULL,
+    `browser`               VARCHAR(16) NULL,
+    `browser_major`         SMALLINT UNSIGNED NULL,
+    `os`                    VARCHAR(16) NULL,
+    `cores`                 SMALLINT UNSIGNED NULL,
+    `mem_gb`                DECIMAL(5,2) NULL,
+    `dpr`                   DECIMAL(4,2) NULL,
+    `canvas_w`              SMALLINT UNSIGNED NULL,
+    `canvas_h`              SMALLINT UNSIGNED NULL,
+    `zoom_pct`              SMALLINT UNSIGNED NULL,
+    `render_scale_pct`      TINYINT UNSIGNED NULL,
+    `msaa_off`              TINYINT(1) NULL,
+    `draw_distance_steps`   TINYINT UNSIGNED NULL,
+    `world_drawn_ms`        INT UNSIGNED NULL,
+    `landblock`             VARCHAR(4) NULL,
+    `extra`                 JSON NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `ux_eid` (`eid`),
+    KEY `ix_ts` (`ts_utc`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -149,6 +149,18 @@ namespace ACE.Server.Tests
         }
 
         /// <summary>
+        /// The Drift Tusker Den entry portal (1009292) routes into realm 1 by PortalRealm alone and is allowlisted.
+        /// </summary>
+        [TestMethod]
+        public void DriftTuskerDenEntryPortal_IsRecallable()
+        {
+            var portal = CreatePortal(PortalBitmask.Unrestricted, 1009292);
+            portal.SetProperty(PropertyInt.PortalRealm, 1);
+
+            AssertRecallable(portal, "1009292 + PortalRealm = 1");
+        }
+
+        /// <summary>
         /// The Held Door shape (1001109: PortalRealm = 1, Unrestricted) is NOT allowlisted and stays locked.
         /// Fails against the blanket persistent-realm exemption this replaced.
         /// </summary>
@@ -220,7 +232,7 @@ namespace ACE.Server.Tests
             Assert.AreEqual(RealmPortalRecallTunables.DefaultAllowlist,
                 ACE.Server.Managers.DefaultPropertyManager.DefaultStringProperties[RealmPortalRecallTunables.AllowlistConfigKey].Item);
 
-            CollectionAssert.AreEquivalent(new uint[] { 23032, 1001007, 1008466, 1008467 }, new List<uint>(RealmPortalRecallTunables.Defaults));
+            CollectionAssert.AreEquivalent(new uint[] { 23032, 1001007, 1008466, 1008467, 1009292 }, new List<uint>(RealmPortalRecallTunables.Defaults));
 
             var rejected = new List<string>();
             var parsed = RealmPortalRecallTunables.Parse(" 23032, ,0x59F8,abc,0,-5,", rejected);

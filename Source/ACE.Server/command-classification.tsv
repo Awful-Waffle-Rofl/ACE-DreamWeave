@@ -102,6 +102,7 @@ dist	ACE.Server.Command.Handlers.DeveloperCommands.HandleDist	in_game_character	
 dn	ACE.Server.Command.Handlers.PlayerCommands.HandleDriftNetworkRecall	in_game_character	requires_world	captured	-	
 dotdamage	ACE.Server.Command.Handlers.PlayerCommands.HandleDotDamage	in_game_character	requires_world	captured	-	
 draw	ACE.Server.Command.Handlers.AdminCommands.HandleDraw	in_game_character	requires_world	captured	-	
+drifttier	ACE.Server.Command.Handlers.DriftTierAdminCommands.HandleDriftTier	in_game_character	requires_world	captured	-	
 dumpattackers	ACE.Server.Command.Handlers.AdminCommands.Handledumpattackers	in_game_character	requires_world	captured	-	
 dungeonname	ACE.Server.Command.Handlers.DeveloperCommands.HandleDungeonName	in_game_character	requires_world	captured	-	
 echo	ACE.Server.Command.Handlers.DeveloperCommands.HandleDebugEcho	in_game_character	requires_world	captured	-	
@@ -147,6 +148,7 @@ forcegc2	ACE.Server.Command.Handlers.DeveloperCommands.HandleForceGC2	web	scan_s
 forcelogoff	ACE.Server.Command.Handlers.DeveloperCommands.HandleForceLogoff	in_game_character	requires_world	captured	-	
 forcelogout	ACE.Server.Command.Handlers.DeveloperCommands.HandleForceLogout	in_game_character	requires_world	captured	-	
 forceobjdescprobe	ACE.Server.Command.Handlers.DeveloperCommands.HandleForceObjDescProbe	in_game_character	requires_world	captured	-	
+forge	ACE.Server.Command.Handlers.ForgeCommands.HandleForge	in_game_character	requires_world	captured	-	
 freeze	ACE.Server.Command.Handlers.AdminCommands.HandleFreeze	in_game_character	requires_world	captured	-	
 fship	ACE.Server.Command.Handlers.FellowshipCommands.HandleFship	in_game_character	requires_world	captured	-	
 fumble	ACE.Server.Command.Handlers.AdminCommands.HandleFumble	in_game_character	requires_world	captured	-	
@@ -216,6 +218,8 @@ market	ACE.Server.Command.Handlers.MarketCommands.HandleMarket	in_game_character
 marketad	ACE.Server.Command.Handlers.MarketAdvertiserCommands.HandleMarketAd	in_game_character	requires_world	captured	-	
 marketadmin	ACE.Server.Command.Handlers.MarketAdminCommands.HandleMarketAdmin	in_game_character	requires_world	captured	-	
 marketbackfill	ACE.Server.Command.Handlers.MarketBackfillCommands.HandleMarketBackfill	in_game_character	requires_world	captured	-	
+mintargetlevel	ACE.Server.Command.Handlers.TargetLevelGateCommands.HandleMinTargetLevel	in_game_character	requires_world	captured	-	
+mk	ACE.Server.Command.Handlers.MuleCommands.HandleMk	in_game_character	requires_world	captured	-	
 mod	ACE.Server.Command.Handlers.ModCommands.HandleListMods	in_game_character	scan_unsafe	captured	-	
 modifyattr	ACE.Server.Command.Handlers.AdminCommands.HandleModifyAttribute	in_game_character	scan_unsafe	captured	-	
 modifybool	ACE.Server.Command.Handlers.AdminCommands.HandleModifyServerBoolProperty	web	override	captured	self_audit	null-safe past the scanner: PropertyAdminService reads session only inside if (session != null)
@@ -234,6 +238,7 @@ movement	ACE.Server.Command.Handlers.DeveloperCommands.Movement	in_game_characte
 movetome	ACE.Server.Command.Handlers.AdminCommands.HandleMoveToMe	in_game_character	requires_world	captured	-	
 mrt	ACE.Server.Command.Handlers.AdminCommands.HandleMRT	in_game_character	requires_world	captured	-	
 mule	ACE.Server.Command.Handlers.MuleCommands.HandleMule	in_game_character	requires_world	captured	-	
+mulelevel	ACE.Server.Command.Handlers.MuleCommands.HandleMuleLevel	in_game_character	requires_world	captured	-	
 myabilitypoints	ACE.Server.Command.Handlers.StageTestCommands.HandleMyAbilityPoints	in_game_character	requires_world	captured	-	
 myauggem	ACE.Server.Command.Handlers.StageTestCommands.HandleMyAugGem	in_game_character	requires_world	captured	-	
 myiid	ACE.Server.Command.Handlers.AdminCommands.HandleMyIID	in_game_character	requires_world	captured	-	
@@ -246,6 +251,7 @@ myrespec	ACE.Server.Command.Handlers.StageTestCommands.HandleMyRespec	in_game_ch
 myserver	ACE.Server.Command.Handlers.AdminCommands.HandleMyServer	in_game_character	requires_world	captured	-	
 mystipend	ACE.Server.Command.Handlers.StageTestCommands.HandleMyStipend	in_game_character	requires_world	captured	-	
 myxp	ACE.Server.Command.Handlers.StageTestCommands.HandleMyXp	in_game_character	requires_world	captured	-	
+navto	ACE.Server.Command.Handlers.NavCommands.HandleNavTo	in_game_character	requires_world	captured	-	
 netcapture	ACE.Server.Command.Handlers.NetCaptureCommands.HandleNetCapture	web	scan_safe	captured	-	
 netstats	ACE.Server.Command.Handlers.AdminStatCommands.HandleNetStats	web	scan_safe	captured	-	
 netstats	ACE.Server.Command.Handlers.DeveloperCommands.HandleNetStats	web	scan_safe	captured	-	
@@ -257,6 +263,7 @@ offlinebonus	ACE.Server.Command.Handlers.PlayerCommands.HandleOfflineBonus	in_ga
 paragonmod	ACE.Server.Command.Handlers.ParagonModTestCommands.HandleParagonMod	in_game_character	requires_world	captured	-	
 passwd	ACE.Server.Command.Handlers.AccountCommands.HandlePasswd	in_game_character	requires_world	captured	-	
 pickupspeed	ACE.Server.Command.Handlers.PlayerCommands.HandlePickupSpeed	in_game_character	requires_world	captured	-	
+pin	ACE.Server.Command.Handlers.PinCommands.HandlePin	in_game_character	requires_world	captured	-	
 pinnacle	ACE.Server.Command.Handlers.PinnacleCommands.HandlePinnacle	in_game_character	requires_world	captured	-	
 pk	ACE.Server.Command.Handlers.AdminCommands.HandlePk	in_game_character	requires_world	captured	-	
 pktimer	ACE.Server.Command.Handlers.DeveloperCommands.HandlePKTimer	in_game_character	requires_world	captured	-	
@@ -279,6 +286,8 @@ pvptemplate	ACE.Server.Command.Handlers.PvpTemplateAdminCommands.HandlePvpTempla
 qst	ACE.Server.Command.Handlers.AdminCommands.Handleqst	in_game_character	requires_world	captured	-	
 queryplugin	ACE.Server.Command.Handlers.AdminCommands.HandleQueryplugin	in_game_character	requires_world	captured	-	
 querypluginlist	ACE.Server.Command.Handlers.AdminCommands.HandleQuerypluginlist	in_game_character	requires_world	captured	-	
+quest	ACE.Server.Command.Handlers.QuestTrackerCommands.HandleQuest	in_game_character	requires_world	captured	-	
+questguides	ACE.Server.Command.Handlers.QuestGuideAdminCommands.HandleQuestGuides	web	scan_safe	captured	-	
 quests	ACE.Server.Command.Handlers.PlayerCommands.HandleQuestStamps	in_game_character	requires_world	captured	-	
 radar	ACE.Server.Command.Handlers.AdminCommands.Handleradar	in_game_character	requires_world	captured	-	
 raise	ACE.Server.Command.Handlers.AdminCommands.HandleRaise	in_game_character	requires_world	captured	-	
@@ -309,6 +318,7 @@ removespell	ACE.Server.Command.Handlers.AdminCommands.HandleRemoveSpell	in_game_
 rename	ACE.Server.Command.Handlers.AdminCommands.HandleRename	web	scan_safe	captured	-	
 repeat	ACE.Server.Command.Handlers.AdminCommands.HandleRepeat	in_game_character	requires_world	captured	-	
 reportbug	ACE.Server.Command.Handlers.PlayerCommands.HandleReportbug	in_game_character	requires_world	captured	-	
+reportissue	ACE.Server.Command.Handlers.ReportIssueCommands.HandleReportIssue	in_game_character	requires_world	captured	-	
 requirecomps	ACE.Server.Command.Handlers.DeveloperCommands.HandleRequireComps	in_game_character	requires_world	captured	-	
 rerolltreasuremap	ACE.Server.Command.Handlers.TreasureMapRerollCommands.HandleRerollTreasureMap	in_game_character	requires_world	captured	-	
 resetleaderboard	ACE.Server.Command.Handlers.ProvingGroundsAdminCommands.HandleResetLeaderboard	web	scan_safe	captured	-	
@@ -385,12 +395,14 @@ teleto	ACE.Server.Command.Handlers.AdminCommands.HandleTeleto	in_game_character	
 teletome	ACE.Server.Command.Handlers.AdminCommands.HandleTeleToMe	in_game_character	requires_world	captured	-	
 teletype	ACE.Server.Command.Handlers.DeveloperCommands.HandleTeleType	in_game_character	requires_world	captured	-	
 telexyz	ACE.Server.Command.Handlers.DeveloperCommands.HandleDebugTeleportXYZ	in_game_character	requires_world	captured	-	
+test	ACE.Server.Command.Handlers.AutoTestCommands.HandleTest	in_game_only	override	captured	-	test shards only; replies via own chat
 testaim	ACE.Server.Command.Handlers.DeveloperCommands.HandleTestAim	in_game_character	requires_world	captured	-	
 testdeathitems	ACE.Server.Command.Handlers.DeveloperCommands.HandleTestDeathItems	in_game_character	requires_world	captured	-	
 testlootgen	ACE.Server.Command.Handlers.DeveloperLootCommands.TestLootGenerator	in_game_only	override	uncaptured	-	O2-class: unbounded loop holds the web worker; -log writes a CSV
 testlootgencorpse	ACE.Server.Command.Handlers.DeveloperLootCommands.TestLootGeneratorCorpse	in_game_only	override	uncaptured	-	O2-class: unbounded loop holds the web worker; -log writes a CSV
 testskill	ACE.Server.Command.Handlers.ClassAbilityCommands.HandleTestSkill	in_game_character	requires_world	captured	-	
 testtreasuremap	ACE.Server.Command.Handlers.MlTreasureTestCommands.HandleTestTreasureMap	in_game_character	requires_world	captured	-	
+testyourmight	ACE.Server.Command.Handlers.TestYourMightCommands.HandleTestYourMight	in_game_character	requires_world	captured	-	
 tiermobs	ACE.Server.Command.Handlers.DeveloperCommands.HandleTierMobs	in_game_character	requires_world	captured	-	
 time	ACE.Server.Command.Handlers.AdminCommands.HandleTime	web	scan_safe	captured	-	
 tn	ACE.Server.Command.Handlers.PlayerCommands.HandleTownNetworkRecall	in_game_character	requires_world	captured	-	

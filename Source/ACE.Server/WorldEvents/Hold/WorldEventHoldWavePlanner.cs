@@ -274,19 +274,17 @@ namespace ACE.Server.WorldEvents.Hold
         }
 
         /// <summary>
-        /// Role level offsets (world_events_hold_&lt;role&gt;_level_offset): each non-kept trash slot whose role has an offset is
-        /// redrawn from the members inside the wave's band moved by that offset - ranged slots from the ranged pool, every other
-        /// slot from the ordinary (role 0) members. A slot whose pool is empty keeps its monster.
+        /// Role level offsets (world_events_hold_&lt;role&gt;_level_offset): each non-kept trash slot whose role has an offset has its
+        /// SLOT LEVEL moved by that offset (<see cref="HoldWavePlan.LevelOffsetSlots"/>; the spawner scales the monster to the moved
+        /// level). Which monster fills the slot does not change (owner ruling 2026-12-20: monster selection does not read the
+        /// crowd's level, and an offset is a level, so it moves the scaling and never the draw). Draws no rng.
         /// </summary>
         private void ApplyLevelOffsets(HoldWavePlan plan, HoldWaveRequest request, WavePick pick, HashSet<int> keep)
         {
             var trash = plan.ReplacedTrash ?? pick.Trash;
-            var members = request.Members ?? Array.Empty<FamilyMember>();
 
-            if (trash == null || trash.Count == 0 || members.Count == 0)
+            if (trash == null || trash.Count == 0)
                 return;
-
-            var ranged = new HashSet<uint>(request.RangedPool ?? Array.Empty<uint>());
 
             HoldRole RoleAt(int i)
             {
@@ -310,22 +308,11 @@ namespace ACE.Server.WorldEvents.Hold
                 return tuning.Role(WorldEventHoldRules.DamageRoleFor(role, caster)).LevelOffset;
             }
 
-            IReadOnlyList<uint> PoolAt(int i)
-            {
-                var band = WorldEventHoldRules.ShiftBand(pick.Band, OffsetAt(i));
-                var wantRanged = RoleAt(i) == HoldRole.Ranged && ranged.Count > 0;
-
-                return members.Where(m => m != null && m.Wcid != 0 && band.Contains(m.Level)
-                        && (wantRanged ? ranged.Contains(m.Wcid) : m.Role == 0 && !ranged.Contains(m.Wcid)))
-                    .Select(m => m.Wcid).Distinct().ToList();
-            }
-
-            var redrawn = WorldEventHoldRules.RedrawForLevelOffsets(trash, keep, OffsetAt, PoolAt, rng, out var moved);
+            var moved = WorldEventHoldRules.SlotsMovedByLevelOffsets(trash.Count, keep, OffsetAt);
 
             if (moved.Count == 0)
                 return;
 
-            plan.ReplacedTrash = redrawn;
             plan.LevelOffsetSlots = moved;
         }
 

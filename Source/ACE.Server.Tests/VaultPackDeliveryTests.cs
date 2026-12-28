@@ -385,6 +385,271 @@ namespace ACE.Server.Tests
             Assert.AreEqual(3L, rows.Single().Count, "the class row must be whole again");
         }
 
+        // ------------------------------------------------------------------ WithdrawAllAndDeliver (bulk salvage)
+
+        /// <summary>Five full bags folded into one class row, for the many-object core.</summary>
+        private (AccountVaultStore Store, VaultEntry Line) SeedClassLineOfFive()
+        {
+            SeedVaultWithNoItems();
+            world.PristineResult = false;
+            world.ClassifyResult = true;
+
+            var store = NewStore();
+
+            for (var i = 0; i < 5; i++)
+                DepositOnQueue(store, FakeVaultWorld.MakeSalvageBag(21014, 100, 77, 12, 640));
+
+            var line = store.GetEntries(0, -1).Single();
+            Assert.AreEqual(VaultEntryKind.Class, line.Kind, "precondition: the bags folded into one class row");
+            Assert.AreEqual(5L, line.Count);
+
+            return (store, line);
+        }
+
+        private static long ClassCount(AccountVaultStore store) =>
+            store.GetEntries(0, -1).Where(e => e.Kind == VaultEntryKind.Class).Sum(e => e.Count);
+
+        /// <summary>A stored (unclassed) group of five, so a return can be made to refuse by unloading the vault.</summary>
+        private (Container Vault, AccountVaultStore Store, VaultEntry Line) SeedStoredGroupOfFive()
+        {
+            var container = FakeVaultWorld.MakeContainer(16);
+
+            world.Containers[container.Guid.Full] = container;
+
+            backend.Vaults.Add(new ShardAccountVault
+            {
+                Id = 9103,
+                AccountId = OwnerAccount,
+                ContainerGuid = container.Guid.Full,
+                CreatedAt = new DateTime(2026, 1, 1),
+            });
+
+            for (var i = 0; i < 5; i++)
+                Assert.IsTrue(container.TryAddToInventory(FakeVaultWorld.MakeSalvageBag(21014, 100, 77, 12, 640 + i)), "could not seed a group member");
+
+            var store = NewStore();
+            var line = store.GetEntries(0, -1).Single();
+            Assert.IsTrue(line.IsGroup, "precondition: five equivalent bags are one group row");
+
+            return (container, store, line);
+        }
+
+        [TestMethod]
+        public void All_DeliversEveryObject_OfAClassLine()
+        {
+            var (store, line) = SeedClassLineOfFive();
+            var delivered = new System.Collections.Generic.List<WorldObject>();
+
+            var result = VaultPackDelivery.WithdrawAllAndDeliver(store, line, 5, false, Owner, item => { delivered.Add(item); return true; });
+
+            Assert.AreEqual(VaultPackBatchStatus.AllDelivered, result.Status);
+            Assert.AreEqual(5, result.Requested);
+            Assert.AreEqual(5, result.Delivered.Count);
+            Assert.AreEqual(5, delivered.Distinct().Count(), "five distinct objects");
+            Assert.AreEqual(0, result.Returns.Count);
+            Assert.AreEqual(0L, ClassCount(store));
+        }
+
+        /// <summary>
+        /// The pack refuses the THIRD of five: objects 1-2 are delivered, and 3, 4 and 5 go back to the class row. Bags
+        /// are conserved: delivered plus left on the row is five, and nothing is destroyed.
+        /// </summary>
+        [TestMethod]
+        public void PackRefusesTheThird_TheThirdToFifthGoBackToTheClassRow_CountsConserved()
+        {
+            var (store, line) = SeedClassLineOfFive();
+            var offered = 0;
+
+            var result = VaultPackDelivery.WithdrawAllAndDeliver(store, line, 5, false, Owner, item => ++offered <= 2);
+
+            Assert.AreEqual(VaultPackBatchStatus.Returned, result.Status);
+            Assert.AreEqual(3, offered, "delivery stops at the first refusal; the 4th and 5th are never offered");
+            Assert.AreEqual(2, result.Delivered.Count);
+            Assert.AreEqual(3, result.Returns.Count, "the refused object and every one after it");
+            Assert.IsTrue(result.Returns.All(r => r.Outcome == VaultReturnOutcome.Returned));
+            Assert.AreEqual(3L, ClassCount(store), "three are back on the row");
+            Assert.AreEqual(5L, result.Delivered.Count + ClassCount(store), "conservation: delivered + vault = 5");
+        }
+
+        [TestMethod]
+        public void PackRefusesTheFirst_NothingIsDelivered_AndTheRowIsWhole()
+        {
+            var (store, line) = SeedClassLineOfFive();
+
+            var result = VaultPackDelivery.WithdrawAllAndDeliver(store, line, 5, false, Owner, item => false);
+
+            Assert.AreEqual(VaultPackBatchStatus.Returned, result.Status);
+            Assert.AreEqual(0, result.Delivered.Count);
+            Assert.AreEqual(5, result.Returns.Count);
+            Assert.AreEqual(5L, ClassCount(store));
+        }
+
+        [TestMethod]
+        public void GroupLine_PackRefusesTheThird_StoredMembersGoBackToTheVault()
+        {
+            var (vault, store, line) = SeedStoredGroupOfFive();
+            var offered = 0;
+
+            var result = VaultPackDelivery.WithdrawAllAndDeliver(store, line, 5, false, Owner, item => ++offered <= 2);
+
+            Assert.AreEqual(VaultPackBatchStatus.Returned, result.Status);
+            Assert.AreEqual(2, result.Delivered.Count);
+            Assert.AreEqual(3, vault.Inventory.Count, "three members are back in the vault container");
+        }
+
+        [TestMethod]
+        public void ReturnRefused_IsStranded()
+        {
+            var (vault, store, line) = SeedStoredGroupOfFive();
+            var offered = 0;
+
+            var result = VaultPackDelivery.WithdrawAllAndDeliver(store, line, 5, false, Owner, item =>
+            {
+                if (++offered <= 2)
+                    return true;
+
+                // The vault stops being ready, so every return refuses cleanly.
+                FakeVaultWorld.SetInventoryLoaded(vault, false);
+                return false;
+            });
+
+            Assert.AreEqual(VaultPackBatchStatus.Stranded, result.Status);
+            Assert.AreEqual(2, result.Delivered.Count);
+            Assert.AreEqual(3, result.Returns.Count);
+            Assert.IsTrue(result.Returns.All(r => r.Outcome == VaultReturnOutcome.Refused));
+        }
+
+        [TestMethod]
+        public void ReturnThrows_IsThrew_AndLaterObjectsAreStillReturned()
+        {
+            var (vault, store, line) = SeedStoredGroupOfFive();
+            var offered = 0;
+
+            var result = VaultPackDelivery.WithdrawAllAndDeliver(store, line, 5, false, Owner, item =>
+            {
+                if (++offered <= 2)
+                    return true;
+
+                // The first return's trailing save throws; the later ones behave.
+                world.ThrowFromSaveBiotaCount = 1;
+                return false;
+            });
+
+            Assert.AreEqual(VaultPackBatchStatus.Threw, result.Status);
+            Assert.AreEqual(3, result.Returns.Count, "a throw on one return does not stop the others");
+            Assert.AreEqual(VaultReturnOutcome.Threw, result.Returns[0].Outcome);
+            Assert.IsNotNull(result.Returns[0].Thrown);
+            Assert.IsTrue(result.Returns.Skip(1).All(r => r.Outcome == VaultReturnOutcome.Returned));
+        }
+
+        /// <summary>
+        /// A THROW from the pack delivery: the throwing object's state is unknown (it may already be in the pack), so it
+        /// is neither delivered nor returned; every later object goes back.
+        /// </summary>
+        [TestMethod]
+        public void PackDeliveryThrows_IsThrew_TheThrowingObjectIsNotReturned_LaterOnesAre()
+        {
+            var (store, line) = SeedClassLineOfFive();
+            var offered = 0;
+
+            var result = VaultPackDelivery.WithdrawAllAndDeliver(store, line, 5, false, Owner, item =>
+            {
+                if (++offered == 2)
+                    throw new InvalidOperationException("fake pack delivery failure");
+
+                return true;
+            });
+
+            Assert.AreEqual(VaultPackBatchStatus.Threw, result.Status);
+            Assert.IsNotNull(result.DeliverException);
+            Assert.IsNotNull(result.DeliverThrewItem);
+            Assert.AreEqual(1, result.Delivered.Count);
+            Assert.AreEqual(3, result.Returns.Count, "objects 3 to 5");
+            Assert.IsFalse(result.Returns.Any(r => ReferenceEquals(r.Item, result.DeliverThrewItem)), "the throwing object must not be returned");
+            Assert.AreEqual(3L, ClassCount(store));
+        }
+
+        [TestMethod]
+        public void WithdrawRefused_NothingMoves()
+        {
+            var (store, line) = SeedClassLineOfFive();
+            var packCalls = 0;
+
+            var result = VaultPackDelivery.WithdrawAllAndDeliver(store, line, 5, false, Stranger, item => { packCalls++; return true; });
+
+            Assert.AreEqual(VaultPackBatchStatus.Refused, result.Status);
+            Assert.AreEqual("You do not have permission to use this vault.", result.FailReason);
+            Assert.AreEqual(0, packCalls);
+            Assert.AreEqual(5L, ClassCount(store));
+        }
+
+        [TestMethod]
+        public void ClampOnQueue_TakesTheClampedAmount()
+        {
+            var (store, line) = SeedClassLineOfFive();
+            var asked = 0;
+
+            var result = VaultPackDelivery.WithdrawAllAndDeliver(store, line, 5, false, Owner, item => true, (e, a) =>
+            {
+                Assert.IsTrue(store.IsOnMutationQueue, "the clamp must run inside the withdraw's own queue work item");
+                asked = a;
+                return 2;
+            });
+
+            Assert.AreEqual(5, asked);
+            Assert.AreEqual(VaultPackBatchStatus.AllDelivered, result.Status);
+            Assert.AreEqual(2, result.Requested);
+            Assert.AreEqual(2, result.Delivered.Count);
+            Assert.AreEqual(3L, ClassCount(store));
+        }
+
+        [TestMethod]
+        public void ClampOnQueue_NeverRaisesTheAmount()
+        {
+            var (store, line) = SeedClassLineOfFive();
+
+            var result = VaultPackDelivery.WithdrawAllAndDeliver(store, line, 2, false, Owner, item => true, (e, a) => 99);
+
+            Assert.AreEqual(2, result.Requested);
+            Assert.AreEqual(3L, ClassCount(store));
+        }
+
+        [TestMethod]
+        public void ClampOnQueue_ZeroOrNegative_NeverCallsTryWithdraw()
+        {
+            var (store, line) = SeedClassLineOfFive();
+            var packCalls = 0;
+
+            var zero = VaultPackDelivery.WithdrawAllAndDeliver(store, line, 5, false, Owner, item => { packCalls++; return true; }, (e, a) => 0);
+
+            Assert.AreEqual(VaultPackBatchStatus.Refused, zero.Status);
+            Assert.IsTrue(zero.ClampedToNothing);
+            Assert.IsFalse(zero.GuardUnavailable);
+
+            var negative = VaultPackDelivery.WithdrawAllAndDeliver(store, line, 5, false, Owner, item => { packCalls++; return true; }, (e, a) => AccountVaultStore.WithdrawGuardUnavailable);
+
+            Assert.AreEqual(VaultPackBatchStatus.Refused, negative.Status);
+            Assert.IsTrue(negative.GuardUnavailable);
+            Assert.IsFalse(negative.ClampedToNothing);
+
+            Assert.AreEqual(0, packCalls);
+            Assert.AreEqual(5L, ClassCount(store));
+            Assert.AreEqual(0, backend.Logs.Count(l => l.Action == (int)AccountVaultAction.Withdraw), "no withdraw was attempted");
+        }
+
+        [TestMethod]
+        public void StoreRetired_IsUnavailable()
+        {
+            var (store, line) = SeedClassLineOfFive();
+
+            Assert.IsTrue(store.TryEvict(store.LastTouchedUnixTime + AccountVaultStore.IdleEvictionSeconds + 1), "precondition: the store must retire");
+
+            var result = VaultPackDelivery.WithdrawAllAndDeliver(store, line, 5, false, Owner, item => true);
+
+            Assert.AreEqual(VaultPackBatchStatus.Refused, result.Status);
+            Assert.IsTrue(result.StoreUnavailable);
+        }
+
         private void SeedVaultWithNoItems()
         {
             var container = FakeVaultWorld.MakeContainer(16);

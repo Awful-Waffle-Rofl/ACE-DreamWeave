@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
@@ -221,6 +222,179 @@ namespace ACE.Server.Tests
 
             Assert.AreEqual(100u, farAttacker.Health.Current, "a block at 20 m reflects nothing");
             Assert.AreEqual(100u - ExpectedReflect(nearBlocker), nearAttacker.Health.Current, "a block at 2 m reflects");
+        }
+
+        /// <summary>
+        /// THE REAL BLOCK AND PARRY BRANCHES, not the call they make. Block_OutOfRangeDoesNotReflect_InRangeDoes
+        /// drives ApplyThornsReflect directly, so a branch that stopped calling it (or called it behind a new
+        /// early return) left that test green. This drives Player.OnClassAbilityAttackAvoided with the Block and
+        /// the Parry outcome for both physical attack kinds, and the same hit from beyond the range gate as the
+        /// control for each. Owner decision 2026-12-17: a parry reflects Thorns exactly as a block does (this test
+        /// held a Parry control that asserted no reflect while Shield Check's retirement stood, 2026-09-12), so the
+        /// parry must reflect the SAME amount as the block, not merely something. The attacker is already the
+        /// player's CurrentAttacker so SetCurrentAttacker, which needs a Session this harness lacks, returns early
+        /// exactly as it does for the second and later avoided hits of a fight.
+        /// </summary>
+        [TestMethod]
+        public void BlockAndParry_ThroughTheRealBranches_BothReflect_OutOfRangeDoesNot()
+        {
+            foreach (var combatType in new[] { CombatType.Melee, CombatType.Missile })
+            {
+                var (blocker, attacker) = Pair(distance: 2.0f);
+                var (parrier, parried) = Pair(distance: 2.0f);
+                var (farBlocker, farAttacker) = Pair(distance: 20.0f);
+                var (farParrier, farParried) = Pair(distance: 20.0f);
+
+                foreach (var (player, target) in new[] { (blocker, attacker), (parrier, parried), (farBlocker, farAttacker), (farParrier, farParried) })
+                    player.CurrentAttacker = target.Guid.Full;
+
+                blocker.OnClassAbilityAttackAvoided(attacker, ClassAbilityAvoidanceOutcome.Block, combatType);
+                parrier.OnClassAbilityAttackAvoided(parried, ClassAbilityAvoidanceOutcome.Parry, combatType);
+                farBlocker.OnClassAbilityAttackAvoided(farAttacker, ClassAbilityAvoidanceOutcome.Block, combatType);
+                farParrier.OnClassAbilityAttackAvoided(farParried, ClassAbilityAvoidanceOutcome.Parry, combatType);
+
+                var expected = ExpectedReflect(blocker);
+                Assert.IsTrue(expected > 0, "harness control: the seeded shield and mod must produce a nonzero reflect");
+
+                Assert.AreEqual(100u - expected, attacker.Health.Current, $"{combatType}: a block at 2 m reflects");
+                Assert.AreEqual(100u - expected, parried.Health.Current, $"{combatType}: a parry at 2 m reflects the same full-strength amount as a block");
+                Assert.AreEqual(100u, farAttacker.Health.Current, $"{combatType}: a block from beyond the range gate reflects nothing (control)");
+                Assert.AreEqual(100u, farParried.Health.Current, $"{combatType}: a parry from beyond the range gate reflects nothing (control)");
+            }
+        }
+
+        /// <summary>
+        /// Thorns structurally needs a shield held (ApplyThornsReflect returns at the null-shield check), and Parry
+        /// is a weapon ability, so a parrier who carries no shield reflects nothing even with Thorns learned. The
+        /// 2026-12-17 ruling left that requirement as it was; this pins it so a later change to it is deliberate.
+        /// The player owns Thorns by RANK (class-ability cache) and holds no shield at all, so no part of the
+        /// ownership, range or strength gate is what stops the reflect. CONTROL: the shielded pair reflects.
+        /// </summary>
+        [TestMethod]
+        public void Parry_WithThornsLearnedButNoShield_ReflectsNothing()
+        {
+            var (shielded, shieldedTarget) = Pair(distance: 2.0f);
+
+            var (shieldless, shieldlessTarget) = Pair(distance: 2.0f);
+            SetField(typeof(Creature), shieldless, "<EquippedObjects>k__BackingField", new Dictionary<ObjectGuid, WorldObject>());
+            SetField(typeof(Player), shieldless, "classAbilityCache", new Dictionary<ClassAbilityId, int> { { ClassAbilityId.Thorns, 3 } });
+
+            Assert.IsNull(shieldless.GetEquippedShield(), "harness: the shieldless parrier holds no shield");
+            Assert.IsTrue(shieldless.TryGetClassAbility(ClassAbilityId.Thorns, out var rank) && rank == 3, "harness: Thorns is learned at rank 3");
+
+            foreach (var (player, target) in new[] { (shielded, shieldedTarget), (shieldless, shieldlessTarget) })
+            {
+                player.CurrentAttacker = target.Guid.Full;
+                player.OnClassAbilityAttackAvoided(target, ClassAbilityAvoidanceOutcome.Parry, CombatType.Melee);
+            }
+
+            Assert.AreEqual(100u - ExpectedReflect(shielded), shieldedTarget.Health.Current, "control: a shielded parrier reflects");
+            Assert.AreEqual(100u, shieldlessTarget.Health.Current, "a parry with Thorns learned but no shield reflects nothing");
+        }
+
+        /// <summary>
+        /// A creature whose death is only a flag: any damage the player's Thorns reflect lands on it drops its
+        /// Health to 0 and nothing else runs. The real death sequence (Creature.OnDeath, then Die with its kill
+        /// hooks, XP grant and corpse) needs a live world, a landblock and the killer's session and action queue,
+        /// none of which this harness has: seeding the killer's vitals, pack and then its action queue each only
+        /// reached the next missing piece (kill hooks, then the XP grant), with the corpse step still ahead. The
+        /// thing under test is what the PARRY BRANCH does once the reflect has killed, not the death sequence, so
+        /// the death is reduced to what the branch can observe (IsDead).
+        /// </summary>
+        private sealed class LethalOnReflectCreature : Creature
+        {
+            public int ReflectsTaken;
+
+            public LethalOnReflectCreature(Weenie weenie, ObjectGuid guid) : base(weenie, guid) { }
+
+            public override uint TakeDamage(WorldObject source, DamageType damageType, float amount, bool crit = false, IncomingDamageOrigin origin = IncomingDamageOrigin.Secondary)
+            {
+                ReflectsTaken++;
+                Health.Current = 0;
+                return (uint)amount;
+            }
+        }
+
+        /// <summary>
+        /// A parry whose Thorns reflect kills the attacker, by a parrier who also has Riposte: the reflect runs
+        /// first, the attacker dies, and TriggerRiposte declines a dead attacker (its early return sits BEFORE the
+        /// Riposte rank lookup and the deferred action chain), so the parry cancels its own counter and nothing
+        /// throws. The counter is deferred onto a 0.1 s ActionChain whose first element is a DelayAction queued on
+        /// WorldManager.DelayManager, so "no Riposte" is observed as NO new entry in that manager's delay heap
+        /// (counted by reflection as a before/after delta, entries removed afterwards). The CONTROL is the same
+        /// parry against an attacker the reflect leaves alive, which must add exactly one entry: that is what
+        /// shows the dead-attacker guard, not the harness, is what stopped the counter.
+        /// </summary>
+        [TestMethod]
+        public void Parry_WhoseReflectKillsTheAttacker_WithRiposteLearned_CancelsTheCounterWithoutThrowing()
+        {
+            var (killer, _) = Pair(distance: 2.0f);
+            var doomed = LethalAttacker(distance: 2.0f);
+            var heapBefore = DelayHeap();
+            SetField(typeof(Player), killer, "classAbilityCache", new Dictionary<ClassAbilityId, int> { { ClassAbilityId.Riposte, 3 } });
+            Assert.IsTrue(killer.TryGetClassAbility(ClassAbilityId.Riposte, out _), "harness: Riposte is learned");
+            killer.CurrentAttacker = doomed.Guid.Full;
+
+            try
+            {
+                killer.OnClassAbilityAttackAvoided(doomed, ClassAbilityAvoidanceOutcome.Parry, CombatType.Melee);
+            }
+            catch (Exception ex)
+            {
+                Assert.Fail($"a parry that killed its attacker threw {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
+            }
+
+            Assert.AreEqual(1, doomed.ReflectsTaken, "the parry reflected once");
+            Assert.IsTrue(doomed.IsDead, "the reflect killed the attacker");
+            Assert.AreEqual(heapBefore.Count, DelayHeap().Count, "no Riposte was scheduled: the dead attacker was declined");
+
+            // CONTROL: the same parry and Riposte, an attacker the reflect leaves alive. The Riposte setup gets past
+            // the dead-attacker guard and schedules the counter, so the delay heap grows by exactly one; if it did
+            // not, the kill case above would prove nothing about the guard.
+            var (survivor, alive) = Pair(distance: 2.0f);
+            SetField(typeof(Player), survivor, "classAbilityCache", new Dictionary<ClassAbilityId, int> { { ClassAbilityId.Riposte, 3 } });
+            survivor.CurrentAttacker = alive.Guid.Full;
+
+            var controlBefore = DelayHeap().Count;
+            survivor.OnClassAbilityAttackAvoided(alive, ClassAbilityAvoidanceOutcome.Parry, CombatType.Melee);
+            var scheduled = DelayHeap().Where(a => !heapBefore.Contains(a)).ToList();
+
+            Assert.AreEqual(100u - ExpectedReflect(survivor), alive.Health.Current, "control: the survivable parry reflects");
+            Assert.AreEqual(controlBefore + 1, DelayHeap().Count, "control: with the attacker alive the parry schedules its Riposte");
+
+            // leave the shared static heap as found
+            var heap = DelayHeapField();
+            lock (heap) { foreach (var a in scheduled) heap.Remove(a); }
+        }
+
+        private static SortedSet<ACE.Server.Entity.Actions.DelayAction> DelayHeapField() =>
+            (SortedSet<ACE.Server.Entity.Actions.DelayAction>)typeof(ACE.Server.Entity.Actions.DelayManager)
+                .GetField("delayHeap", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(WorldManager.DelayManager);
+
+        private static List<ACE.Server.Entity.Actions.DelayAction> DelayHeap()
+        {
+            var heap = DelayHeapField();
+            lock (heap) return heap.ToList();
+        }
+
+        private static LethalOnReflectCreature LethalAttacker(float distance)
+        {
+            var weenie = new Weenie
+            {
+                WeenieClassId = nextWcid++,
+                WeenieType = WeenieType.Creature,
+                PropertiesAttribute2nd = new Dictionary<PropertyAttribute2nd, PropertiesAttribute2nd>
+                {
+                    { PropertyAttribute2nd.MaxHealth, new PropertiesAttribute2nd { InitLevel = 500 } },
+                },
+            };
+
+            var attacker = new LethalOnReflectCreature(weenie, new ObjectGuid(nextGuid++));
+            attacker.Health.Current = 100;
+
+            TestCreatures.AttachBarePhysics(attacker, 50.0f + distance);
+
+            return attacker;
         }
 
         // ---- direct magic hits (SpellProjectile / Harm / Drain -> ApplyThornsOnMagicHit) ------------------

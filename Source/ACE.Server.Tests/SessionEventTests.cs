@@ -48,7 +48,7 @@ namespace ACE.Server.Tests
 
         // ---------------------------------------------------------------- enqueue path
 
-        /// <summary>A Session with only the three properties the login hook reads. GetUninitializedObject skips the
+        /// <summary>A Session with only the properties the login hook reads (it reads ClientAddress; EndPointC2S is set for realism). GetUninitializedObject skips the
         /// constructor (which needs a live ConnectionListener); the auto-property backing fields are set directly.</summary>
         private static Session FakeSession(uint accountId, string account, IPEndPoint endPoint)
         {
@@ -64,6 +64,8 @@ namespace ACE.Server.Tests
             Set("AccountId", accountId);
             Set("Account", account);
             Set("EndPointC2S", endPoint);
+            // what the constructor does for a session that is not proxied
+            Set("ClientAddress", endPoint?.Address);
             return session;
         }
 
@@ -629,12 +631,15 @@ namespace ACE.Server.Tests
             Assert.AreEqual(defaults.AnalyticsIpRetentionDays, parsed.Server.AnalyticsIpRetentionDays);
             Assert.AreEqual(string.Empty, parsed.Server.AnalyticsAsnDatabasePath);
             Assert.AreEqual(string.Empty, parsed.Server.AnalyticsHostingAsnListPath);
+            Assert.AreEqual(defaults.AnalyticsWebClientRetentionDays, parsed.Server.AnalyticsWebClientRetentionDays);
+            Assert.AreEqual(string.Empty, parsed.Server.WebTelemetryFile);
             Assert.AreEqual("ace_analytics", parsed.MySql.Analytics.Database);
 
             // Parsing alone would pass for a key that is merely absent (it falls back to the default), so also
             // require that each key is literally present in the file.
             foreach (var key in new[] { "EnableAnalytics", "AnalyticsFlushIntervalSeconds", "AnalyticsRetentionDays",
-                "AnalyticsChatRetentionDays", "AnalyticsIpRetentionDays", "AnalyticsAsnDatabasePath", "AnalyticsHostingAsnListPath" })
+                "AnalyticsChatRetentionDays", "AnalyticsIpRetentionDays", "AnalyticsAsnDatabasePath", "AnalyticsHostingAsnListPath",
+                "WebTelemetryFile", "AnalyticsWebClientRetentionDays" })
                 StringAssert.Contains(text, $"\"{key}\":");
         }
 

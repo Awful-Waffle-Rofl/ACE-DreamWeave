@@ -295,5 +295,44 @@ namespace ACE.Entity.Enum.Properties
 
         // Balance Trials: on a trial master character, v1|<archetypeSha256>|<calibrationSha256> of the files it was built from.
         TrialArchetypeStamp                = 9034,
+
+        // DreamWeave web character select: on a player, the v1| compact snapshot of the ObjDesc it last presented.
+        // Deliberately neither SendOnLogin nor AssessmentProperty: only the web summary reader consumes it.
+        WebLookSnapshot                    = 9035,
+
+        // Quest indicators (web client markers): on an NPC weenie, the optional v1|mode=...|title=...|hint=... overlay (ACE.Server.QuestStatus.QuestIndicatorSpec).
+        // Deliberately neither SendOnLogin nor AssessmentProperty: only the quest-status evaluator consumes it, so no client ever receives it.
+        QuestIndicator                     = 9036,
+
+        // DreamWeave web character select: on a player, the h1| compact snapshot of the items held in hand (look.held).
+        // Deliberately neither SendOnLogin nor AssessmentProperty: only the web summary reader consumes it.
+        WebHeldSnapshot                    = 9037,
+
+        // Drift Tiers: on a player, the comma-separated tier ids whose run this character started has SETTLED (Success or Fail) while it was
+        // offline or the server was shutting down (DriftTierRefund). The login pass erases that tier's pending stamp WITHOUT a refund and
+        // removes the id. Neither SendOnLogin nor AssessmentProperty.
+        DriftTierSettled                   = 9038,
+
+        // World Pins: on a player, slot 1 record p1|... read and written only by ACE.Server.Pins.PinBook. Never SendOnLogin.
+        PinSlot1                           = 9039,
+
+        // World Pins: on a player, slot 2 record p1|... read and written only by ACE.Server.Pins.PinBook. Never SendOnLogin.
+        PinSlot2                           = 9040,
+
+        // World Pins: on a player, slot 3 record p1|... read and written only by ACE.Server.Pins.PinBook. Never SendOnLogin.
+        PinSlot3                           = 9041,
+
+        // World Pins: on a player, slot 4 record p1|... read and written only by ACE.Server.Pins.PinBook. Never SendOnLogin.
+        PinSlot4                           = 9042,
+
+        // World Pins: on a player, slot 5 record p1|... read and written only by ACE.Server.Pins.PinBook. Never SendOnLogin.
+        PinSlot5                           = 9043,
+
+        // Quest Tracker: on a player, the primary tracked quest v1|<questId> (a Content/quest-guides/<id>.json guide id), read and written only by
+        // ACE.Server.QuestTracker. Absent or unparseable means no primary quest. Never SendOnLogin.
+        QuestTrackerPrimary                = 9044,
+
+        // DreamWeave web UI layout: on a player, the v1 snap-intent JSON. Never SendOnLogin.
+        WebUiLayout                        = 9045,
     }
 }

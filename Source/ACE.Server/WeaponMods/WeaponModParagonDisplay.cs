@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 
 using ACE.Entity.Enum.Properties;
+using ACE.Server.Entity;
 using ACE.Server.WorldObjects;
 
 namespace ACE.Server.WeaponMods
@@ -124,6 +125,7 @@ namespace ACE.Server.WeaponMods
                 return new List<string>();
 
             var gems = ReadGems(weapon);
+            var lockedId = DriftLock.LockedWeaponSpecial(weapon)?.Id;
 
             foreach (var (definition, tourmaline) in WeaponModTinkerSet.ReadSpecials(weapon))
             {
@@ -137,7 +139,7 @@ namespace ACE.Server.WeaponMods
 
                 if (gemCount == 0)
                 {
-                    lines.Add((definition, $"- {WeaponModDisplay.Describe(definition, tourmaline, scale, weapon, tagSummonerRoute: true)}"));
+                    lines.Add((definition, $"- {WeaponModDisplay.Describe(definition, tourmaline, scale, weapon, tagSummonerRoute: true)}{LockSuffix(definition, lockedId)}"));
                     continue;
                 }
 
@@ -147,7 +149,7 @@ namespace ACE.Server.WeaponMods
                     ? ", capped" : string.Empty;
                 var combined = CombinedMagnitude(weapon, definition, scale);
 
-                lines.Add((definition, $"- {WeaponModDisplay.Describe(definition, combined, scale, weapon, tagSummonerRoute: true)} (rolled {rolled}% + Paragon {paragon}%{capped})"));
+                lines.Add((definition, $"- {WeaponModDisplay.Describe(definition, combined, scale, weapon, tagSummonerRoute: true)} (rolled {rolled}% + Paragon {paragon}%{capped}){LockSuffix(definition, lockedId)}"));
             }
 
             foreach (var (definition, _) in gems)
@@ -166,6 +168,9 @@ namespace ACE.Server.WeaponMods
 
             return lines.OrderBy(l => l.Definition, ByName).Select(l => l.Line).ToList();
         }
+
+        private static string LockSuffix(WeaponModDefinition definition, WeaponModId? lockedId) =>
+            lockedId != null && definition.Id == lockedId.Value ? DriftLock.LockedSuffix : string.Empty;
 
         /// <summary>
         /// The one ordering every player-facing weapon mod list uses: DisplayName, case-insensitive, then id as a

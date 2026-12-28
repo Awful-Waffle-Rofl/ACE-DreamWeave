@@ -169,7 +169,7 @@ namespace ACE.Server.Tests
             Assert.IsTrue(empty > open.IndexOf("BuildRowObjects(", StringComparison.Ordinal), "the empty check follows the build");
             Assert.IsTrue(empty < open.IndexOf("CanAddToInventory", StringComparison.Ordinal), "and precedes the give");
             Assert.IsTrue(empty < open.IndexOf("TryConsumeFromInventoryWithNetworking", StringComparison.Ordinal), "and precedes the consume");
-            StringAssert.Contains(open.Substring(empty, 400), "The Event Crate will not open.");
+            StringAssert.Contains(open.Substring(empty, 400), "will not open.");
             StringAssert.Contains(open, "DescribeRow"); // the info log names each row's stamp
         }
 

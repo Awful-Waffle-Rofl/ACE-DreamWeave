@@ -92,9 +92,9 @@ namespace ACE.Server.ThreadDungeons
         /// variety. 1.15x keeps that same gem's ceiling at 213, a spread a player can read off the gem and
         /// still recognise as "roughly this level".
         ///
-        /// Still not clamped to WorldEventRosterSelector.MaxConsideredLevel (400; it was 275) - that reasoning is
-        /// unchanged and lives on <see cref="TrashBand"/>: that constant is a bound on a player audience level, not
-        /// on a monster level, and monsters above it are roster-reachable.
+        /// Still not clamped to WorldEventRosterSelector.MaxConsideredLevel (600 since 2026-12-20; it was 400, and 275 before that) -
+        /// that reasoning is unchanged and lives on <see cref="TrashBand"/>: that constant is a bound on a player audience level,
+        /// not on a monster level, and monsters above it are roster-reachable.
         /// </summary>
         public const double BandHigh = 1.15;
 
@@ -177,7 +177,8 @@ namespace ACE.Server.ThreadDungeons
         /// CONTAINS the real-valued interval rather than clipping a member sitting just inside it.
         ///
         /// The one and only difference from WorldEventRosterSelector.TrashBand/EliteBand is that the high
-        /// edge is NOT clamped to WorldEventRosterSelector.MaxConsideredLevel (400; it was 275), and that is the whole
+        /// edge is NOT clamped to WorldEventRosterSelector's band ceiling (BandCeilingFor: 400, or 600 above level 400; it was 275
+        /// before the 400 cap), and that is the whole
         /// reason this arithmetic is duplicated here instead of being borrowed. See <see cref="TrashBand"/>.
         ///
         /// No multiplier validation here: the caller (TrashBand/EliteBand) already resolved low/high through
@@ -202,8 +203,8 @@ namespace ACE.Server.ThreadDungeons
         /// Trash band for a gem level. Threads owns its own band arithmetic rather than calling
         /// WorldEventRosterSelector.TrashBand, and that is deliberate.
         ///
-        /// MaxConsideredLevel (275) exists to bound a PLAYER AUDIENCE level: its doc comment ties it to the
-        /// client's own level chart and to the fact that no character on this fork exceeds 275. None of that
+        /// MaxConsideredLevel (275 when this was written; 400, then 600 from 2026-12-20) exists to bound a PLAYER AUDIENCE level: its
+        /// doc comment ties it to the client's own level chart and to how far characters on this fork were then expected to level (275). None of that
         /// reasoning applies to choosing a MONSTER, and monsters above 275 plainly exist in the tables - 24
         /// roster-reachable creatures sit at 280, 285, 300 and 320. Inheriting the audience clamp made the
         /// high edge of a level-275 gem's band collapse onto 275 itself, and once the only roster member at
@@ -311,7 +312,8 @@ namespace ACE.Server.ThreadDungeons
         {
             var b = TrashBand(level, band);
 
-            // Optional cap used only by World Events (its audience ceiling, MaxConsideredLevel; Pinnacles pass 275); Threads passes none.
+            // Optional cap used only by World Events (its per-level band ceiling, WorldEventRosterSelector.BandCeilingFor, resolved by
+            // WorldEventBandMemo; Pinnacles pass 275); Threads passes none (int.MaxValue), so its band is never clamped.
             if (b.High > maxHighEdge)
                 b = new LevelBand(b.Low, Math.Max(b.Low, maxHighEdge));
 

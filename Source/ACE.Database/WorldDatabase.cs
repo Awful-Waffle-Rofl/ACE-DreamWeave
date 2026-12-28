@@ -817,6 +817,109 @@ namespace ACE.Database
         }
 
         /// <summary>
+        /// Every per-realm instance row (landblock_instance_realm) of one weenie class, across all realms, untracked and in no
+        /// particular order. The base <see cref="GetLandblockInstancesByWcid(uint)"/> does not see these rows: a weenie placed only in a
+        /// realm (a DreamWeave NPC) has no landblock_instance row at all.
+        /// </summary>
+        public virtual List<LandblockInstanceRealm> GetRealmInstancesByWcid(uint wcid)
+        {
+            using (var context = new WorldDbContext())
+            {
+                return context.LandblockInstanceRealm
+                    .AsNoTracking()
+                    .Where(r => r.WeenieClassId == wcid)
+                    .ToList();
+            }
+        }
+
+        // ---- /test item locator (WaffleACE): where an item can be picked up, and whether a generator owns it ----
+
+        /// <summary>One placed instance row, base (<see cref="Realm"/> null) or per-realm.</summary>
+        public readonly record struct InstancePlacement(uint Guid, uint Cell, float X, float Y, float Z, ushort? Realm);
+
+        /// <summary>One link row: <see cref="ChildGuid"/> is a child of <see cref="ParentGuid"/>, whose weenie class is <see cref="ParentWcid"/>. <see cref="Realm"/> is null for a base link.</summary>
+        public readonly record struct InstanceLinkParent(uint ChildGuid, ushort? Realm, uint ParentGuid, uint ParentWcid);
+
+        /// <summary>Every placed instance of a weenie class: the base landblock_instance rows (Realm null) then the landblock_instance_realm rows. Untracked, in no particular order.</summary>
+        public List<InstancePlacement> GetInstancePlacementsByWcid(uint wcid)
+        {
+            using (var context = new WorldDbContext())
+            {
+                var baseRows = context.LandblockInstance.AsNoTracking().Where(i => i.WeenieClassId == wcid)
+                    .Select(i => new InstancePlacement(i.Guid, i.ObjCellId, i.OriginX, i.OriginY, i.OriginZ, null)).ToList();
+
+                var realmRows = context.LandblockInstanceRealm.AsNoTracking().Where(i => i.WeenieClassId == wcid)
+                    .Select(i => new InstancePlacement(i.Guid, i.ObjCellId, i.OriginX, i.OriginY, i.OriginZ, i.RealmId)).ToList();
+
+                baseRows.AddRange(realmRows);
+                return baseRows;
+            }
+        }
+
+        /// <summary>Where a portal weenie lands the player: the cell and origin of its Destination position.</summary>
+        public readonly record struct PortalLanding(uint Cell, float X, float Y, float Z);
+
+        /// <summary>
+        /// The Destination position of every portal weenie (<see cref="WeenieType.Portal"/>) whose cell lies in <paramref name="landblock"/>, untracked and in no
+        /// particular order (the same landing can repeat when several portals share a destination). Template data: a weenie row carries no realm.
+        /// </summary>
+        public List<PortalLanding> GetPortalLandingsByLandblock(ushort landblock)
+        {
+            var first = (uint)landblock << 16;
+            var last = first | 0xFFFFu;
+            var destination = (ushort)PositionType.Destination;
+            var portal = (int)WeenieType.Portal;
+
+            using (var context = new WorldDbContext())
+            {
+                return (from p in context.WeeniePropertiesPosition.AsNoTracking()
+                        join w in context.Weenie.AsNoTracking() on p.ObjectId equals w.ClassId
+                        where p.PositionType == destination && w.Type == portal && p.ObjCellId >= first && p.ObjCellId <= last
+                        select new PortalLanding(p.ObjCellId, p.OriginX, p.OriginY, p.OriginZ)).ToList();
+            }
+        }
+
+        /// <summary>The parents (base and per-realm links) of every instance of a weenie class, with each parent's weenie class.</summary>
+        public List<InstanceLinkParent> GetLinkParentsOfWcidInstances(uint wcid)
+        {
+            using (var context = new WorldDbContext())
+            {
+                var baseLinks = context.LandblockInstanceLink.AsNoTracking()
+                    .Where(l => context.LandblockInstance.Any(c => c.Guid == l.ChildGuid && c.WeenieClassId == wcid))
+                    .Select(l => new InstanceLinkParent(l.ChildGuid, null, l.ParentGuid, l.Parent.WeenieClassId)).ToList();
+
+                var realmLinks = context.LandblockInstanceLinkRealm.AsNoTracking()
+                    .Where(l => context.LandblockInstanceRealm.Any(c => c.RealmId == l.RealmId && c.Guid == l.ChildGuid && c.WeenieClassId == wcid))
+                    .Select(l => new InstanceLinkParent(l.ChildGuid, l.RealmId, l.ParentGuid, l.Parent.WeenieClassId)).ToList();
+
+                baseLinks.AddRange(realmLinks);
+                return baseLinks;
+            }
+        }
+
+        /// <summary>The generator profile rows (weenie_properties_generator) that create a weenie class: each names the generator weenie it belongs to (ObjectId).</summary>
+        public List<WeeniePropertiesGenerator> GetGeneratorProfilesCreating(uint wcid)
+        {
+            using (var context = new WorldDbContext())
+            {
+                return context.WeeniePropertiesGenerator.AsNoTracking().Where(g => g.WeenieClassId == wcid).OrderBy(g => g.ObjectId).ThenBy(g => g.Id).ToList();
+            }
+        }
+
+        /// <summary>Which of these weenie classes have at least one generator profile row (the server's definition of a generator: a weenie with a profile).</summary>
+        public HashSet<uint> GetWeenieIdsWithGeneratorProfiles(IReadOnlyCollection<uint> wcids)
+        {
+            if (wcids == null || wcids.Count == 0)
+                return new HashSet<uint>();
+
+            using (var context = new WorldDbContext())
+            {
+                var ids = wcids.ToList();
+                return context.WeeniePropertiesGenerator.AsNoTracking().Where(g => ids.Contains(g.ObjectId)).Select(g => g.ObjectId).Distinct().ToHashSet();
+            }
+        }
+
+        /// <summary>
         /// Realms Phase 4: every per-(realm, landblock) content rule. The table holds one
         /// row per stripped landblock, so it is loaded whole and cached - see
         /// WorldDatabaseWithEntityCache.CacheAllRealmLandblockRules.

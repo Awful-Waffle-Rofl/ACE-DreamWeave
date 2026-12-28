@@ -30,9 +30,9 @@ namespace ACE.Server.Tests
         private static readonly (string Key, double Default)[] RollerKeys =
         {
             ("weapon_mod_special_chance_1", 1.00),
-            ("weapon_mod_special_chance_2", 0.60),
-            ("weapon_mod_special_chance_3", 0.30),
-            ("weapon_mod_special_chance_4", 0.10),
+            ("weapon_mod_special_chance_2", 0.35),
+            ("weapon_mod_special_chance_3", 0.15),
+            ("weapon_mod_special_chance_4", 0.05),
             ("weapon_mod_swap_special_chance", 0.35),
         };
 

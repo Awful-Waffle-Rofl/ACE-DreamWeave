@@ -395,8 +395,8 @@ namespace ACE.Server.ThreadDungeons
         /// MeleeDefense axis's slope is multiplied by <paramref name="meleeDefenseRateAbove400"/> there INSTEAD of
         /// <paramref name="defenseRate"/> (missile and magic defense never use the 400 knee). Every rate is required so no
         /// caller can hand one axis's dial to another by omission: a World Events caller that forgot the 400 rates would
-        /// silently get the Threads knee. World Events keeps its pre-knee curve by passing 1.0 for weapon attack (the
-        /// unsoftened slope) and its own defense rate (0.5) for melee defense, so its output above 400 is unchanged.
+        /// silently get the Threads knee. Since owner ruling 2026-12-20 World Events passes the same Threads compiled
+        /// defaults as Threads does (it passed 1.0 for weapon attack and its own defense rate, 0.5, for melee defense before that).
         /// </summary>
         public static double Ratio(DungeonStatAxis axis, int fromLevel, int toLevel, double defenseRate, double magicDefenseRate,
             double damageRate, int damagePivot, double weaponAttackRateAbove400, double meleeDefenseRateAbove400)

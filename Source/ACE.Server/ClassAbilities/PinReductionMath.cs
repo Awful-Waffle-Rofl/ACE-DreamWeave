@@ -80,6 +80,11 @@ namespace ACE.Server.ClassAbilities
             if (attacker is Player)
                 return false;
 
+            // a pin cut toward a CombatPet is a class-ability protection for the pet's owner, which design rule 12 withholds from the
+            // fighting mule: a pinned monster deals full damage to a mule (a plain pet keeps the reduction)
+            if (defender is FightingMule)
+                return false;
+
             return defender is Player || defender is CombatPet;
         }
 

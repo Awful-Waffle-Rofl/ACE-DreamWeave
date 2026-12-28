@@ -68,6 +68,15 @@ namespace ACE.Server.WorldObjects
             // paced teleport flush deletes (teleport_flush_delete_pacing). After the queued actions, so a create queued
             // this tick cancels its waiting delete first. One volatile read while nothing is waiting.
             DrainTeleportDeletes();
+            QuestStatus?.Flush();
+            DebuffFeed?.Flush();
+            HealthFeed?.Flush(); // safe to read other creatures here: see Creature_HealthFeed.cs on threading
+            CheckQuestTrackerLeave();
+            QuestTracker?.Flush();
+
+            // World Pins: the web feed flush (a field read when this session never subscribed) and the 1 Hz arrival check
+            // (Player_Pins.cs).
+            PinTick(currentUnixTime);
 
             // Allegiance Gauntlet death hold: the 1 Hz pen check and release (Player_Gauntlet.cs). A timestamp compare, then one
             // volatile read while nobody on the server is held.
@@ -160,7 +169,7 @@ namespace ACE.Server.WorldObjects
             // between saves (and across a crash) rather than only reconciling at logout
             UpdateOfflineBonus();
 
-            // teleport_flush_scope 0/2: a culled object's effects must be re-sent when it returns (scope 1 unchanged)
+            // a culled object's effects must be re-sent when it returns (every teleport_flush_scope)
             OnClientObjectsCulled(PhysicsObj.ObjMaint.DestroyObjects());
 
             // one-way player visibility self-heal: every player I can see must have me in their broadcast list
@@ -726,6 +735,10 @@ namespace ACE.Server.WorldObjects
                 var landblockUpdate = Location.InstancedLandblock != newPosition.InstancedLandblock;
 
                 Location = newPosition;
+
+                // LastContact arrived with this report (both position handlers set it beside RequestedLocation); a teleport is not a report
+                if (!forceUpdate && LastContact)
+                    LastStood = ACE.Server.TestYourMight.StoodReport.Next(LastStood, newPosition, Time.GetUnixTime());
 
                 // Room-based battleground spawn protection: the moment the player is seen outside their spawn room starts its window.
                 CheckPvpSpawnRoomExit();

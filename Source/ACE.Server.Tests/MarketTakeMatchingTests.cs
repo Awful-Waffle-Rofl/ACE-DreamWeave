@@ -235,6 +235,10 @@ namespace ACE.Server.Tests
                 accountId = 0;
                 return false;
             }
+
+            public uint ResolveCharacterAccountId(uint characterGuid) => 0;
+
+            public bool CharacterExists(uint characterGuid) => false;
         }
 
         /// <summary>

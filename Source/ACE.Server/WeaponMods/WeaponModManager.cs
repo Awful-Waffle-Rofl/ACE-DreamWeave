@@ -44,13 +44,19 @@ namespace ACE.Server.WeaponMods
     ///
     /// WHY TARGETABILITY IS LOAD-BEARING. The design prices a +101.1% endgame ceiling on the assumption that a
     /// perfect trio is a lottery, not a grind. Two properties guarantee that and neither is optional: nothing is
-    /// ever player-targetable, and three specials is a PERMANENT per-weapon bound rather than a per-roll cap. If
+    /// ever player-targetable, and WeaponModRegistry.MaxSpecials (4) specials is a PERMANENT per-weapon bound rather than a per-roll cap. If
     /// this file ever grows a way to choose, replace or reroll a single special, STOP - that invalidates the
     /// power assessment and it has to be re-derived first.
     ///
     /// EXCEPTION, owner ruling 2026-11-15: Paragon modifiers (weapon levels 51-55) are player-chosen, but they are
     /// applied by ParagonModManager, not this file, in their own slots outside the specials bound. This file's
     /// STOP still stands for rolled specials. See Docs/WeaponMods/DESIGN.md section 20.
+    ///
+    /// EXCEPTION, owner ruling 2026-12-06: the Drift Lock. A player may seal ONE held special on a weapon, and
+    /// Tourmaline and Amethyst then never change or remove it (the reroll keeps it and redraws the rest; the swap
+    /// picks among the others and refuses when it is the only one held). The lock is read only through
+    /// DriftLock.LockedWeaponSpecial, the refusal lives in the pre-consume target-state functions, and nothing here
+    /// ever chooses WHICH special is drawn. See Docs/WeaponMods/DESIGN.md section 21.
     ///
     /// The intercept placement is also why no bypass code is needed for the retail tinker cap: this runs before
     /// VerifyRequirements and GetTinkerChance, so the data-driven "NumTimesTinkered >= 10" gate cannot apply to
@@ -103,6 +109,9 @@ namespace ACE.Server.WeaponMods
 
             /// <summary>The weapon was finished by a Prismatic Drift Stone, which promised it could never be tinkered again.</summary>
             DriftStoneLocked,
+
+            /// <summary>Amethyst on a weapon whose only special is the Drift Lock's: the swap would have nothing it may change.</summary>
+            OnlyLockedSpecial,
 
             // REMOVED 2026-08-07 (repo-owner directive), and deliberately NOT re-addable without revisiting the
             // ruling behind them:
@@ -240,8 +249,24 @@ namespace ACE.Server.WeaponMods
             if (refusal != WeaponModRefusal.None)
                 return refusal;
 
-            return ResolveRefusal(action, WeaponClassifier.Classify(target), target.Workmanship != null);
+            refusal = ResolveRefusal(action, WeaponClassifier.Classify(target), target.Workmanship != null);
+
+            if (refusal != WeaponModRefusal.None)
+                return refusal;
+
+            // checked last, after the value table: the lock only matters once the weapon is otherwise workable
+            if (action == WeaponModAction.Swap && IsOnlyLockedSpecial(target))
+                return WeaponModRefusal.OnlyLockedSpecial;
+
+            return WeaponModRefusal.None;
         }
+
+        /// <summary>
+        /// True when the weapon carries a Drift Lock on a special that is present AND is the only special held, so an
+        /// Amethyst swap has nothing it is allowed to change.
+        /// </summary>
+        internal static bool IsOnlyLockedSpecial(WorldObject target) =>
+            DriftLock.LockedWeaponSpecial(target) != null && WeaponModTinkerSet.SpecialCount(target) == 1;
 
         // ---------------- entry point ----------------
 
@@ -434,6 +459,9 @@ namespace ACE.Server.WeaponMods
                 case WeaponModRefusal.DriftStoneLocked:
                     return $"The {target.Name} was finished by a Prismatic Drift Stone. Its tinkering is sealed and no salvage will reopen it.";
 
+                case WeaponModRefusal.OnlyLockedSpecial:
+                    return $"The only modifier on your {target.Name} is locked. The Amethyst has nothing to change.";
+
                 default:
                     return $"The {sourceName} cannot be used on the {target.Name}.";
             }
@@ -471,6 +499,11 @@ namespace ACE.Server.WeaponMods
                 // swap it does NOT require an existing special, because this is the only path to a first one.
                 return WeaponModRegistry.Pool(weaponClass).Count > 0;
             }
+
+            // a swap on a weapon whose only special is the Drift Lock's has nothing it may change (mirrors
+            // ResolveRefusal's OnlyLockedSpecial, so the price is never taken for a no-op)
+            if (IsOnlyLockedSpecial(target))
+                return false;
 
             // Swap: the special count no longer gates anything (2026-08-07). Amethyst ADDS a special to a
             // weapon holding none and rerolls one on a weapon holding any number up to the cap, so every
@@ -594,15 +627,49 @@ namespace ACE.Server.WeaponMods
             // 1. clear the specials the weapon currently carries. Each native property is walked back by its
             //    recorded magnitude and the record itself is REMOVED, never SetProperty(0). Layer 1 is not
             //    touched, so ReverseTinkers is deliberately NOT called here any more.
-            WeaponModTinkerSet.ClearSpecials(target);
+            //    With a Drift Lock the locked special is the one thing kept: every OTHER special is reversed
+            //    and the lock's stored value is never rewritten.
+            var locked = DriftLock.LockedWeaponSpecial(target);
+
+            if (locked == null)
+            {
+                WeaponModTinkerSet.ClearSpecials(target);
+            }
+            else
+            {
+                foreach (var held in WeaponModRegistry.AllMods)
+                {
+                    if (held.Id != locked.Id)
+                        WeaponModTinkerSet.ReverseSpecial(target, held);
+                }
+            }
 
             // 2. roll a fresh set. Since the 2026-08-06 decoupling the clamp does not consider the tinker
             //    budget - specials draw on their own allowance, so the count is independent of how heavily
             //    the player has tinkered the weapon.
             var specialCount = WeaponModRoller.ClampSpecialCount(WeaponModRoller.RollSpecialCount());
-            var drawn = WeaponModRoller.RollDistinctSpecials(weaponClass, specialCount);
+
+            List<WeaponModDefinition> drawn;
+
+            if (locked == null)
+            {
+                drawn = WeaponModRoller.RollDistinctSpecials(weaponClass, specialCount);
+            }
+            else
+            {
+                // the lock counts toward the set size, and is never redrawn
+                var extra = Math.Max(1, specialCount) - 1;
+
+                // a locked DAMAGE special already satisfies weapon_mod_guarantee_damage_special (owner-side ruling
+                // 2026-12-06), so no draw is forced to a damage row; a locked utility special leaves it in force
+                var guarantee = WeaponModRoller.GuaranteeDamageSpecial() && !locked.AffectsSingleTargetDamage;
+                drawn = WeaponModRoller.RollDistinctSpecials(weaponClass, extra, new[] { locked.Id }, guarantee);
+            }
 
             var lines = new List<string>();
+
+            if (locked != null)
+                lines.Add($"The Drift Lock holds {locked.DisplayName} in place.");
 
             foreach (var definition in drawn)
             {
@@ -625,7 +692,7 @@ namespace ACE.Server.WeaponMods
                 lines.Add(WeaponModDisplay.Describe(definition, magnitude, scale, target));
             }
 
-            if (lines.Count == 0)
+            if (lines.Count == (locked == null ? 0 : 1))
                 lines.Add("No special modifier took hold.");
 
             // 3. NumTimesTinkered, WeaponModTinkerCount and both logs are left EXACTLY as they were - this path
@@ -683,10 +750,18 @@ namespace ACE.Server.WeaponMods
             // first special rather than turning the player away, so this whole step is simply skipped and the
             // draw below becomes a pure addition. That makes Amethyst a second route to a first special
             // alongside Tourmaline, which was previously the only one.
-            if (specials.Count > 0)
+            //
+            // With a Drift Lock the locked special is not a candidate for removal. Without one, removable IS
+            // specials, so the draw is identical.
+            var lockedSpecial = DriftLock.LockedWeaponSpecial(target);
+            var removable = lockedSpecial == null
+                ? specials
+                : specials.Where(s => s.Definition.Id != lockedSpecial.Id).ToList();
+
+            if (removable.Count > 0)
             {
-                var index = WeaponModRoller.NextIndex(specials.Count);
-                var (removedSpecial, _) = specials[index];
+                var index = WeaponModRoller.NextIndex(removable.Count);
+                var (removedSpecial, _) = removable[index];
 
                 WeaponModTinkerSet.ReverseSpecial(target, removedSpecial);
                 lines.Add($"Lost: {removedSpecial.DisplayName}");

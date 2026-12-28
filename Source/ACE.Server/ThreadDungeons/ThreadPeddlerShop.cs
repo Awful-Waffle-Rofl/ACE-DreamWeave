@@ -146,7 +146,8 @@ namespace ACE.Server.ThreadDungeons
                 }
 
                 // Ruling 5e's cap: a shop opened this late would only run into the TTL. Skipped, and nobody is told.
-                if (Clock() >= ThreadPeddlerVendor.ExpiryCapUnix(run))
+                var capNow = Clock();
+                if (capNow >= ThreadPeddlerVendor.ExpiryCapUnix(run, capNow))
                 {
                     run.MarkPeddlerShopSkipped(guid);
                     run.RecordEncounterOutcome($"peddler: {member.Name} reached the clear too close to the thread's expiry; no shop");

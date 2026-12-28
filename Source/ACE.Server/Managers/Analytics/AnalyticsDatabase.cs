@@ -187,6 +187,26 @@ namespace ACE.Server.Managers.Analytics
         }
 
         /// <summary>
+        /// The Encounter Lure one run carried (child of <see cref="DungeonRunRow"/>). Null for an unlured run - no row
+        /// is written. See ace_analytics.sql for what each column means.
+        /// </summary>
+        public sealed class DungeonRunLureRow
+        {
+            public uint LureWcid;
+            public string LureKind;
+            public bool Taut;
+            public string Outcome;
+            public string PlacedRow;
+            public string PlacedKind;
+            public bool? PlacedTaut;
+            public string Reason;
+            public int PrizeRollsPaid;
+
+            /// <summary>Promissory Notes refunded to the owner's bank for this Lure; null when no refund was made.</summary>
+            public int? RefundedNotes;
+        }
+
+        /// <summary>
         /// The plan-time facts one run's population actually drew (child of <see cref="DungeonRunRow"/>,
         /// 1:1 - exactly one of these per run, always). Every field except <see cref="Source"/> and
         /// <see cref="PlanBuilt"/> is nullable: NULL whenever <see cref="PlanBuilt"/> is false (the run's
@@ -313,6 +333,9 @@ namespace ACE.Server.Managers.Analytics
 
             /// <summary>Null for a solo run - dungeon_run_group gets no row in that case.</summary>
             public DungeonRunGroupRow Group;
+
+            /// <summary>Null for an unlured run - dungeon_run_lure gets no row in that case.</summary>
+            public DungeonRunLureRow Lure;
 
             /// <summary>1:1 with this row - never null. See <see cref="DungeonRunDetailRow"/>.</summary>
             public DungeonRunDetailRow Detail;
@@ -1030,6 +1053,30 @@ namespace ACE.Server.Managers.Analytics
                     cmd.ExecuteNonQuery();
                 }
 
+                var lure = r.Lure;
+
+                if (lure != null)
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText =
+                        "INSERT INTO `dungeon_run_lure` (`run_fk`,`lure_wcid`,`lure_kind`,`taut`,`outcome`,`placed_row`," +
+                        "`placed_kind`,`placed_taut`,`reason`,`prize_rolls_paid`,`refunded_notes`,`completed`) VALUES " +
+                        "(@fk,@lw,@lk,@lt,@oc,@pr,@pk,@pt,@rs,@prp,@rn,NULL);";
+                    cmd.Parameters.AddWithValue("@fk", runFk);
+                    cmd.Parameters.AddWithValue("@lw", lure.LureWcid);
+                    cmd.Parameters.AddWithValue("@lk", lure.LureKind);
+                    cmd.Parameters.AddWithValue("@lt", lure.Taut ? 1 : 0);
+                    cmd.Parameters.AddWithValue("@oc", lure.Outcome);
+                    cmd.Parameters.AddWithValue("@pr", (object)lure.PlacedRow ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@pk", (object)lure.PlacedKind ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@pt", lure.PlacedTaut.HasValue ? (lure.PlacedTaut.Value ? 1 : 0) : (object)DBNull.Value);
+                    cmd.Parameters.AddWithValue("@rs", (object)lure.Reason ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@prp", lure.PrizeRollsPaid);
+                    cmd.Parameters.AddWithValue("@rn", lure.RefundedNotes.HasValue ? lure.RefundedNotes.Value : (object)DBNull.Value);
+                    cmd.ExecuteNonQuery();
+                }
+
                 // Exactly ONE row per run, always - dungeon_run_detail is 1:1 with dungeon_run, never
                 // conditional on whether a plan was built. r.Detail is set by BuildRow for every run.
                 {
@@ -1380,6 +1427,96 @@ namespace ACE.Server.Managers.Analytics
             cmd.ExecuteNonQuery();
         }
 
+        /// <summary>The bound values of one row, in the INSERT head's column order (pinned by name in AnalyticsWebClientSchemaTests).</summary>
+        internal static object[] WebClientFirstMinuteValues(WebClientFirstMinuteRow r)
+        {
+            return new object[]
+            {
+                r.TsUtc,
+                r.Eid,
+                KnotDb(r.EntryIndex),
+                DbString(r.Trace),
+                DbString(r.Build),
+                DbString(r.Era),
+                DbString(r.Exit),
+                KnotDb(r.LeftAfterMs),
+                DbBool(r.Resumed),
+                DbBool(r.StartedHidden),
+                KnotDb(r.Frames),
+                KnotDb(r.WorldFrames),
+                KnotDb(r.FrameMedianMs),
+                KnotDb(r.FrameP95Ms),
+                KnotDb(r.FrameMaxMs),
+                KnotDb(r.FrameMeanMs),
+                KnotDb(r.WorkMedianMs),
+                KnotDb(r.WorkP95Ms),
+                KnotDb(r.DrawCalls),
+                KnotDb(r.Triangles),
+                DbBool(r.ContextLost),
+                KnotDb(r.ContextLossCount),
+                DbString(r.Gpu),
+                DbString(r.GpuName),
+                DbString(r.Browser),
+                KnotDb(r.BrowserMajor),
+                DbString(r.Os),
+                KnotDb(r.Cores),
+                KnotDb(r.MemGb),
+                KnotDb(r.Dpr),
+                KnotDb(r.CanvasW),
+                KnotDb(r.CanvasH),
+                KnotDb(r.ZoomPct),
+                KnotDb(r.RenderScalePct),
+                DbBool(r.MsaaOff),
+                KnotDb(r.DrawDistanceSteps),
+                KnotDb(r.WorldDrawnMs),
+                DbString(r.Landblock),
+                DbString(r.ExtraJson),
+            };
+        }
+
+        /// <summary>
+        /// Inserts web client first-minute telemetry rows with INSERT IGNORE: the UNIQUE key on `eid` makes a re-read of
+        /// the same NDJSON line a no-op, so a retried pass cannot duplicate. Returns the rows actually inserted
+        /// (duplicates are not counted). One multi-row statement on its own connection, like WritePlayerDeaths; the
+        /// caller caps a batch (39 parameters a row). `exit` is a reserved word, so every column is backticked.
+        /// </summary>
+        internal static int WriteWebClientFirstMinutes(IReadOnlyList<WebClientFirstMinuteRow> rows)
+        {
+            if (rows == null || rows.Count == 0)
+                return 0;
+
+            const string insertHead =
+                "INSERT IGNORE INTO `web_client_first_minute` (" +
+                "`ts_utc`,`eid`,`entry_index`,`trace`,`build`,`era`," +
+                "`exit`,`left_after_ms`,`resumed`,`started_hidden`,`frames`,`world_frames`," +
+                "`frame_median_ms`,`frame_p95_ms`,`frame_max_ms`,`frame_mean_ms`,`work_median_ms`,`work_p95_ms`," +
+                "`draw_calls`,`triangles`,`context_lost`,`context_loss_count`,`gpu`,`gpu_name`," +
+                "`browser`,`browser_major`,`os`,`cores`,`mem_gb`,`dpr`," +
+                "`canvas_w`,`canvas_h`,`zoom_pct`,`render_scale_pct`,`msaa_off`,`draw_distance_steps`," +
+                "`world_drawn_ms`,`landblock`,`extra`" +
+                ") VALUES ";
+
+            using var conn = new MySqlConnection(connectionString);
+            conn.Open();
+
+            var sb = new StringBuilder(insertHead);
+            using var cmd = conn.CreateCommand();
+
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var r = rows[i];
+                var values = WebClientFirstMinuteValues(r);
+
+                AppendTrialTuple(sb, cmd, i, values, InsertColumnCount(insertHead));
+            }
+
+            cmd.CommandText = sb.ToString();
+            return cmd.ExecuteNonQuery();
+        }
+
+        /// <summary>Binds a string as-is (width already enforced upstream); null becomes DBNull.</summary>
+        private static object DbString(string value) => value != null ? (object)value : DBNull.Value;
+
         private static object DbBool(bool? value) => value.HasValue ? (object)(value.Value ? 1 : 0) : DBNull.Value;
 
         /// <summary>The column count of an INSERT head: its backtick-quoted names, less the table name.</summary>
@@ -1582,6 +1719,17 @@ namespace ACE.Server.Managers.Analytics
                 "JOIN (SELECT `character_id`, MAX(`id`) AS `keep_id` FROM `char_bank_snapshot` GROUP BY `character_id`) `m` " +
                 "ON `m`.`character_id` = `s`.`character_id` " +
                 "WHERE `s`.`ts_utc` < @cutoff AND `s`.`id` < `m`.`keep_id`;";
+            cmd.Parameters.AddWithValue("@cutoff", DateTime.UtcNow.AddDays(-retentionDays));
+            cmd.ExecuteNonQuery();
+        }
+
+        /// <summary>Prunes web client first-minute rows older than the retention window.</summary>
+        internal static void PruneWebClientFirstMinutes(int retentionDays)
+        {
+            using var conn = new MySqlConnection(connectionString);
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM `web_client_first_minute` WHERE `ts_utc` < @cutoff;";
             cmd.Parameters.AddWithValue("@cutoff", DateTime.UtcNow.AddDays(-retentionDays));
             cmd.ExecuteNonQuery();
         }

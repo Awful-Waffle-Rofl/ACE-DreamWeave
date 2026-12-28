@@ -56,7 +56,7 @@ namespace ACE.Server.WorldObjects
                 return 0.0f;
             }
 
-            if (CurrentMotionState.Stance == MotionStance.NonCombat)
+            if (CurrentMotionState.Stance == MotionStance.NonCombat && !StaysInPeace)
                 DoAttackStance();
 
             var weapon = GetEquippedWeapon();
@@ -89,6 +89,10 @@ namespace ACE.Server.WorldObjects
                 actionChain.AddAction(this, () =>
                 {
                     if (AttackTarget == null || IsDead || target.IsDead) return;
+
+                    // Drift Tier level gate: a swing that was winding up when the gate came to refuse its target (raised
+                    // mid-swing) lands nothing at all - no damage, no riders, no Dirty Fighting, no item procs.
+                    if (RefusesTarget(target)) return;
 
                     // Elemental Proficiency Bludgeon stun: a swing that was winding up when the stun landed
                     // never connects
@@ -178,7 +182,7 @@ namespace ACE.Server.WorldObjects
         /// <summary>
         /// Selects a random combat maneuver for a monster's next attack
         /// </summary>
-        public MotionCommand? GetCombatManeuver()
+        public virtual MotionCommand? GetCombatManeuver()
         {
             // similar to Player.GetSwingAnimation(), more logging
 
@@ -397,6 +401,17 @@ namespace ACE.Server.WorldObjects
             CurrentMotionState = motion;
 
             EnqueueBroadcastMotion(motion);
+
+            ShapeSwing(motionCommand, animSpeed, ref animLength, ref attackFrames);
+        }
+
+        /// <summary>
+        /// Runs after the swing motion is broadcast and may change the swing's total length and its attack frames (MeleeAttack paces the
+        /// hit and the next attack from them). Nothing for every creature; a FightingMule on an improvised attack shapes its round trip
+        /// and its timed strike here (FightingMule_ImprovisedMelee).
+        /// </summary>
+        protected virtual void ShapeSwing(MotionCommand motionCommand, float animSpeed, ref float animLength, ref List<(float time, AttackHook attackHook)> attackFrames)
+        {
         }
 
         /// <summary>
@@ -420,7 +435,13 @@ namespace ACE.Server.WorldObjects
             var variance = attackPart.DVar;
 
             var baseDamage = new BaseDamage(maxDamage, variance);
-            return new BaseDamageMod(baseDamage);
+            var unarmed = new BaseDamageMod(baseDamage);
+
+            // an unarmed FightingMule reads the Blood Drinker aura (and the variance and bow damage terms) on itself
+            if (this is FightingMule)
+                FightingMule.ApplyOwnAuras(unarmed, this);
+
+            return unarmed;
         }
 
         /// <summary>

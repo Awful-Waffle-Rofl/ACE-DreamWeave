@@ -69,16 +69,17 @@ internal static class Patches
     /// world half and is not unpacked, as ACE's own size check would drop it anyway. Anything else
     /// is ACE's, untouched.
     /// </summary>
-    public static bool ChallengePrefix(byte[] __0, int __1, ref bool __result)
+    public static bool ChallengePrefix(byte[] __0, int __1, int __2, ref bool __result)
     {
-        if (__0 is null || __1 < Challenge.HeaderLength + 2 || __1 > __0.Length || __0[0] != (byte)'D' || __0[1] != (byte)'N')
+        // Local modification: ACE #2412 gave `ClientPacket.Unpack` an `offset` (the packet's start in the buffer, 0 without a proxy header).
+        if (__0 is null || __2 < 0 || __1 < Challenge.HeaderLength + 2 || __1 > __0.Length - __2 || __0[__2] != (byte)'D' || __0[__2 + 1] != (byte)'N')
             return true;
         var r = R;
         if (r is null)
             return true;
         try
         {
-            if (!r.World.OnChallengeDatagram(__0.AsSpan(0, __1)))
+            if (!r.World.OnChallengeDatagram(__0.AsSpan(__2, __1)))
                 return true;
             __result = false;
             return false;

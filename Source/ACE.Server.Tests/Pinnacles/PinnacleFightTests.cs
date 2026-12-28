@@ -1138,6 +1138,25 @@ namespace ACE.Server.Tests.Pinnacles
             };
 
         [TestMethod]
+        public void Win_OwedOrCollecting_CannotBeGivenUpByKnotLower()
+        {
+            foreach (var deliver in new[] { false, true })
+            {
+                var world = new FakePinnacleWorld { DeliverDefault = deliver };
+                var fight = Begun(world, HeadDeathWins());
+                world.Kill(fight.Head);
+                fight.Tick(1);
+                Assert.AreEqual(PinnacleFightState.Won, fight.State, "control");
+                Assert.AreEqual(deliver, fight.Collecting, "control");
+                world.OwnerPresent = false;
+
+                Assert.IsFalse(PinnacleFightManager.IsGiveUpAble(fight, fight.KnotGuid, ownerInstance: 0));
+                Assert.IsFalse(fight.TryGiveUpHeld(fight.KnotGuid));
+                Assert.IsFalse(fight.IsEnded);
+            }
+        }
+
+        [TestMethod]
         public void Win_OwnerPresent_DeliversThenReportsKill()
         {
             var world = new FakePinnacleWorld();

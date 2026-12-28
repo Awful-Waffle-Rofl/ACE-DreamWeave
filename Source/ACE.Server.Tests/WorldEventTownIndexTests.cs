@@ -103,7 +103,7 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void Describe_FarFromTown_StillNamesNearestTownWithTheEventCoordinates()
+        public void Describe_FarFromTown_GivesTheDistanceFromTheNearestTownWithTheEventCoordinates()
         {
             // 10 landblocks (1920 m) north of the Holtburg drop: nearest town is still Holtburg, and the
             // coordinates are the EVENT's, not the town's.
@@ -111,8 +111,49 @@ namespace ACE.Server.Tests
 
             var text = WorldEventTownIndex.Describe(pos, Towns());
 
-            Assert.AreEqual($"Holtburg ({pos.GetMapCoordStr()})", text);
+            Assert.AreEqual($"a spot 8 clicks from Holtburg ({pos.GetMapCoordStr()})", text);
             Assert.AreNotEqual(HoltburgDrop().GetMapCoordStr(), pos.GetMapCoordStr());
+        }
+
+        /// <summary>A point <paramref name="metres"/> due north of the Holtburg drop.</summary>
+        private static Position NorthOfHoltburg(float metres)
+        {
+            var pos = HoltburgDrop();
+            pos.SetPosition(new System.Numerics.Vector3(pos.PositionX, pos.PositionY + metres, pos.PositionZ));
+            return pos;
+        }
+
+        [TestMethod]
+        [DataRow(200f, "")]
+        [DataRow(239f, "")]
+        [DataRow(241f, "a spot 1 click from ")]
+        [DataRow(359f, "a spot 1 click from ")]
+        [DataRow(361f, "a spot 2 clicks from ")]
+        [DataRow(4320f, "a spot 18 clicks from ")]
+        public void Describe_StartsGivingTheDistanceAtOneClick(float metres, string prefix)
+        {
+            var pos = NorthOfHoltburg(metres);
+
+            Assert.AreEqual($"{prefix}Holtburg ({pos.GetMapCoordStr()})", WorldEventTownIndex.Describe(pos, Towns()));
+        }
+
+        [TestMethod]
+        public void DescribeLabeled_GivesTheDistanceFromTheTownTheLabelNames()
+        {
+            var pos = NorthOfHoltburg(4320f);
+            var coords = pos.GetMapCoordStr();
+
+            Assert.AreEqual($"a spot 18 clicks from Holtburg ({coords})", WorldEventTownIndex.DescribeLabeled(" holtburg ", pos, Towns())
+                .Replace("holtburg", "Holtburg"));
+            Assert.AreEqual($"Holtburg ({HoltburgDrop().GetMapCoordStr()})", WorldEventTownIndex.DescribeLabeled("Holtburg", HoltburgDrop(), Towns()));
+
+            // measured from the town the label names, not from the nearest one
+            var shoushi = WorldEventTownIndex.DescribeLabeled("Shoushi", HoltburgDrop(), Towns());
+            StringAssert.StartsWith(shoushi, "a spot ");
+            StringAssert.Contains(shoushi, " clicks from Shoushi (");
+
+            // a label that is no town has nothing to measure from
+            Assert.AreEqual($"The Old Mill ({coords})", WorldEventTownIndex.DescribeLabeled("The Old Mill", pos, Towns()));
         }
 
         [TestMethod]

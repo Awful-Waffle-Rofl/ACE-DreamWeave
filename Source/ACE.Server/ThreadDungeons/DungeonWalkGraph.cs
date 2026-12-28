@@ -67,6 +67,58 @@ namespace ACE.Server.ThreadDungeons
 
         public bool HasCell(uint cell) => cells.Contains(cell);
 
+        /// <summary>
+        /// The walkable components of the dungeon: an undirected union-find over the portal links, so a one-way link
+        /// still joins its two cells (walking back is the planner's concern, not connectivity's). Every cell gets a
+        /// component, and a cell no portal touches is a component of its own. Numbered 0.. in ascending order of each
+        /// component's lowest cell id, so the numbering is stable for one graph. PURE.
+        /// </summary>
+        public IReadOnlyDictionary<uint, int> Components()
+        {
+            var parent = new Dictionary<uint, uint>(cells.Count);
+
+            foreach (var cell in cells)
+                parent[cell] = cell;
+
+            uint Find(uint x)
+            {
+                while (parent[x] != x)
+                {
+                    parent[x] = parent[parent[x]];
+                    x = parent[x];
+                }
+
+                return x;
+            }
+
+            foreach (var link in portals)
+            {
+                var a = Find(link.From);
+                var b = Find(link.To);
+
+                if (a != b)
+                    parent[a < b ? b : a] = a < b ? a : b;
+            }
+
+            var ordered = new List<uint>(cells);
+            ordered.Sort();
+
+            var number = new Dictionary<uint, int>();
+            var result = new Dictionary<uint, int>(cells.Count);
+
+            foreach (var cell in ordered)
+            {
+                var root = Find(cell);
+
+                if (!number.TryGetValue(root, out var n))
+                    number[root] = n = number.Count;
+
+                result[cell] = n;
+            }
+
+            return result;
+        }
+
         /// <summary>An unordered cell pair, the key a closed doorway is blocked by (both directions).</summary>
         public static (uint, uint) Pair(uint a, uint b) => a <= b ? (a, b) : (b, a);
 

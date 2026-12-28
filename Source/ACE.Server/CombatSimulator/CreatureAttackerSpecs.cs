@@ -61,7 +61,8 @@ namespace ACE.Server.CombatSimulator
         /// The creature is put into MELEE combat mode first, because GetEffectiveAttackSkill multiplies by
         /// GetWeaponOffenseModifier, which is 1.0 out of stance.
         /// </summary>
-        public static AttackerSpec Melee(Creature creature, Creature defender = null)
+        public static AttackerSpec Melee(Creature creature, Creature defender = null,
+            (IReadOnlyList<(PropertiesBodyPart Part, double Weight)> Parts, DamageType Type)? body = null)
         {
             if (creature == null)
                 throw new ArgumentNullException(nameof(creature));
@@ -90,6 +91,14 @@ namespace ACE.Server.CombatSimulator
                 baseDamageMin = weaponDamage.MinDamage;
                 baseDamageMax = weaponDamage.MaxDamage;
             }
+            else if (body.HasValue)
+            {
+                // one damage type of a weaponless body that mixes types (MuleKitBuilder.WeaponlessModes): the weighted mean of the parts that deal it
+                var weight = body.Value.Parts.Sum(p => p.Weight);
+
+                baseDamageMin = weight > 0.0 ? (float)(body.Value.Parts.Sum(p => p.Weight * p.Part.DVal * (1.0 - p.Part.DVar)) / weight) : 0.0f;
+                baseDamageMax = weight > 0.0 ? (float)(body.Value.Parts.Sum(p => p.Weight * p.Part.DVal) / weight) : 0.0f;
+            }
             else
             {
                 var parts = CombatAttackParts(creature);
@@ -115,6 +124,10 @@ namespace ACE.Server.CombatSimulator
             if (weapon != null)
             {
                 damageType = creature.GetDamageType(false, CombatType.Melee);
+            }
+            else if (body.HasValue)
+            {
+                damageType = body.Value.Type;
             }
             else
             {

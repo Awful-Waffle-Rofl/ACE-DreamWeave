@@ -366,6 +366,16 @@ namespace ACE.Server.WorldObjects
             set { if (!value) RemoveProperty(PropertyBool.AiImmobile); else SetProperty(PropertyBool.AiImmobile, value); }
         }
 
+        /// <summary>
+        /// Drift Tier Curator: this monster may only cast. Attack selection never yields Melee or Missile for it,
+        /// even when taunted; see Creature.CastOnlyAttack and Creature.TrySelectNextAttack.
+        /// </summary>
+        public bool AiCastOnly
+        {
+            get => GetProperty(PropertyBool.AiCastOnly) ?? false;
+            set { if (!value) RemoveProperty(PropertyBool.AiCastOnly); else SetProperty(PropertyBool.AiCastOnly, value); }
+        }
+
         public int? Overpower
         {
             get => GetProperty(PropertyInt.Overpower);

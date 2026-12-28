@@ -225,10 +225,10 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void Pin_HarmfulSpellReleaseGate_SkippedOnlyForAByDesignPetWhoseOwnerHasAggroOn()
+        public void Pin_HarmfulSpellReleaseGate_RunsThroughHarmfulCastNeedsEngagement()
         {
             StringAssert.Contains(Server("WorldObjects/Monster_Magic.cs"),
-                "if (!friendly && this is CombatPet pet && !(pet.NeverInitiatesByDesign && !pet.NeverInitiates) && !(target is Creature engaged && PetEngagement.IsEngagedWithOwner(engaged, pet.P_PetOwner)))");
+                "if (this is CombatPet pet && HarmfulCastNeedsEngagement(friendly, pet is FightingMule, pet.NeverInitiatesByDesign, pet.NeverInitiates) && !(target is Creature engaged && PetEngagement.IsFightingOwnersSide(engaged, pet.P_PetOwner)))");
         }
 
         // ---- seeded owners: the live toggle read -------------------------------------------------------------

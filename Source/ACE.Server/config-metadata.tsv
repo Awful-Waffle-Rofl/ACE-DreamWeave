@@ -128,6 +128,7 @@ anti_blink_door_width	combat	Combat	fork	no
 anti_blink_z_height_limit	combat	Combat	fork	no
 assess_creature_mod	server	General	upstream	no
 attribute_augmentation_safety_cap	progression	Custom Augs	upstream	no
+autotest_commands_enabled	server	General	fork	no
 balance_trials_data_dir	server	Balance Trials	fork	no
 balance_trials_enabled	server	Balance Trials	fork	no
 beta_gift_account_cutoff_unix	server	General	fork	no
@@ -525,6 +526,7 @@ custom_aug_pickup_speed_bonus	progression	Custom Augs	fork	no
 custom_aug_spell_duration_bonus	progression	Custom Augs	fork	no
 dat_newer_warning_msg	server	General	upstream	no
 dat_older_warning_msg	server	General	upstream	no
+debuff_feed_enabled	server	Web	fork	no
 default_subscription_level	server	Accounts	upstream	no
 dereth_network_enabled	social	Dereth Network	fork	no
 dereth_network_room_mirroring	social	Dereth Network	fork	no
@@ -533,8 +535,41 @@ discord_relay_enabled	social	Discord	fork	no
 discord_webhook_url_audit	social	Discord	fork	yes
 discord_webhook_url_events	social	Discord	fork	yes
 discord_webhook_url_general	social	Discord	fork	yes
+discord_webhook_url_issues	social	Discord	fork	yes
 discord_webhook_url_pvp	social	Discord	fork	yes
 discord_webhook_url_trade	social	Discord	fork	yes
+drift_tier_bloodstone_boss_health_mult	world_events	Drift Tiers	fork	no
+drift_tier_bloodstone_damage_mult	world_events	Drift Tiers	fork	no
+drift_tier_bloodstone_hazard_interval_seconds	world_events	Drift Tiers	fork	no
+drift_tier_bloodstone_hazard_pct	world_events	Drift Tiers	fork	no
+drift_tier_bloodstone_hazards_enabled	world_events	Drift Tiers	fork	no
+drift_tier_curator_boss_health_mult	world_events	Drift Tiers	fork	no
+drift_tier_curator_damage_mult	world_events	Drift Tiers	fork	no
+drift_tier_curator_hazard_interval_seconds	world_events	Drift Tiers	fork	no
+drift_tier_curator_hazard_pct	world_events	Drift Tiers	fork	no
+drift_tier_curator_hazards_enabled	world_events	Drift Tiers	fork	no
+drift_tier_dravann_boss_health_mult	world_events	Drift Tiers	fork	no
+drift_tier_dravann_damage_mult	world_events	Drift Tiers	fork	no
+drift_tier_dravann_hazard_interval_seconds	world_events	Drift Tiers	fork	no
+drift_tier_dravann_hazard_pct	world_events	Drift Tiers	fork	no
+drift_tier_dravann_hazards_enabled	world_events	Drift Tiers	fork	no
+drift_tier_keeson_boss_health_mult	world_events	Drift Tiers	fork	no
+drift_tier_keeson_damage_mult	world_events	Drift Tiers	fork	no
+drift_tier_keeson_hazard_interval_seconds	world_events	Drift Tiers	fork	no
+drift_tier_keeson_hazard_pct	world_events	Drift Tiers	fork	no
+drift_tier_keeson_hazards_enabled	world_events	Drift Tiers	fork	no
+drift_tier_nexus_boss_health_mult	world_events	Drift Tiers	fork	no
+drift_tier_nexus_damage_mult	world_events	Drift Tiers	fork	no
+drift_tier_nexus_hazard_interval_seconds	world_events	Drift Tiers	fork	no
+drift_tier_nexus_hazard_pct	world_events	Drift Tiers	fork	no
+drift_tier_nexus_hazards_enabled	world_events	Drift Tiers	fork	no
+drift_tier_summoning_boss_health_mult	world_events	Drift Tiers	fork	no
+drift_tier_summoning_damage_mult	world_events	Drift Tiers	fork	no
+drift_tier_summoning_hazard_interval_seconds	world_events	Drift Tiers	fork	no
+drift_tier_summoning_hazard_pct	world_events	Drift Tiers	fork	no
+drift_tier_summoning_hazards_enabled	world_events	Drift Tiers	fork	no
+drift_tier_summoning_knight_health_mult	world_events	Drift Tiers	fork	no
+drift_tiers_enabled	world_events	Drift Tiers	fork	no
 dynamic_dungeons_archetype_uplift	threads	uplift	fork	no
 dynamic_dungeons_band_low_floor	threads	band	fork	no
 dynamic_dungeons_banned_spell_ids	threads	banned	fork	no
@@ -717,6 +752,7 @@ dynamic_dungeons_weapon_attack_curve_rate_above_400	threads	damage	fork	no
 dynamic_dungeons_xp_mult_cap	threads	xp	fork	no
 dynamic_dungeons_xp_scale	threads	xp	fork	no
 emote_give_preflight	server	General	fork	no
+emote_packspace_burden_check	server	General	fork	no
 encounter_delay	combat	Monsters	upstream	no
 encounter_regen_interval	combat	Monsters	upstream	no
 enlightenment_broadcast_enabled	social	Messages	fork	no
@@ -745,12 +781,14 @@ fellowship_leech_timeout	social	Fellowship	fork	no
 fellowship_leech_warn_seconds	social	Fellowship	fork	no
 fellowship_level_restrictions	social	Fellowship	fork	no
 fellowship_max_members	social	Fellowship	fork	no
+fellowship_open_default	social	Fellowship	fork	no
 fellowship_password_lockout	social	Fellowship	fork	yes
 fellowship_password_max_attempts	social	Fellowship	fork	yes
 fellowship_recruit_reject_cooldown	social	Fellowship	fork	no
 fellowship_share_group_plateau	social	Fellowship	fork	no
 fellowship_vital_update_interval	social	Fellowship	fork	no
 fellowship_xp_tell_invite_enabled	social	Fellowship	fork	no
+first_level_up_notice_enabled	server	General	fork	no
 fix_chest_missing_inventory_window	server	General	upstream	no
 gateway_ties_summonable	server	General	upstream	no
 gearknight_core_plating	server	General	upstream	no
@@ -760,6 +798,7 @@ hazard_mech_enabled	server	General	fork	no
 hazard_mech_memory	server	General	fork	no
 hazard_mech_tick_ms	server	General	fork	no
 hazard_mech_wisps	server	General	fork	no
+health_feed_enabled	server	Web	fork	no
 house_15day_account	social	Housing	upstream	no
 house_30day_cooldown	social	Housing	upstream	no
 house_hook_limit	social	Housing	upstream	no
@@ -785,6 +824,9 @@ ip_limit_grace_seconds	server	IP Limit	fork	no
 ip_limit_max_confined	server	IP Limit	fork	no
 ip_limit_max_free	server	IP Limit	fork	no
 ip_limit_sweep_seconds	server	IP Limit	fork	no
+issue_report_cooldown_seconds	social	Issue Reports	fork	no
+issue_report_daily_limit	social	Issue Reports	fork	no
+issue_report_enabled	social	Issue Reports	fork	no
 item_dispel	combat	Magic	upstream	no
 jewelry_aspects_enabled	items	Jewelry Aspects	fork	no
 jewelry_aspects_fortitude_cap	items	Jewelry Aspects	fork	no
@@ -888,6 +930,7 @@ landblock_weenie_prefetch	server	General	fork	no
 legendary_cantrip_drop_rate	items	Loot	upstream	no
 life_drain_resist_floor	combat	Magic	fork	no
 lifestone_broadcast_death	social	Messages	upstream	no
+loom_opening_scene	server	General	fork	no
 loot_quality_mod	items	Loot	upstream	no
 luminance_modifier	progression	XP	upstream	no
 magic_damage_per_focus_point	combat	Magic	fork	no
@@ -1041,17 +1084,36 @@ motion_stall_autoclear	server	General	fork	no
 motion_stall_threshold_seconds	server	General	fork	no
 motion_stall_turn_blocked_seconds	server	General	fork	no
 mule_bind_position	economy	Mule	fork	no
+mule_client_player_flag	economy	Account Vault	fork	no
+mule_combat_denylist	economy	Account Vault	fork	no
+mule_combat_enabled	economy	Account Vault	fork	no
+mule_combat_resummon_block_seconds	economy	Account Vault	fork	no
 mule_defense_skill_level	economy	Mule	fork	no
+mule_duel_pair_cooldown_minutes	economy	Account Vault	fork	no
+mule_duel_range	economy	Account Vault	fork	no
 mule_form_enabled	economy	Mule	fork	no
 mule_form_max_effect_scale	economy	Mule	fork	no
+mule_kill_marks	economy	Account Vault	fork	no
+mule_kill_marks_daily_cap	economy	Account Vault	fork	no
+mule_kill_protection_minutes	economy	Account Vault	fork	no
 mule_landblocks	economy	Mule	fork	no
 mule_level	economy	Mule	fork	no
+mule_level_flush_seconds	economy	Account Vault	fork	no
+mule_level_market_listings_per_level	economy	Account Vault	fork	no
+mule_level_vault_entries_per_level	economy	Account Vault	fork	no
 mule_max_convert_level	economy	Mule	fork	no
 mule_pack_wcid	economy	Mule	fork	no
+mule_resummon_combat_lockout_seconds	economy	Account Vault	fork	no
 mule_strength	economy	Mule	fork	no
 mule_system_enabled	economy	Mule	fork	no
 mule_upgrade_enabled	economy	Mule	fork	no
 mule_upgrade_max_count	economy	Mule	fork	no
+mule_xp_multiplier	economy	Account Vault	fork	no
+nav_dungeon_components_enabled	server	Web	fork	no
+nav_personal_travel_enabled	server	Web	fork	no
+nav_portal_hop_m	server	Web	fork	no
+nav_route_enabled	server	Web	fork	no
+nav_walk_break_even_m	server	Web	fork	no
 network_crypto_lookahead	server	General	fork	no
 network_inbound_stall_seconds	server	General	fork	no
 network_max_unacked_packets	server	General	fork	no
@@ -1452,7 +1514,13 @@ pvp_war_magic_damage_mod	pvp	Rules	fork	no
 quest_info_enabled	progression	Quests	upstream	no
 quest_lum_modifier	progression	Quests	upstream	no
 quest_mindelta_rate	progression	Quests	upstream	no
+quest_stamp_milestones_enabled	progression	Quests	fork	no
+quest_stamp_reward_claims_enabled	progression	Quests	fork	no
 quest_stamps_enabled	progression	Quests	fork	no
+quest_status_feed_enabled	progression	Quests	fork	no
+quest_tracker_academy_autoassign	progression	Quests	fork	no
+quest_tracker_chain_enabled	progression	Quests	fork	no
+quest_tracker_enabled	progression	Quests	fork	no
 quest_xp_modifier	progression	Quests	upstream	no
 rare_drop_rate_percent	items	Loot	upstream	no
 rares_max_days_between	items	Loot	upstream	no
@@ -1487,6 +1555,8 @@ show_mana_conv_bonus_0	server	General	upstream	no
 smite_uses_takedamage	combat	Combat	upstream	no
 spell_projectile_ethereal	combat	Magic	upstream	no
 spell_projectile_ethereal_360	combat	Magic	fork	no
+spell_projectile_max_distance	combat	Magic	fork	no
+spell_projectile_player_wall_max_distance	combat	Magic	fork	no
 spellcast_max_angle	combat	Magic	upstream	no
 spellcast_recoil_queue	combat	Magic	upstream	no
 spellcast_turn_timeout_seconds	combat	Magic	fork	no
@@ -1511,6 +1581,7 @@ teleport_flush_scope	server	General	fork	no
 teleport_forced_complete_on_movement	server	General	fork	no
 teleport_forced_complete_seconds	server	General	fork	no
 teleport_visibility_fix	server	General	upstream	no
+test_your_might_enabled	world_events	General	fork	no
 thread_cache_foolproof_chance	threads	boss	fork	no
 top_exempt_accounts	social	Leaderboards	fork	no
 trajectory_alt_solver	combat	Combat	upstream	no
@@ -1543,7 +1614,9 @@ weapon_mod_special_chance_3	items	Weapon Mods	fork	no
 weapon_mod_special_chance_4	items	Weapon Mods	fork	no
 weapon_mod_swap_special_chance	items	Weapon Mods	fork	no
 weapon_mods_enabled	items	Weapon Mods	fork	no
+web_character_summaries_enabled	server	Web	fork	no
 web_launch_enabled	server	Web	fork	no
+web_rynth_enabled	server	Web	fork	no
 weenie_bulk_load	server	General	fork	no
 weenie_bulk_selfcheck_sample	server	General	fork	no
 workmanship_refire_enabled	items	Crafting	fork	no
@@ -1555,6 +1628,23 @@ world_events_auto_enabled	world_events	auto	fork	no
 world_events_axis_folder	world_events	axis	fork	no
 world_events_band_low_floor	world_events	band	fork	no
 world_events_band_uplift	world_events	band	fork	no
+world_events_battle_army_awareness_range	world_events	battle	fork	no
+world_events_battle_army_first_seconds	world_events	battle	fork	no
+world_events_battle_army_first_wave_delay_seconds	world_events	battle	fork	no
+world_events_battle_army_max_alive_base	world_events	battle	fork	no
+world_events_battle_army_max_alive_cap	world_events	battle	fork	no
+world_events_battle_army_max_alive_per_player	world_events	battle	fork	no
+world_events_battle_army_wave_interval_seconds	world_events	battle	fork	no
+world_events_battle_army_wave_size_base	world_events	battle	fork	no
+world_events_battle_army_wave_size_cap	world_events	battle	fork	no
+world_events_battle_army_wave_size_per_player	world_events	battle	fork	no
+world_events_battle_boss_phase_seconds	world_events	battle	fork	no
+world_events_battle_boss_phase_wave_rate	world_events	battle	fork	no
+world_events_battle_duel_seconds	world_events	battle	fork	no
+world_events_battle_run_max_seconds	world_events	battle	fork	no
+world_events_battle_warlord_health	world_events	battle	fork	no
+world_events_battle_warlord_kill_share	world_events	battle	fork	no
+world_events_battle_wave_phase_seconds	world_events	battle	fork	no
 world_events_boss_budget_cap_health	world_events	boss	fork	no
 world_events_boss_budget_enabled	world_events	boss	fork	no
 world_events_boss_budget_floor_health	world_events	boss	fork	no
@@ -1586,7 +1676,12 @@ world_events_cache_effect_script	world_events	cache	fork	no
 world_events_cache_wcid	world_events	cache	fork	no
 world_events_category_armor_mod_ceiling	world_events	category	fork	no
 world_events_category_resist_floor	world_events	category	fork	no
+world_events_claim_key_uses	world_events	claim	fork	no
 world_events_claim_window_seconds	world_events	claim	fork	no
+world_events_claim_xp_anchor_level	world_events	claim	fork	no
+world_events_claim_xp_enabled	world_events	claim	fork	no
+world_events_claim_xp_growth	world_events	claim	fork	no
+world_events_claim_xp_luminance_fraction	world_events	claim	fork	no
 world_events_crowd_health_cap	world_events	crowd	fork	no
 world_events_crowd_health_per_participant	world_events	crowd	fork	no
 world_events_crowd_health_start_at	world_events	crowd	fork	no
@@ -1596,6 +1691,7 @@ world_events_damage_ceiling_reference_ratio	world_events	damage	fork	no
 world_events_defense_skill_cap_offset	world_events	defense	fork	no
 world_events_destroy_source_bank_max	world_events	destroy	fork	no
 world_events_destroy_source_hard_timeout_seconds	world_events	destroy	fork	no
+world_events_destroy_source_min_phase_seconds	world_events	destroy	fork	no
 world_events_destroy_source_phase_count	world_events	destroy	fork	no
 world_events_destroy_source_phases_enabled	world_events	destroy	fork	no
 world_events_destroy_source_quota_fraction	world_events	destroy	fork	no
@@ -1681,7 +1777,6 @@ world_events_hold_knight_durability_per_participant	world_events	hold	fork	no
 world_events_hold_knight_max_health	world_events	hold	fork	no
 world_events_hold_knight_max_health_by_wcid	world_events	hold	fork	no
 world_events_hold_max_corrupted	world_events	hold	fork	no
-world_events_hold_max_seconds	world_events	hold	fork	no
 world_events_hold_max_wave_interval_seconds	world_events	hold	fork	no
 world_events_hold_max_waves	world_events	hold	fork	no
 world_events_hold_melee_attack_speed_mult	world_events	hold	fork	no
@@ -1757,7 +1852,6 @@ world_events_ip_exempt	world_events	ip	fork	no
 world_events_ip_gate_enabled	world_events	ip	fork	no
 world_events_magic_attack_skill_cap	world_events	magic	fork	no
 world_events_max_alive	world_events	max	fork	no
-world_events_min_slot_pool	world_events	min	fork	no
 world_events_overflow_per_champion	world_events	overflow	fork	no
 world_events_pace_health_cap	world_events	pace	fork	no
 world_events_pace_health_step	world_events	pace	fork	no
@@ -1776,6 +1870,9 @@ world_events_schedule_late_minutes	world_events	schedule	fork	no
 world_events_schedule_timezone	world_events	schedule	fork	no
 world_events_share_roll_batch_size	world_events	share	fork	no
 world_events_share_step_budget_ms	world_events	share	fork	no
+world_events_shelter_enabled	world_events	shelter	fork	no
+world_events_shelter_max_minutes	world_events	shelter	fork	no
+world_events_shelter_return_minutes	world_events	shelter	fork	no
 world_events_stat_curve	world_events	stat	fork	no
 world_events_strip_combat_traits	world_events	strip	fork	no
 world_events_synthetic_champion_health_mult	world_events	synthetic	fork	no
@@ -1784,10 +1881,12 @@ world_events_teaser_lead_seconds	world_events	teaser	fork	no
 world_events_threads_uplift	world_events	threads	fork	no
 world_events_trash_band_high	world_events	trash	fork	no
 world_events_trash_band_low	world_events	trash	fork	no
+world_events_trash_corpses_enabled	world_events	trash	fork	no
 world_events_wave_count_base	world_events	wave	fork	no
 world_events_wave_count_cap	world_events	wave	fork	no
 world_events_wave_count_per_participant	world_events	wave	fork	no
 world_events_wave_interval_seconds	world_events	wave	fork	no
+world_pins_enabled	server	Web	fork	no
 world_tick_slow_log_enabled	server	Monitoring	fork	no
 world_tick_slow_log_median_multiplier	server	Monitoring	fork	no
 world_tick_slow_log_min_interval_seconds	server	Monitoring	fork	no

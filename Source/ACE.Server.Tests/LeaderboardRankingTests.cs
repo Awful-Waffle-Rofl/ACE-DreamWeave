@@ -1,10 +1,13 @@
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
+using ACE.Database;
 using ACE.Database.Models.Auth;
+using ACE.Database.Models.Shard;
 using ACE.Entity;
 using ACE.Entity.Enum;
 using ACE.Entity.Enum.Properties;
@@ -553,6 +556,179 @@ namespace ACE.Server.Tests
             Assert.AreEqual("Season 4 - Crypt of Ash", LeaderboardRanking.SpeedSeasonTitle(new ACE.Database.Models.World.SpeedSeason { Name = "Season 4", DungeonName = "Crypt of Ash" }));
             Assert.AreEqual("Season 4", LeaderboardRanking.SpeedSeasonTitle(new ACE.Database.Models.World.SpeedSeason { Name = "Season 4", DungeonName = "  " }));
             Assert.AreEqual("Season 4", LeaderboardRanking.SpeedSeasonTitle(new ACE.Database.Models.World.SpeedSeason { Name = "Season 4", DungeonName = null }));
+        }
+
+        // ---- mule boards (Fighting Mules, Task 9) ----
+
+        private static AccountMuleLevel MuleRow(uint account, uint form, string name, uint monster, uint duel) =>
+            new AccountMuleLevel { AccountId = account, FormWcid = form, LastCharacterName = name, MonsterKills = monster, DuelKills = duel };
+
+        private static AccountMuleLevel LevelRow(uint account, string name, int level, ulong xp, uint form = 1003150) =>
+            new AccountMuleLevel { AccountId = account, FormWcid = form, LastCharacterName = name, Level = level, TotalXp = xp };
+
+        private static (bool Ok, List<LeaderboardRanking.MuleBoardEntry> Entries) BuildMule(string key, List<AccountMuleLevel> rows, Func<uint, string> formName = null, Func<uint, int> cap = null)
+        {
+            var priorRows = LeaderboardRanking.MuleRowsSource;
+            var priorName = LeaderboardRanking.MuleFormNameSource;
+            var priorCap = LeaderboardRanking.MuleCapSource;
+            var priorTotal = ACE.Server.Entity.AccountVault.MuleLevelStore.TotalFor;
+            var priorCeiling = ACE.Server.Entity.AccountVault.MuleLevelStore.Ceiling;
+            try
+            {
+                LeaderboardRanking.MuleCapSource = cap ?? (_ => 275);
+                ACE.Server.Entity.AccountVault.MuleLevelStore.TotalFor = l => (ulong)l * 1000UL;
+                ACE.Server.Entity.AccountVault.MuleLevelStore.Ceiling = () => 300;
+                LeaderboardRanking.MuleRowsSource = (board, limit) => (true, rows);
+                LeaderboardRanking.MuleFormNameSource = formName ?? (w => w == 1003150 ? "Lugian" : "Olthoi");
+                return LeaderboardRanking.BuildMuleBoard(LeaderboardRanking.MuleBoards.Single(b => b.Key == key));
+            }
+            finally
+            {
+                LeaderboardRanking.MuleRowsSource = priorRows;
+                LeaderboardRanking.MuleFormNameSource = priorName;
+                LeaderboardRanking.MuleCapSource = priorCap;
+                ACE.Server.Entity.AccountVault.MuleLevelStore.TotalFor = priorTotal;
+                ACE.Server.Entity.AccountVault.MuleLevelStore.Ceiling = priorCeiling;
+            }
+        }
+
+        [TestMethod]
+        public void Mule_board_orders_by_level()
+        {
+            var rows = new List<AccountMuleLevel> { LevelRow(1, "Low", 15, 10), LevelRow(2, "High", 50, 10), LevelRow(3, "Mid", 20, 10) };
+            var (ok, entries) = BuildMule("mule", rows);
+            Assert.IsTrue(ok);
+            CollectionAssert.AreEqual(new long[] { 50, 20, 15 }, entries.Select(e => e.Score).ToArray());
+        }
+
+        [TestMethod]
+        public void Mule_board_level_ties_break_on_total_xp_descending()
+        {
+            var rows = new List<AccountMuleLevel> { LevelRow(1, "Less", 30, 100), LevelRow(2, "More", 30, 900), LevelRow(3, "Top", 31, 1) };
+            var entries = BuildMule("mule", rows).Entries;
+            CollectionAssert.AreEqual(new[] { "Top's Lugian", "More's Lugian", "Less's Lugian" }, entries.Select(e => e.Name).ToArray());
+        }
+
+        [TestMethod]
+        public void Mule_board_level_zero_rows_are_excluded_even_with_kills()
+        {
+            var zero = LevelRow(1, "Zero", 0, 5);
+            zero.MonsterKills = 999;
+            var entries = BuildMule("mule", new List<AccountMuleLevel> { zero, LevelRow(2, "Some", 12, 5) }).Entries;
+            Assert.AreEqual(1, entries.Count);
+            Assert.AreEqual("Some's Lugian", entries[0].Name);
+        }
+
+        [TestMethod]
+        public void Mule_board_shows_a_row_stored_below_the_floor_as_level_10()
+        {
+            var entries = BuildMule("mule", new List<AccountMuleLevel> { LevelRow(1, "Low", 5, 0) }).Entries;
+            Assert.AreEqual(10, entries[0].Score);
+            Assert.AreEqual("Level 10", LeaderboardRanking.MuleBoards.Single(b => b.Key == "mule").Format(entries[0].Score));
+        }
+
+        [TestMethod]
+        public void Mule_board_shows_a_row_above_its_account_cap_at_the_cap_and_ranks_it_there()
+        {
+            // account 1 is capped at 40 though its row is stored at 90; account 2 is a true 60.
+            var rows = new List<AccountMuleLevel> { LevelRow(1, "Over", 90, 90000), LevelRow(2, "Real", 60, 1) };
+            var entries = BuildMule("mule", rows, cap: a => a == 1 ? 40 : 275).Entries;
+            CollectionAssert.AreEqual(new[] { "Real's Lugian", "Over's Lugian" }, entries.Select(e => e.Name).ToArray());
+            CollectionAssert.AreEqual(new long[] { 60, 40 }, entries.Select(e => e.Score).ToArray());
+        }
+
+        [TestMethod]
+        public void Mule_board_clamped_row_cannot_displace_a_truly_higher_one_and_overfetch_is_used()
+        {
+            // The database orders by stored level, so the clamped 90 comes first; the board must still put the real 50 above the clamped 30.
+            int askedLimit = 0;
+            var prior = LeaderboardRanking.MuleRowsSource;
+            var rows = new List<AccountMuleLevel> { LevelRow(1, "Clamped", 90, 0), LevelRow(2, "Real", 50, 0) };
+            try
+            {
+                var entries = BuildMule("mule", rows, cap: a => a == 1 ? 30 : 275);
+                CollectionAssert.AreEqual(new long[] { 50, 30 }, entries.Entries.Select(e => e.Score).ToArray());
+
+                LeaderboardRanking.MuleRowsSource = (b, limit) => { askedLimit = limit; return (true, rows); };
+                var priorCap = LeaderboardRanking.MuleCapSource;
+                LeaderboardRanking.MuleCapSource = _ => 275;
+                try { LeaderboardRanking.BuildMuleBoard(LeaderboardRanking.MuleBoards.Single(b => b.Key == "mule")); }
+                finally { LeaderboardRanking.MuleCapSource = priorCap; }
+                Assert.AreEqual(LeaderboardRanking.LeaderboardSize * 6, askedLimit);
+            }
+            finally { LeaderboardRanking.MuleRowsSource = prior; }
+        }
+
+        [TestMethod]
+        public void Mule_board_key_title_and_score_format()
+        {
+            var b = LeaderboardRanking.MuleBoards.Single(x => x.Key == "mule");
+            Assert.AreEqual("Top Mule Level", b.Title);
+            Assert.AreEqual(ACE.Database.MuleBoard.Level, b.Board);
+            Assert.AreEqual("Level 42", b.Format(42));
+            Assert.AreEqual(ACE.Database.MuleBoard.DuelKills, LeaderboardRanking.MuleBoards.Single(x => x.Key == "mulepvp").Board);
+            Assert.AreEqual(2, (int)ACE.Database.MuleBoard.Level, "appended after DuelKills so existing values hold");
+        }
+
+        [TestMethod]
+        public void Mulepvp_board_orders_by_duel_kills()
+        {
+            var rows = new List<AccountMuleLevel> { MuleRow(1, 1003150, "Low", 500, 5), MuleRow(2, 1003150, "High", 1, 50), MuleRow(3, 1003150, "Mid", 2, 20) };
+            var (ok, entries) = BuildMule("mulepvp", rows);
+            Assert.IsTrue(ok);
+            CollectionAssert.AreEqual(new long[] { 50, 20, 5 }, entries.Select(e => e.Score).ToArray());
+        }
+
+        [TestMethod]
+        public void Zero_kill_rows_excluded()
+        {
+            var rows = new List<AccountMuleLevel> { MuleRow(1, 1003150, "None", 4, 0), MuleRow(2, 1003150, "Some", 0, 3) };
+            var pvp = BuildMule("mulepvp", rows).Entries;
+            Assert.AreEqual(1, pvp.Count);
+            Assert.AreEqual("Some", pvp[0].Name.Split('\'')[0]);
+        }
+
+        [TestMethod]
+        public void Entry_name_is_character_and_form()
+        {
+            var rows = new List<AccountMuleLevel> { LevelRow(1, "Ana", 9, 0), LevelRow(1, "Ana", 8, 0, 1003199), LevelRow(2, "Bo", 7, 0) };
+            var entries = BuildMule("mule", rows).Entries;
+            CollectionAssert.AreEqual(new[] { "Ana's Lugian", "Ana's Olthoi", "Bo's Lugian" }, entries.Select(e => e.Name).ToArray());
+        }
+
+        [TestMethod]
+        public void Mule_board_ranks_by_level_never_by_the_kill_counter()
+        {
+            var low = LevelRow(1, "Low", 10, 0);
+            var high = LevelRow(3, "High", 40, 0);
+            low.MonsterKills = 5000;
+            high.MonsterKills = 1;
+
+            var (ok, entries) = BuildMule("mule", new List<AccountMuleLevel> { low, high });
+
+            Assert.IsTrue(ok);
+            CollectionAssert.AreEqual(new[] { "High's Lugian", "Low's Lugian" }, entries.Select(e => e.Name).ToList());
+            CollectionAssert.AreEqual(new long[] { 40, 10 }, entries.Select(e => e.Score).ToList());
+        }
+
+        [TestMethod]
+        public void Missing_donor_weenie_falls_back_to_Lugian_and_failed_read_reports_not_ok()
+        {
+            Assert.AreEqual("Lugian", LeaderboardRanking.MuleFormName(1003199, w => null));
+            var prior = LeaderboardRanking.MuleRowsSource;
+            try
+            {
+                LeaderboardRanking.MuleRowsSource = (b, l) => (false, null);
+                Assert.IsFalse(LeaderboardRanking.BuildMuleBoard(LeaderboardRanking.MuleBoards[0]).Ok);
+            }
+            finally { LeaderboardRanking.MuleRowsSource = prior; }
+        }
+
+        [TestMethod]
+        public void Mule_boards_are_not_in_the_sheet_set()
+        {
+            Assert.IsTrue(LeaderboardRanking.MuleBoards.All(b => b.ExcludeFromSheet));
+            Assert.IsFalse(LeaderboardRanking.SheetBoards().Any(b => b.Key.StartsWith("mule")));
         }
     }
 }

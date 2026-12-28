@@ -322,6 +322,17 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      # No packages.lock.json in this repo, so setup-dotnet's own cache: input does not apply; key on the
+      # files that decide which packages restore pulls. Every run that builds restores; only a master push
+      # saves (after Build, below), so PR refs never write their own ~140 MB copy into the repo cache quota.
+      # No restore-keys: an exact hit or nothing, so the cache cannot grow by accretion.
+      - name: Restore NuGet packages cache
+        if: steps.verified.outputs.verified != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/Directory.Build.props', '**/Directory.Packages.props', '**/nuget.config') }}
+
       - name: Start MySQL 8.0 (preinstalled) and set root credentials
         if: steps.verified.outputs.verified != 'true'
         # ubuntu-24.04 ships MySQL 8.0.x preinstalled but stopped, with 'root'@'localhost' already
@@ -472,6 +483,13 @@ jobs:
         # build (CI Build step ~200 s -> ~145 s projected). Local builds keep analyzers on. Trade-off:
         # a future error-severity analyzer finding would no longer fail CI.
         run: dotnet build Source/ACE.sln -c Release -p:Platform=x64 -p:RunAnalyzers=false
+
+      - name: Save NuGet packages cache (master push only)
+        if: steps.verified.outputs.verified != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/Directory.Build.props', '**/Directory.Packages.props', '**/nuget.config') }}
 
       - name: Wait for world import
         if: steps.verified.outputs.verified != 'true'
@@ -652,9 +670,31 @@ jobs:
           fi
           python3 tools/test_check_test_budget.py
           if [ -f tools/test_test_budget_skips.py ]; then python3 tools/test_test_budget_skips.py; fi
+          if [ -f tools/test_ci_trx_summary.py ]; then python3 tools/test_ci_trx_summary.py; fi
           skip=()
           if [ ! -f Source/ACE.Content.Tools.Tests/ACE.Content.Tools.Tests.csproj ]; then skip+=(--skip-project ACE.Content.Tools.Tests); fi
           python3 tools/check-test-budget.py --results-dir "$RUNNER_TEMP/test-results" "${skip[@]}" --scope "$TI_SCOPE" --selection "$RUNNER_TEMP/selection.json"
+
+      # Per-test CI durations for test-time tuning. The raw trx set is ~7 MB zipped per run, so a compact summary
+      # (slowest 500 tests, per-class and per-project sums; tens of KB) is kept instead. always() so a failing run
+      # keeps its numbers. Never changes the job's conclusion. The public publish may not ship tools/.
+      - name: Summarise per-test durations from the trx files
+        if: ${{ always() && steps.verified.outputs.verified != 'true' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [ ! -f tools/ci-trx-summary.py ]; then echo "No tools/ci-trx-summary.py in this tree; nothing to summarise."; exit 0; fi
+          python3 -I tools/ci-trx-summary.py --results-dir "$RUNNER_TEMP/test-results" --out "$RUNNER_TEMP/test-durations"
+
+      - name: Upload the per-test duration summary
+        if: ${{ always() && steps.verified.outputs.verified != 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-durations-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-durations/*.tsv
+          retention-days: 14
+          if-no-files-found: ignore
 
       # Defense in depth for the record step below: it records only when this re-read of the scope file
       # says full, independently of the scope step's output. Missing, unreadable or anything but exactly

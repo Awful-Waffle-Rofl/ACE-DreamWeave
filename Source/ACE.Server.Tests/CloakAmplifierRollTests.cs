@@ -58,8 +58,8 @@ namespace ACE.Server.Tests
                 PropertiesString = new Dictionary<PropertyString, string>
                 {
                     { PropertyString.Name, "Amplifier" },
-                    { PropertyString.Use, "Use on a cloak to strengthen its proc by 100% to 200%." },
-                    { PropertyString.LongDesc, "Use on a cloak to strengthen its proc by 100% to 200%." },
+                    { PropertyString.Use, "Use on a cloak to amplify its proc by 100% to 200%." },
+                    { PropertyString.LongDesc, "Use on a cloak to amplify its proc by 100% to 200%." },
                 },
             };
         }
@@ -157,8 +157,8 @@ namespace ACE.Server.Tests
             var cloak = UpgradedCloakTestItems.Item(cloak: true);
             cloak.SetProperty(PropertyString.Name, "Test Cloak");
 
-            Assert.AreEqual("Your Test Cloak's proc is now 147% stronger.", CloakMantleApplicator.AmplifierSuccessText(cloak, 147));
-            Assert.AreEqual("Your Test Cloak's proc is now 147% stronger.", CloakMantleApplicator.GetSuccessText(NewGem(), cloak, 147));
+            Assert.AreEqual("Your Test Cloak's proc is now amplified by 147%.", CloakMantleApplicator.AmplifierSuccessText(cloak, 147));
+            Assert.AreEqual("Your Test Cloak's proc is now amplified by 147%.", CloakMantleApplicator.GetSuccessText(NewGem(), cloak, 147));
         }
 
         [TestMethod]
@@ -263,7 +263,43 @@ namespace ACE.Server.Tests
                 ClassAbilityAffinityDeclarationTests.RepoRoot(), "Content", "sql", "weenies", "1007901 Cloak Weave Amplifier.sql"));
 
             StringAssert.Contains(sql, "(1007901, 9022,       1) /* CloakProcAmplifier */");
-            Assert.AreEqual(2, System.Text.RegularExpressions.Regex.Matches(sql, "strengthen its proc by 100% to 200%\\.").Count);
+            Assert.AreEqual(2, System.Text.RegularExpressions.Regex.Matches(sql, "amplify its proc by 100% to 200%\\. Shroud of Darkness lasts longer instead of growing stronger\\.").Count);
+        }
+
+        /// <summary>
+        /// Gems players already hold carry their own copy of Use and LongDesc, so the shard migration rewrites them. It
+        /// must write the shipped weenie's strings byte for byte, and only over the exact text the weenie carried before.
+        /// </summary>
+        [TestMethod]
+        public void ShardMigration_RewritesOnlyTheOldGemText_ToTheShippedWeeniesStrings()
+        {
+            const string oldUse = "Use on a cloak to strengthen its proc by 100% to 200%.";
+            const string oldLongDesc = oldUse + " Applying it is an imbue: it requires trained Item Tinkering, succeeds 33% of the time (38% with the imbue augmentation), and a failure destroys the cloak. A cloak can hold only one Weave Amplifier.";
+
+            var root = ClassAbilityAffinityDeclarationTests.RepoRoot();
+            var weenie = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "Content", "sql", "weenies", "1007901 Cloak Weave Amplifier.sql"));
+            var migration = System.IO.File.ReadAllText(System.IO.Path.Combine(root, "Database", "Updates", "Shard",
+                "2026-12-21-00-Cloak-Weave-Amplifier-Text-Existing-Items.sql"));
+
+            string Shipped(int type)
+            {
+                var row = System.Text.RegularExpressions.Regex.Match(weenie, $@"\(1007901,\s+{type}, '([^']*)'\)");
+                Assert.IsTrue(row.Success, $"the weenie carries string {type}");
+                return row.Groups[1].Value;
+            }
+
+            string Expected(int type, string oldText) =>
+                "UPDATE `biota_properties_string` s INNER JOIN `biota` b ON b.`id` = s.`object_Id` "
+                + $"SET s.`value` = '{Shipped(type)}' WHERE b.`weenie_Class_Id` = 1007901 AND s.`type` = {type} AND s.`value` = '{oldText}'";
+
+            var code = System.Text.RegularExpressions.Regex.Replace(migration, @"/\*.*?\*/", "", System.Text.RegularExpressions.RegexOptions.Singleline);
+            var statements = System.Array.FindAll(
+                System.Array.ConvertAll(code.Split(';'), s => System.Text.RegularExpressions.Regex.Replace(s.Trim(), @"\s+", " ")),
+                s => s.Length > 0);
+
+            CollectionAssert.AreEqual(new[] { Expected(14, oldUse), Expected(16, oldLongDesc) }, statements);
+            Assert.AreNotEqual(oldUse, Shipped(14), "a second run finds nothing: the new Use is not the old one");
+            Assert.AreNotEqual(oldLongDesc, Shipped(16), "a second run finds nothing: the new LongDesc is not the old one");
         }
 
         [TestMethod]

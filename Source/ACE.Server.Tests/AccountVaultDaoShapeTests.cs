@@ -66,7 +66,7 @@ namespace ACE.Server.Tests
             "public List<AccountVault> GetAccountVaults(uint accountId)",
             "public List<AccountVaultStack> GetAccountVaultStacks(uint accountId)",
             "public List<AccountVaultGrant> GetAccountVaultGrants(uint ownerAccountId)",
-            "public List<AccountVaultGrant> GetAccountVaultGrantsForGrantee(uint granteeCharacterGuid)",
+            "public List<AccountVaultGrant> GetAccountVaultGrantsForGrantees(IReadOnlyCollection<uint> granteeCharacterGuids)",
             "public List<AccountVaultLog> GetAccountVaultLog(uint ownerAccountId, int limit)",
         };
 
@@ -77,7 +77,7 @@ namespace ACE.Server.Tests
             {
                 "GetAccountVaults", "AddAccountVault", "DeleteAccountVault",
                 "GetAccountVaultStacks", "TryAdjustAccountVaultStack", "TryAdjustAccountVaultStackBatch", "DeleteEmptyAccountVaultStacks",
-                "GetAccountVaultGrants", "GetAccountVaultGrantsForGrantee", "UpsertAccountVaultGrant", "DeleteAccountVaultGrant",
+                "GetAccountVaultGrants", "GetAccountVaultGrantsForGrantees", "UpsertAccountVaultGrants", "DeleteAccountVaultGrants",
                 "AddAccountVaultLog", "GetAccountVaultLog",
                 "GetAccountVaultClasses", "TryAdjustAccountVaultClass", "TryAdjustAccountVaultClassBatch", "TryExchangeAccountVaultClasses", "DeleteEmptyAccountVaultClasses",
             };

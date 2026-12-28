@@ -49,6 +49,14 @@ namespace ACE.Server.WorldEvents
             return id != null && rewards != null && rewards.TryGetValue(id, out var def) ? def : null;
         }
 
+        /// <summary>True when the profile is loaded with a non-empty pool, bundle or bonus list. <see cref="Open"/> refuses on exactly this test, and the quest stamp claim applies it before creating a crate (through WorldEventHooks.RewardProfileOpens).</summary>
+        public static bool ProfileOpens(string id)
+        {
+            var def = TryGetProfile(id);
+
+            return def?.Pool != null && (def.Pool.Count > 0 || (def.Bundle != null && def.Bundle.Count > 0) || (def.BonusPickGroups != null && def.BonusPickGroups.Any(g => g?.Entries != null && g.Entries.Count > 0)));
+        }
+
         /// <summary>True when the axis store (and so rewards.json) is loaded.</summary>
         public static bool ProfileStoreLoaded => WorldEventManager.Store != null;
 
@@ -75,7 +83,7 @@ namespace ACE.Server.WorldEvents
             catch (Exception ex)
             {
                 log.Error($"[WORLDEVENT] crate-open threw for {player.Name} (0x{player.Guid.Full:X8}) on crate 0x{crate.Guid.Full:X8}", ex);
-                TrySendError(player, "The Event Crate will not open.");
+                TrySendError(player, $"The {crate.Name} will not open.");
             }
 
             return true;
@@ -172,27 +180,71 @@ namespace ACE.Server.WorldEvents
             return sizes;
         }
 
+        /// <summary>
+        /// The pool roll, the fixed bundle and the bonus picks of one opening, merged: EffectiveRolls(draws, multiplier) pool picks, THEN every bundle entry once,
+        /// THEN each bonus group's whole-number draws in array order. The bundle draws from <paramref name="rng"/> only when non-empty and only AFTER the pool roll, and the
+        /// bonus groups only when present and only AFTER the bundle, so a profile without them rolls the exact stream it always did. <paramref name="bundleKeys"/> names the (wcid, itemMaxLevel, knotItem) of each bundle row AND each bonus-group row, so a caller can refuse an underpaid
+        /// bundle or present. Same-item rows from the pool and the bundle become one row (and so fewer objects); that merge draws no rng. Pure of any live world.
+        /// </summary>
+        internal static List<RolledReward> RollRows(RewardDef reward, double multiplier, Random rng, out HashSet<(uint, int?, string)> bundleKeys)
+        {
+            var rolled = WorldEventRewardRoller.Roll(reward.Pool, EffectiveRolls(reward.Draws, multiplier), rng);
+
+            bundleKeys = new HashSet<(uint, int?, string)>();
+
+            if (reward.Bundle != null && reward.Bundle.Count > 0)
+            {
+                var bundleRows = WorldEventRewardRoller.Bundle(reward.Bundle, rng);
+
+                foreach (var b in bundleRows)
+                    bundleKeys.Add((b.Wcid, b.ItemMaxLevel, b.KnotItem));
+
+                rolled = WorldEventRewardRoller.MergeRows(rolled.Concat(bundleRows));
+            }
+
+            // The bonus groups come last, in array order, so a profile without them draws the exact stream it always did. Each group is
+            // a whole-number roll (the entry's full qty whatever the player's multiplier), the same Roll the pool uses with m = count.
+            if (reward.BonusPickGroups != null)
+            {
+                foreach (var group in reward.BonusPickGroups)
+                {
+                    if (group?.Entries == null || group.Entries.Count == 0)
+                        continue;
+
+                    var bonusRows = WorldEventRewardRoller.Roll(group.Entries, Math.Max(1, group.Count), rng);
+
+                    // A bonus item is a promise like a bundle item: Open refuses the crate rather than pay without it.
+                    foreach (var b in bonusRows)
+                        bundleKeys.Add((b.Wcid, b.ItemMaxLevel, b.KnotItem));
+
+                    rolled = WorldEventRewardRoller.MergeRows(rolled.Concat(bonusRows));
+                }
+            }
+
+            return rolled;
+        }
+
         private static void Open(WorldObject crate, Player player)
         {
             var multiplier = ResolveMultiplier(crate.GetProperty(PropertyFloat.WorldEventRewardMultiplier));
             var profile = ResolveProfile(crate.GetProperty(PropertyString.WorldEventRewardProfile));
 
-            var rewards = WorldEventManager.Store?.Rewards;
-            RewardDef reward = null;
-
-            if (rewards == null || !rewards.TryGetValue(profile, out reward) || reward?.Pool == null || reward.Pool.Count == 0)
+            // the SAME test the quest stamp claim applies before it hands a crate out, so the two cannot drift
+            if (!ProfileOpens(profile))
             {
-                log.Error($"[WORLDEVENT] crate-open refused for {player.Name}: reward profile '{profile}' has no pool (store loaded={rewards != null}, profile found={reward != null})");
-                TrySendError(player, "The Event Crate will not open.");
+                log.Error($"[WORLDEVENT] crate-open refused for {player.Name}: reward profile '{profile}' has no pool or bundle (store loaded={ProfileStoreLoaded}, profile found={TryGetProfile(profile) != null})");
+                TrySendError(player, $"The {crate.Name} will not open.");
                 return;
             }
 
-            var rolled = WorldEventRewardRoller.Roll(reward.Pool, EffectiveRolls(reward.Draws, multiplier), new Random());
+            var reward = TryGetProfile(profile);
+
+            var rolled = RollRows(reward, multiplier, new Random(), out var bundleKeys);
 
             if (rolled.Count == 0)
             {
                 log.Error($"[WORLDEVENT] crate-open refused for {player.Name}: profile '{profile}' rolled nothing at mult={multiplier:0.##}");
-                TrySendError(player, "The Event Crate will not open.");
+                TrySendError(player, $"The {crate.Name} will not open.");
                 return;
             }
 
@@ -213,7 +265,17 @@ namespace ACE.Server.WorldEvents
                     {
                         log.Error($"[WORLDEVENT] crate-open refused for {player.Name}: {built.Failure}");
                         DestroyAll(items);
-                        TrySendError(player, "The Event Crate will not open.");
+                        TrySendError(player, $"The {crate.Name} will not open.");
+                        return;
+                    }
+
+                    if (built.Skipped > 0 && bundleKeys.Contains((row.Wcid, row.ItemMaxLevel, row.KnotItem)))
+                    {
+                        // A bundle or bonus-group item that cannot be built must refuse the open, never underpay (backstop: validation rejects knotItem in both).
+                        log.Error($"[WORLDEVENT] crate-open refused for {player.Name}: a bundle or bonus row (wcid {row.Wcid}) lost {built.Skipped} object(s) to a skipped stamp");
+                        DestroyAll(built.Objects);
+                        DestroyAll(items);
+                        TrySendError(player, $"The {crate.Name} will not open.");
                         return;
                     }
 
@@ -232,14 +294,14 @@ namespace ACE.Server.WorldEvents
             if (items.Count == 0)
             {
                 log.Error($"[WORLDEVENT] crate-open refused for {player.Name}: every rolled object was skipped (profile '{profile}', mult={multiplier:0.##}); the crate is kept");
-                TrySendError(player, "The Event Crate will not open.");
+                TrySendError(player, $"The {crate.Name} will not open.");
                 return;
             }
 
             if (!player.CanAddToInventory(items))
             {
                 DestroyAll(items);
-                TrySendError(player, "You need more pack space to open the Event Crate.");
+                TrySendError(player, $"You need more pack space to open the {crate.Name}.");
                 return;
             }
 
@@ -273,7 +335,7 @@ namespace ACE.Server.WorldEvents
             if (crate.UseSound > 0)
                 player.Session?.Network?.EnqueueSend(new GameMessageSound(player.Guid, crate.UseSound));
 
-            player.Session?.Network?.EnqueueSend(new GameMessageSystemChat("You break open the Event Crate.", ChatMessageType.Broadcast));
+            player.Session?.Network?.EnqueueSend(new GameMessageSystemChat($"You break open the {crate.Name}.", ChatMessageType.Broadcast));
 
             log.Info($"[WORLDEVENT] crate-open player={player.Name} mult={multiplier.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)} items={string.Join(",", rolled.Select(DescribeRow))}");
         }

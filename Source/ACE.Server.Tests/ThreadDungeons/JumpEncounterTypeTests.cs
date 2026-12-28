@@ -82,8 +82,8 @@ namespace ACE.Server.Tests.ThreadDungeons
             {
                 ("[]", "must be an object"),
                 ("{\"npcWcid\": 0}", "npcWcid"),
-                ("{\"platforms\": 6}", "7 to 9"),
-                ("{\"platforms\": 10}", "7 to 9"),
+                ("{\"platforms\": 6}", "7 to 12"),
+                ("{\"platforms\": 13}", "7 to 12"),
                 ("{\"rise\": {\"min\": 3, \"max\": 2}}", "config.rise"),
                 ("{\"rise\": {\"min\": 2, \"max\": 4}}", "not reachable"),
                 ("{\"gap\": {\"min\": 1, \"max\": 7}}", "not reachable"),
@@ -100,6 +100,56 @@ namespace ACE.Server.Tests.ThreadDungeons
             var nine = JumpEncounterType.ParseConfig(Json("{\"platforms\": 9}"), out var nineError);
             Assert.IsNull(nineError);
             Assert.AreEqual(9, nine.Platforms);
+        }
+
+        [TestMethod]
+        public void Twelve_platforms_parse_and_thirteen_refuse()
+        {
+            var twelve = JumpEncounterType.ParseConfig(Json("{\"platforms\": 12}"), out var error);
+            Assert.IsNull(error);
+            Assert.AreEqual(12, twelve.Platforms);
+            Assert.AreEqual(12, JumpConfig.MaxPlatforms);
+
+            Assert.IsNull(JumpEncounterType.ParseConfig(Json("{\"platforms\": 13}"), out error));
+            StringAssert.Contains(error, "7 to 12");
+        }
+
+        [TestMethod]
+        public void A_400_skill_row_validates_its_widest_gap()
+        {
+            const float tautGapMax = JumpTautPlacementProbeTests.TautGapMax;
+
+            Assert.IsTrue(JumpCourse.IsStepReachable(3.0f, tautGapMax, 400, 4.0f, out var why), why);
+            Assert.IsFalse(JumpCourse.IsStepReachable(3.0f, tautGapMax, 300, 4.0f, out _), "the same gap is beyond a 300 skill, so the 400 matters");
+            Assert.IsTrue(tautGapMax > 3.0f);
+
+            var taut = JumpEncounterType.ParseConfig(Json(JumpTautPlacementProbeTests.TautConfigJson), out var error);
+            Assert.IsNull(error);
+            Assert.AreEqual(400u, taut.DesignJumpSkill);
+
+            var at300 = JumpTautPlacementProbeTests.TautConfigJson.Replace("\"designJumpSkill\": 400", "\"designJumpSkill\": 300");
+            Assert.AreNotEqual(JumpTautPlacementProbeTests.TautConfigJson, at300, "the replacement took");
+            Assert.IsNull(JumpEncounterType.ParseConfig(Json(at300), out error));
+            StringAssert.Contains(error, "not reachable");
+        }
+
+        [TestMethod]
+        public void TimeSeconds_outside_15_to_300_refuses_the_row()
+        {
+            foreach (var bad in new[] { "14", "301", "0", "-5", "60.5", "\"90\"", "null" })
+            {
+                Assert.IsNull(JumpEncounterType.ParseConfig(Json("{\"timeSeconds\": " + bad + "}"), out var error), bad);
+                StringAssert.Contains(error, "timeSeconds", bad);
+            }
+
+            foreach (var good in new[] { 15L, 90L, 300L })
+            {
+                var config = JumpEncounterType.ParseConfig(Json("{\"timeSeconds\": " + good + "}"), out var error);
+                Assert.IsNull(error);
+                Assert.AreEqual(good, config.TimeSeconds);
+            }
+
+            Assert.IsNull(JumpEncounterType.ParseConfig(Json("{}"), out _).TimeSeconds, "absent stays null");
         }
 
         [TestMethod]
@@ -120,7 +170,7 @@ namespace ACE.Server.Tests.ThreadDungeons
 
             var bad = Type("jump", kind: JumpEncounterType.KindName);
             bad.Config = Json("{\"platforms\": 2}");
-            StringAssert.Contains(type.RejectPoint(bad, centre, true), "7 to 9");
+            StringAssert.Contains(type.RejectPoint(bad, centre, true), "7 to 12");
         }
 
         [TestMethod]
@@ -150,7 +200,7 @@ namespace ACE.Server.Tests.ThreadDungeons
 
                 foreach (var (config, ground, fragment) in new (string, Func<float, float, float?>, string)[]
                 {
-                    ("{\"platforms\": 2}", (x, y) => 40f, "7 to 9"),
+                    ("{\"platforms\": 2}", (x, y) => 40f, "7 to 12"),
                     ("{}", (x, y) => null, "no room for the course"),
                     ("{}", (x, y) => 40f, "did not create"),
                 })
@@ -475,8 +525,8 @@ namespace ACE.Server.Tests.ThreadDungeons
 
             Assert.AreEqual(0, diagnostics.Count, string.Join("\n", diagnostics));
 
-            var row = store.Types.Single(t => t.Kind == JumpEncounterType.KindName);
-            var shrine = store.Types.Single(t => t.Kind == ShrineEncounterType.KindName);
+            var row = store.Types.Single(t => t.Kind == JumpEncounterType.KindName && !t.Taut);
+            var shrine = store.Types.Single(t => t.Kind == ShrineEncounterType.KindName && !t.Taut);
 
             Assert.IsTrue(row.Enabled);
             Assert.AreEqual(shrine.Weight, row.Weight, "the Shrine's weight");
@@ -518,7 +568,7 @@ namespace ACE.Server.Tests.ThreadDungeons
             // The course reads the stamped value, never PropertyManager, at use time.
             var jump = PooledLootSourceText.Read("Source/ACE.Server/ThreadDungeons/JumpEncounterType.cs");
             Assert.IsFalse(jump.Contains("PropertyManager"), "JumpEncounterType reads no PropertyManager key");
-            StringAssert.Contains(jump, "ThreadDungeonRun.ClampJumpTimeSeconds(run.JumpTimeSeconds)");
+            StringAssert.Contains(jump, "ThreadDungeonRun.ClampJumpTimeSeconds(state.Config.TimeSeconds ?? run.JumpTimeSeconds)");
         }
     }
 }

@@ -1250,7 +1250,7 @@ namespace ACE.Server.Tests
                 + "                ? ACE.Server.WorldEvents.WorldEventHooks.HoldTransfusionKnights(caster) : null;"),
                 "the scan is primary-strike only (Crimson Harvest), after the scalar gates, and needs Transfusion rank 1");
 
-            Assert.AreEqual(1, CountOf(magic, "out var drainShareFraction, isSecondaryStrike);"), "the strike flag reaches GetDrainSurplusFellows");
+            Assert.AreEqual(1, CountOf(magic, "out var drainShareFraction, out var dryFighters, isSecondaryStrike);"), "the strike flag reaches GetDrainSurplusFellows");
         }
     }
 }

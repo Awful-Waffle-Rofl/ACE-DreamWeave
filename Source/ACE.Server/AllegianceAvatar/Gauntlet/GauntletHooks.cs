@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 
 using ACE.Server.Realms;
+using ACE.Server.ThreadDungeons;
 using ACE.Server.WorldEvents;
 using ACE.Server.WorldObjects;
 
@@ -21,6 +22,13 @@ namespace ACE.Server.Avatars.Gauntlet;
 /// applies (Invincible, lifestone protection). The Avatar fighter is a CombatPet with no player owner, so its own hits never
 /// resolve to a member.
 ///
+/// The same hit also carries the damage figure for the run's end-of-run totals: the amount DamageHistory recorded when a
+/// member (or their pet) hurt a Gauntlet creature, and 0 for a hit on a member or a hit that applied nothing.
+///
+/// A DoT tick is the one exception: DamageHistory records it before the creature's ward and mana barrier run, so the tick is
+/// staged (<see cref="BeginDotTick"/>), its records count as contact with no damage, and each damager's share is reported from
+/// the vital write (<see cref="OnDotTickApplied"/>).
+///
 /// HOT PATH. WorldEventHooks.OnDamageRecorded and OnCombatContact call <see cref="OnContact"/> first for every damaging hit
 /// in the server. A hit with no Gauntlet creature on either side returns after one field read on the victim and, for a
 /// player victim, a type test and one field read on a Creature attacker.
@@ -34,9 +42,10 @@ public static class GauntletHooks
     /// (Creature.P_Gauntlet) and the other resolves to a Player, and that creature's owner is an
     /// <see cref="IGauntletContactSink"/>, reports <see cref="IGauntletContactSink.OnMemberContact"/> with the creature's
     /// wave. Whether the player is actually a member is the sink's decision. Never throws: a damage hook must not abort the
-    /// damage that triggered it.
+    /// damage that triggered it. <paramref name="amount"/> is the health damage recorded for this hit, passed on only when the
+    /// member's side dealt it.
     /// </summary>
-    public static void OnContact(Creature victim, WorldObject attacker)
+    public static void OnContact(Creature victim, WorldObject attacker, uint amount = 0)
     {
         if (victim == null || attacker == null)
             return;
@@ -46,6 +55,7 @@ public static class GauntletHooks
         Player player;
         int wave;
         bool active;
+        var dealt = 0u;
 
         if (owner != null)
         {
@@ -53,6 +63,9 @@ public static class GauntletHooks
             player = WorldEventHooks.ResolveAttackingPlayer(attacker);
             wave = victim.P_GauntletWave;
             active = true;
+
+            // A staged DoT tick's records are pre-ward: contact only, the damage follows from the write (OnDotTickApplied).
+            dealt = victim.P_PendingGauntletDotTick is { IsCurrentThread: true } ? 0u : amount;
         }
         else if (victim is Player hurt && attacker is Creature source && (owner = source.P_Gauntlet) != null)
         {
@@ -72,11 +85,67 @@ public static class GauntletHooks
 
         try
         {
-            sink.OnMemberContact(player, wave, active);
+            sink.OnMemberContact(player, wave, active, dealt);
         }
         catch (Exception ex)
         {
             log.Error($"[GAUNTLET] contact hook threw for 0x{player.Guid.Full:X8} wave {wave}", ex);
+        }
+    }
+
+    /// <summary>
+    /// Stages a DoT tick on a Gauntlet creature, before EnchantmentManager.ApplyDamageTick records its credits. A no-op for
+    /// every other creature. Always pair with <see cref="EndDotTick"/> in a finally.
+    /// </summary>
+    /// <param name="damagers">Each damager, in the same order as <paramref name="rawAmounts"/>.</param>
+    internal static void BeginDotTick(Creature victim, IReadOnlyList<WorldObject> damagers, IReadOnlyList<float> rawAmounts)
+    {
+        if (victim == null || victim is Player || victim.P_Gauntlet is not IGauntletContactSink
+            || damagers == null || rawAmounts == null || damagers.Count != rawAmounts.Count)
+            return;
+
+        victim.P_PendingGauntletDotTick = new ThreadDotTick(damagers, rawAmounts, Environment.CurrentManagedThreadId);
+    }
+
+    /// <summary>Clears this thread's staged tick, whether or not the write consumed it. Another thread's is left alone.</summary>
+    internal static void EndDotTick(Creature victim)
+    {
+        if (victim?.P_PendingGauntletDotTick is { IsCurrentThread: true })
+            victim.P_PendingGauntletDotTick = null;
+    }
+
+    /// <summary>
+    /// The staged tick's vital write removed <paramref name="applied"/> health: split it over the damagers by their raw
+    /// contributions (DotTickCredits.Split, as ApplyDamageTick does) and report each member's share. Consumes the staged tick.
+    /// Never throws.
+    /// </summary>
+    internal static void OnDotTickApplied(Creature victim, int applied)
+    {
+        try
+        {
+            var tick = victim?.P_PendingGauntletDotTick;
+
+            if (tick == null || !tick.IsCurrentThread)
+                return;
+
+            victim.P_PendingGauntletDotTick = null;
+
+            if (applied <= 0 || victim.P_Gauntlet is not IGauntletContactSink sink)
+                return;
+
+            var shares = ACE.Server.Entity.DotTickCredits.Split(tick.RawAmounts, (uint)applied);
+
+            for (var i = 0; i < shares.Length; i++)
+            {
+                var player = WorldEventHooks.ResolveAttackingPlayer(tick.Damagers[i]);
+
+                if (player != null && shares[i] > 0)
+                    sink.OnMemberContact(player, victim.P_GauntletWave, true, shares[i]);
+            }
+        }
+        catch (Exception ex)
+        {
+            log.Error("[GAUNTLET] DoT tick damage threw", ex);
         }
     }
 
@@ -166,6 +235,36 @@ public static class GauntletHooks
 
     /// <summary>True for an Avatar fighter (one type test): the payout routes its share through the kit heal.</summary>
     public static bool IsAvatarFighter(Creature recipient) => recipient is GauntletAvatarFighter;
+
+    /// <summary>
+    /// A heal transfer (Infuse / Stamina / Mana to Health Other) aimed at the fighter (<see cref="GauntletAvatarFighter.IsHealTransferOnFighter"/>):
+    /// the forwarder Player_Magic and WorldObject_Magic call, so each names the fighter type once (the hook-site pins).
+    /// </summary>
+    public static bool IsHealTransferOnFighter(WorldObject target, ACE.Server.Entity.Spell spell) => GauntletAvatarFighter.IsHealTransferOnFighter(target, spell);
+
+    /// <summary>A support spell on <paramref name="target"/> (<see cref="GauntletAvatarFighter.IsSupportSpellOn"/>), for Player_Magic's death-hold refusal.</summary>
+    public static bool IsSupportSpellOn(WorldObject target, ACE.Server.Entity.Spell spell) => GauntletAvatarFighter.IsSupportSpellOn(target, spell);
+
+    /// <summary>A fighter's heal-transfer room in raw points (<see cref="GauntletAvatarFighter.HealTransferDemand"/>), 0 for anything else.</summary>
+    public static uint HealTransferDemand(Creature recipient, double now) => recipient is GauntletAvatarFighter f ? f.HealTransferDemand(now) : 0;
+
+    /// <summary>A Transfusion recipient that is a fighter whose heal budget is dry (<see cref="GauntletAvatarFighter.IsTransfusionBudgetDry"/>).</summary>
+    public static bool IsTransfusionBudgetDry(Creature recipient, uint demand) => GauntletAvatarFighter.IsTransfusionBudgetDry(recipient, demand);
+
+    /// <summary>
+    /// Pure: the Drain surplus a cast offers past the caster's own missing health, before the recipient cap: the gain bounded by
+    /// the transfer cap (0 = none), less the caster's missing health, with the Transfusion share applied as the payout applies it.
+    /// </summary>
+    public static uint OfferedDrainSurplus(uint destVitalChange, int effectiveTransferCap, uint missingDest, double shareFraction)
+    {
+        var offered = effectiveTransferCap > 0 ? Math.Min(destVitalChange, (uint)effectiveTransferCap) : destVitalChange;
+
+        return offered > missingDest ? ACE.Server.ClassAbilities.DrainSurplusDistribution.ApplyShare(offered - missingDest, shareFraction) : 0u;
+    }
+
+    /// <summary>Tells the caster a dry fighter passed a surplus over (<see cref="GauntletAvatarFighter.TryTellTransfusionBudgetDry"/>), once per cast, throttled.</summary>
+    public static bool TryTellTransfusionBudgetDry(Player caster, List<Creature> dryFighters, uint offeredSurplus, double now) =>
+        GauntletAvatarFighter.TryTellTransfusionBudgetDry(caster, dryFighters, offeredSurplus, now);
 
     /// <summary>Queues a fighter's Transfusion share through the kit heal (<see cref="GauntletAvatarFighter.TryQueueTransfusionShare"/>).</summary>
     public static bool TryQueueTransfusionShare(Player caster, Creature fighter, double raw) => GauntletAvatarFighter.TryQueueTransfusionShare(caster, fighter, raw);

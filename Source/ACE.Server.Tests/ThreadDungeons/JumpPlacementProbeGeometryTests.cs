@@ -125,7 +125,7 @@ namespace ACE.Server.Tests.ThreadDungeons
                 var point = dungeon.Points.Single(p => p.Cell == 0x10390035 && Math.Abs(p.X - 145.59f) < 0.01f && Math.Abs(p.Y - 110.39f) < 0.01f);
 
                 var text = File.ReadAllText(Path.Combine(ThreadDungeonStoreTests.FindDynamicDir(), ThreadEncounterStore.FileName));
-                var def = ThreadEncounterStore.Parse(text, null, new List<string>()).Types.Single(t => t.Kind == JumpEncounterType.KindName);
+                var def = ThreadEncounterStore.Parse(text, null, new List<string>()).Types.Single(t => t.Kind == JumpEncounterType.KindName && !t.Taut);
 
                 var spec = new DungeonGemSpec(dungeon.Id, 200, 6, "any", 11, new (string, double)[0], 0, 0);
                 var run = new ThreadDungeonRun(RunId, 0x50000001u, "Swick", 7, 0x80000099u, spec, dungeon, DateTime.UtcNow, TimeSpan.FromMinutes(180))

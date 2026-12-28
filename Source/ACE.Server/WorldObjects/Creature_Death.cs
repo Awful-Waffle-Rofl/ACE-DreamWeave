@@ -10,12 +10,14 @@ using ACE.Entity.Enum;
 using ACE.Entity.Enum.Properties;
 using ACE.Entity.Models;
 using ACE.Server.Entity;
+using ACE.Server.Entity.AccountVault;
 using ACE.Server.Entity.Actions;
 using ACE.Server.Factories;
 using ACE.Server.Managers;
 using ACE.Server.MlTreasure;
 using ACE.Server.Network.GameEvent.Events;
 using ACE.Server.Network.GameMessages.Messages;
+using ACE.Server.QuestTracker;
 
 namespace ACE.Server.WorldObjects
 {
@@ -52,6 +54,37 @@ namespace ACE.Server.WorldObjects
         }
 
         /// <summary>
+        /// The name written into a corpse's "Killed by X." LongDesc for <paramref name="killer"/> (the corpse's top
+        /// damager), already passed through <see cref="ToVtankKillerName"/>. A combat pet's kill names the pet's OWNER,
+        /// exactly as if the owner had made the kill (owner ruling 2026-11-30): RynthAi's "My Kills Only" compares the
+        /// whole killer name with the character name and has no "'s " split, so "Killed by Danie's Revenant Marksman."
+        /// was never the player's, while VTank reads a plain owner name as the player's directly. KillerId (looting
+        /// rights) was already the owner. Melee, missile and DoT kills all reach here the same way: each records the
+        /// pet itself as the attacker in DamageHistory, and DamageHistoryInfo captures its PetOwner. A pet whose owner
+        /// reference is gone (TryGetPetOwner null) keeps the pet's own name, which still reads "Owner's Pet" and which
+        /// VTank still attributes; this matches KillerId, which falls back to the pet's guid in the same case. Hunter's
+        /// Echo arrows resolve through the owner's own DamageTarget, so the owner is the attacker there already.
+        /// Null or blank when the killer has no name.
+        /// </summary>
+        public static string CorpseKillerName(DamageHistoryInfo killer)
+        {
+            if (killer == null)
+                return null;
+
+            var name = killer.Name;
+
+            if (killer.PetOwner != null)
+            {
+                var owner = killer.TryGetPetOwner();
+
+                if (owner != null && !string.IsNullOrWhiteSpace(owner.Name))
+                    name = owner.Name;
+            }
+
+            return string.IsNullOrWhiteSpace(name) ? name : ToVtankKillerName(name);
+        }
+
+        /// <summary>
         /// The authored level to use for loot gating when a spawner RAISED <see cref="WorldObject.Level"/>
         /// (null for every creature that was never raised). Per instance and never persisted, in the same style as
         /// <see cref="DefenseSkillCeilings"/>. Set only by the World Events band uplift
@@ -61,6 +94,15 @@ namespace ACE.Server.WorldObjects
         /// presetting that flag would not work.
         /// </summary>
         public int? LootGateLevel;
+
+        /// <summary>
+        /// True for a non-player ally whose hits must never take a kill's credit from the players who fought beside it (per
+        /// instance, never persisted). Its damage is recorded like any hit, so the XP shares stay honest (its own share pays
+        /// nobody), but <see cref="DamageHistory.GetTopDamager"/> passes over it whenever anyone else damaged the victim, so it
+        /// never holds a corpse's looting rights or a rare roll. Set only by the Drift Tier defense on its striking knight
+        /// (DriftDefenseRunner.PlaceKnight, defense.knightStrike).
+        /// </summary>
+        public bool NoKillCredit;
 
         /// <summary>
         /// Threads (WaffleACE): DeathTreasureOverride, when set, replaces the weenie's DeathTreasureType
@@ -79,7 +121,7 @@ namespace ACE.Server.WorldObjects
         }
 
         /// <summary>
-        /// The owner a combat pet's killing blow pays the utility on-kill weapon mods to, or null
+        /// The owner a combat pet's killing blow pays the utility on-kill weapon mods and the mule-form token kill to, or null
         /// (<see cref="ACE.Server.WeaponMods.WeaponModCombat.PetKillPaysOwner"/> owns the rule). A pet's melee
         /// (Monster_Melee), missile (ProjectileCollisionHelper, ProjectileSource = the pet) and spell
         /// (SpellProjectile, ProjectileSource = the pet) kills all record the PET as the attacker, and
@@ -88,8 +130,10 @@ namespace ACE.Server.WorldObjects
         /// pet's own weak reference, which a pet that fired and then expired may have lost to GC before the
         /// victim died (the same keying as DamageHistoryInfo.ResolvePetOwnerAsKiller). PetOwner is null for any
         /// non-pet attacker; it is tested here before TryGetPetOwner, which is itself null-safe now but never returns an owner for it.
+        /// A DoT the pet cast is the same: EnchantmentManager.ApplyDamageTick resolves the enchantment's caster (the pet) and
+        /// records it through DamageHistory.Add, so a finishing tick also captures PetOwner. Internal for the tests.
         /// </summary>
-        private Player ResolveWeaponModPetOwner(DamageHistoryInfo lastDamager)
+        internal Player ResolveWeaponModPetOwner(DamageHistoryInfo lastDamager)
         {
             if (lastDamager == null)
                 return null;
@@ -126,7 +170,7 @@ namespace ACE.Server.WorldObjects
             // weapon-mod / vessel / mule-token hooks, the three kill-task slots, the death spawn, and XP plus
             // luminance (which EarnXP then shares to fellows and passes up the allegiance) - so returning here
             // closes all of them at once. Die() reads the same predicate for the corpse and the rest.
-            if (IsRewardlessDeath(IsPuzzleAmbush))
+            if (IsRewardlessDeath(IsPuzzleAmbush, IsBattleDeathUnearned))
                 return GetDeathMessage(lastDamager, damageType, criticalHit);
 
             // Attack/Defend crystals (Docs/Pvp/ATTACK-DEFEND.md "Death"): a match objective is not a kill. It skips the killer
@@ -134,6 +178,16 @@ namespace ACE.Server.WorldObjects
             // grant below; only the death message is kept. Untagged creatures answer false and take the full path unchanged.
             if (IsBattlegroundObjectiveCorpselessDeath(BattlegroundObjective))
                 return GetDeathMessage(lastDamager, damageType, criticalHit);
+
+            // Kill progress (kill-fill vessels and mule-form tokens) is fed by neither a speed-course creature nor a
+            // Balance Trials creature (FeedsKillProgressHooks, Creature_DeathRewards.cs; P_TrialRep, Creature_Trial.cs).
+            // Read once here, ahead of both killer branches below, because the pet branch reads it too (mule tokens).
+            var feedsProgress = FeedsKillProgressHooks(P_SpeedCourseCreature || P_TrialRep != null);
+
+            // Nor does an Allegiance Gauntlet creature (P_Gauntlet, Creature_Gauntlet.cs). A separate line so the one
+            // gate read above, which the speed-course and Trials pins hold verbatim, stays as it was.
+            if (P_Gauntlet != null)
+                feedsProgress = false;
 
             // class abilities that react to landing a killing blow (e.g. Nether Bloom). The onDeathEntered
             // guard above makes this fire exactly once per death; the Player dispatch owns the shared
@@ -152,15 +206,7 @@ namespace ACE.Server.WorldObjects
                 // preconditions. THE KILLING BLOW IS THE POINT: killingPlayer comes from
                 // DamageHistory.LastDamager, not TopDamager and not the damage list, so a fellow who did
                 // more damage gets nothing. That exclusion is the mechanic. See Player_KillFillVessel.cs.
-                // A speed-course creature and a Balance Trials creature feed neither this nor the mule-form
-                // token below (FeedsKillProgressHooks, Creature_DeathRewards.cs; P_TrialRep, Creature_Trial.cs).
-                var feedsProgress = FeedsKillProgressHooks(P_SpeedCourseCreature || P_TrialRep != null);
-
-                // Nor does an Allegiance Gauntlet creature (P_Gauntlet, Creature_Gauntlet.cs). A separate line so the one
-                // gate read above, which the speed-course and Trials pins hold verbatim, stays as it was.
-                if (P_Gauntlet != null)
-                    feedsProgress = false;
-
+                // feedsProgress is the kill-progress gate read above both branches.
                 if (feedsProgress)
                     killingPlayer.ApplyKillFillVesselCreatureDeath(this);
 
@@ -168,18 +214,31 @@ namespace ACE.Server.WorldObjects
                 // mule appearance. Same once-per-death guarantee from onDeathEntered above, the same
                 // killing-blow-only rule as the vessel line just above (killingPlayer is
                 // DamageHistory.LastDamager, never TopDamager), and the Player-side method owns the
-                // shared preconditions. Matches on WeenieClassId, not CreatureType. See
-                // Player_MuleFormToken.cs.
+                // shared preconditions. Matches the attuned WeenieClassId, then a look-alike (same weenie name and CreatureType). See
+                // Player_MuleFormToken.cs. A finishing DoT tick the player owns lands here too:
+                // EnchantmentManager.ApplyDamageTick records the tick's credits in last-contribution order
+                // (DotTickCredits.GroupByLastContribution) before the write, and the class-ability and
+                // Elemental Proficiency acid ticks pass the player as TakeDamage's source.
                 if (feedsProgress)
                     killingPlayer.ApplyMuleFormTokenCreatureDeath(this);
             }
             // A combat pet's killing blow pays its OWNER the three utility on-kill weapon mods (Second Wind, Mana Well,
-            // Cleanse) and nothing else from the block above: no class abilities, no kill-fill vessel, no mule token.
-            // The else makes the two branches exclusive, so a death pays once. The owner may be ticked by another
-            // landblock group, so the effect is queued onto the owner's own action queue (Player_WeaponMods.cs,
-            // ApplyWeaponModPetKill) rather than called across threads from here.
+            // Cleanse) and the mule-form token kill (owner ruling 2026-11-28), and nothing else from the block above: no
+            // class abilities, no kill-fill vessel. A pet's melee, missile and spell kills, and a finishing DoT tick the pet
+            // cast, all record the PET as the last damager, so all of them land here. The else makes the two branches
+            // exclusive, so a death pays once even with both the owner and the pet in the damage history. The owner may be
+            // ticked by another landblock group, so each effect is queued onto the owner's own action queue
+            // (Player_WeaponMods.cs ApplyWeaponModPetKill, Player_MuleFormToken.cs ApplyMuleFormTokenCreatureDeath) rather
+            // than called across threads from here. The mule token honours the same kill-progress gate as the
+            // killing-player branch and, like ApplyWeaponModPetKill, skips an owner who is dead when the action runs.
+            // A Hunter's Echo is a CombatPet whose P_PetOwner is its summoner, so its kills resolve here too.
             else if (ResolveWeaponModPetOwner(lastDamager) is Player petOwner)
+            {
                 petOwner.EnqueueAction(new ActionEventDelegate(() => petOwner.ApplyWeaponModPetKill(this)));
+
+                if (feedsProgress)
+                    petOwner.EnqueueAction(new ActionEventDelegate(() => { if (!petOwner.IsDead) petOwner.ApplyMuleFormTokenCreatureDeath(this); }));
+            }
 
             // Summoner casters: the killing pet's OWN half of its owner's focus Second Wind and Cleanse (Shared mods), queued
             // onto the pet's own action queue, never run here on the victim's thread. A no-op for every other killer.
@@ -199,6 +258,10 @@ namespace ACE.Server.WorldObjects
                 OnDeath_HandleKillTask(KillQuest2, isPrimarySlot: false);
             if (KillQuest3 != null)
                 OnDeath_HandleKillTask(KillQuest3, isPrimarySlot: false);
+
+            // Quest Tracker kill detectors (Content/quest-guides {"kill": wcid, "need": N}). One HashSet lookup for every creature no
+            // guide names. Beside the kill-task block because it credits the same recipients (KillCreditRecipients), minus fellow_kt_killer.
+            OnDeath_QuestTrackerKill();
 
             // Death spawn (PropertyInt 9070 DeathSpawnWcid): the generic "adds on death" primitive, and the
             // mechanism behind the Bluespire rung 5 shell swap - the first form dies here and the real boss
@@ -260,7 +323,7 @@ namespace ACE.Server.WorldObjects
             // puzzle-gate ambush (WaffleACE): decided once, consumed by the corpse step and the reward-bearing
             // hooks below (see IsRewardlessDeath). The run / event / encounter hooks need back-references only
             // their own spawners set, so they are unreachable for an ambush creature and need no guard.
-            var rewardless = IsRewardlessDeath(IsPuzzleAmbush);
+            var rewardless = IsRewardlessDeath(IsPuzzleAmbush, IsBattleDeathUnearned);
 
             // wave challenge (WaffleACE): a wave-gauntlet creature reports its death to the run that spawned it,
             // which advances the gauntlet once every creature in the live wave is down. Sits after the
@@ -268,11 +331,22 @@ namespace ACE.Server.WorldObjects
             if (GetProperty(PropertyBool.WaveChallengeCreature) == true)
                 P_WaveOwner?.OnWaveCreatureDied(this);
 
+            // DPS challenge (WaffleACE): the scored target dummy reports its death to the run that spawned it, which banks
+            // the damage it had dealt by now. Without this the run reads the dummy's DamageHistory at expiry, and a dummy
+            // that died (and was destroyed) mid-window scores 0. Sits after the exactly-once dieEntered guard.
+            P_DpsChallengeOwner?.OnDpsChallengeTargetDied(this);
+
             // world events (WaffleACE): a creature a running world event spawned reports its death to that
             // run, which is what advances the objective, the alive count and the MVP ledger. Sits after the
             // exactly-once dieEntered guard for the same reason the wave hook does, and requires BOTH the
             // in-memory back-reference and the persisted stamp so a creature from a finished run is inert.
             ACE.Server.WorldEvents.WorldEventHooks.OnCreatureDied(this, lastDamager, topDamager);
+
+            // Drift pedestal window (WaffleACE): a retail death a loaded window watches (the Torment Curator) opens it, holding
+            // the retail door signal and wave 1. It sits after the exactly-once dieEntered guard and BEFORE EmoteManager.OnDeath
+            // below, so the hold exists before the death emote sends the retail BossDead signal. One lock-free set lookup for
+            // every other death; never throws.
+            ACE.Server.DriftTiers.DriftSummoner.OnCreatureDiedLive(this);
 
             // World Events pooled loot (world_events_pooled_loot_enabled): a non-boss creature of a run that latched
             // the switch leaves no corpse and banks its kill on the run, to be split among the participants and built
@@ -282,7 +356,9 @@ namespace ACE.Server.WorldObjects
             // The P_WorldEvent test first keeps the property read off every non-event death.
             var eventPooledLoot = ACE.Server.WorldEvents.WorldEventHooks.IsPooledLootDeath(this);
 
-            if (eventPooledLoot)
+            // A rewardless death (a puzzle ambush, or a Battle army creature no player damaged) banks nothing; the corpse is
+            // suppressed by `rewardless` in suppressCorpse below, so such a kill leaves neither loot nor corpse.
+            if (eventPooledLoot && !rewardless)
             {
                 try
                 {
@@ -294,6 +370,20 @@ namespace ACE.Server.WorldObjects
                     log.Error($"[WORLDEVENT] pooled bank failed for {Name} (0x{Guid}, wcid {WeenieClassId}); it leaves a normal corpse instead", ex);
                 }
             }
+
+            // World Events trash without corpses (world_events_trash_corpses_enabled, default off): a non-boss creature of a
+            // run that latched the switch OFF leaves no corpse and banks nothing, so none of its loot (rare rolls included) is
+            // ever generated: CreateCorpse is the only caller of GenerateTreasure and it is skipped via suppressCorpse below.
+            // The reward is paid at the Weave Cache claim instead (WorldEventClaimBonus). Mutually exclusive with
+            // eventPooledLoot (a corpseless run never creates a bank). The boss keeps its normal corpse.
+            var eventTrashCorpseless = ACE.Server.WorldEvents.WorldEventHooks.IsTrashCorpselessDeath(this);
+
+            // World Events orphans (owner ruling 2026-12-11: event creatures other than the boss leave NOTHING): an adopted creature
+            // (WorldEventOwned) whose back-reference is gone (killed after Finish nulled it) or never existed (npc, inert objective,
+            // generated add) cannot ask its run whether it is trash, so it is decided from the creature alone. The boss and the
+            // warlords are recorded on the creature (WorldEventBoss) and keep their corpse; a generated add of a still-open run
+            // latched corpses ON keeps its corpse too. A fourth OR-ed predicate; no bank.
+            var eventOrphan = ACE.Server.WorldEvents.WorldEventHooks.IsOrphanCorpselessDeath(this);
 
             // Threads pooled loot (Docs/Threads/POOLED-LOOT-CACHE-DESIGN.md sections 2-3): a creature of a pooled
             // run leaves no corpse and banks its loot on the run instead. Banked HERE, before the run kill hook just
@@ -320,7 +410,7 @@ namespace ACE.Server.WorldObjects
                 ReportBattlegroundObjectiveDestroyed(lastDamager);
 
             // Allegiance Gauntlet: a Gauntlet creature leaves no corpse (IsGauntletCorpselessDeath, Creature_Gauntlet.cs).
-            var suppressCorpse = pooledLoot || IsDigsiteCorpselessDeath(P_DigsiteEncounter, GetProperty(PropertyInt.MlDigsiteEncounterId)) || rewardless || eventPooledLoot || IsPinnacleCorpselessDeath(PinnacleCorpseless) || IsGauntletCorpselessDeath(P_Gauntlet != null) || objectiveDeath;
+            var suppressCorpse = pooledLoot || IsDigsiteCorpselessDeath(P_DigsiteEncounter, GetProperty(PropertyInt.MlDigsiteEncounterId)) || rewardless || eventPooledLoot || eventTrashCorpseless || eventOrphan || IsPinnacleCorpselessDeath(PinnacleCorpseless) || IsGauntletCorpselessDeath(P_Gauntlet != null) || objectiveDeath;
 
             // Guarded: a throw here (the rare roll creates a world object) must not abort Die() after dieEntered is
             // set, or the kill is never recorded and the creature is never destroyed. pooledLoot stays true, so the
@@ -506,12 +596,16 @@ namespace ACE.Server.WorldObjects
         /// <summary>
         /// Grants XP to players in damage history
         /// </summary>
+        /// <summary>A contributor's share of the kill's XP and luminance: their damage over the credited total, clamped to 1. Pure.</summary>
+        internal static float KillSharePercent(float damage, float creditedHealth) => Math.Min(damage / creditedHealth, 1.0f);
+
         public void OnDeath_GrantXP()
         {
             if (this is Player && PlayerKillerStatus == PlayerKillerStatus.PKLite)
                 return;
 
-            var totalHealth = DamageHistory.TotalHealth;
+            // Credited damage only: a NoKillCredit ally's hits (the Drift defense's striking knight) never cut a player's share.
+            var totalHealth = DamageHistory.CreditedHealth;
 
             if (totalHealth == 0)
                 return;
@@ -519,25 +613,10 @@ namespace ACE.Server.WorldObjects
             // Aggregate damage per awarded player first, so a player and their own pet(s) count as a
             // single contributor. Otherwise the owner could collect XP on their own damage slice AND
             // each pet slice; combined with an unclamped ratio that lets the owner exceed 100%.
-            var damageByPlayer = new Dictionary<Player, float>();
+            // A fighting mule is the one exception: SplitKillXp diverts its slice to the mule (PayMuleSlices below).
+            var split = SplitKillXp(DamageHistory.TotalDamage.Values);
 
-            foreach (var kvp in DamageHistory.TotalDamage)
-            {
-                var damager = kvp.Value.TryGetAttacker();
-
-                var playerDamager = damager as Player;
-
-                if (playerDamager == null && kvp.Value.PetOwner != null)
-                    playerDamager = kvp.Value.TryGetPetOwner();
-
-                if (playerDamager == null)
-                    continue;
-
-                if (damageByPlayer.TryGetValue(playerDamager, out var existing))
-                    damageByPlayer[playerDamager] = existing + kvp.Value.TotalDamage;
-                else
-                    damageByPlayer[playerDamager] = kvp.Value.TotalDamage;
-            }
+            var damageByPlayer = split.Players;
 
             foreach (var kvp in damageByPlayer)
             {
@@ -545,7 +624,7 @@ namespace ACE.Server.WorldObjects
 
                 // Clamp to 1.0 so overkill / heal-during-fight (recorded damage exceeding max health)
                 // can never award a single contributor more than 100% of the creature's XP.
-                var damagePercent = Math.Min(kvp.Value / totalHealth, 1.0f);
+                var damagePercent = KillSharePercent(kvp.Value, totalHealth);
 
                 var totalXP = (XpOverride ?? 0) * damagePercent;
 
@@ -564,6 +643,208 @@ namespace ACE.Server.WorldObjects
                 // TrialManager.OnTrialCreatureDied emits. The run's XP total comes from the grant site, not from here.
                 if (P_TrialRep != null)
                     ACE.Server.BalanceTrials.TrialHooks.OnKillAward(this, playerDamager, xpAward, lumAward);
+            }
+
+            if (split.Mules.Count > 0)
+                PayMuleSlices(split.Mules, XpOverride ?? 0, totalHealth, this is FightingMule, DamageHistory.LastDamager, (this as FightingMule)?.OwnerAccountId ?? 0, (this as FightingMule)?.P_PetOwner);
+        }
+
+        /// <summary>
+        /// One kill's damage, split by who is paid: <see cref="Players"/> is each awarded player's total (their own damage plus their plain
+        /// pets', folded in), <see cref="Mules"/> each fighting mule's slice, one per (owner, form). A mule is NEVER folded into its owner.
+        /// </summary>
+        internal readonly record struct KillXpSplit(Dictionary<Player, float> Players, List<(Player Owner, uint FormWcid, float Damage)> Mules);
+
+        /// <summary>
+        /// The pure half of OnDeath_GrantXP: who gets paid and on how much damage. A fighting mule's entry is diverted to
+        /// <see cref="KillXpSplit.Mules"/> BEFORE the pet-into-owner fold; every other entry folds exactly as it always has (a Player entry
+        /// is its own player, a pet entry folds into its live owner, anything else is paid to no one). A mule whose form cannot fight, or
+        /// whose owner is gone, is diverted and dropped: it earns nothing and does not feed its owner's slice either.
+        /// </summary>
+        internal static KillXpSplit SplitKillXp(IEnumerable<DamageHistoryInfo> entries)
+        {
+            var players = new Dictionary<Player, float>();
+            var mules = new List<(Player Owner, uint FormWcid, float Damage)>();
+
+            foreach (var info in entries)
+            {
+                // a fighting mule is paid on its own, and is never folded into its owner's slice
+                if (info.IsFightingMule)
+                {
+                    var muleOwner = info.MuleCanFight ? info.TryGetPetOwner() : null;
+
+                    if (muleOwner != null)
+                        AddMuleSlice(mules, muleOwner, info.MuleFormWcid, info.TotalDamage);
+
+                    continue;
+                }
+
+                var damager = info.TryGetAttacker();
+
+                var playerDamager = damager as Player;
+
+                if (playerDamager == null && info.PetOwner != null)
+                    playerDamager = info.TryGetPetOwner();
+
+                if (playerDamager == null)
+                    continue;
+
+                if (players.TryGetValue(playerDamager, out var existing))
+                    players[playerDamager] = existing + info.TotalDamage;
+                else
+                    players[playerDamager] = info.TotalDamage;
+            }
+
+            return new KillXpSplit(players, mules);
+        }
+
+        private static void AddMuleSlice(List<(Player Owner, uint FormWcid, float Damage)> mules, Player owner, uint formWcid, float damage)
+        {
+            for (var i = 0; i < mules.Count; i++)
+            {
+                if (ReferenceEquals(mules[i].Owner, owner) && mules[i].FormWcid == formWcid)
+                {
+                    mules[i] = (owner, formWcid, mules[i].Damage + damage);
+                    return;
+                }
+            }
+
+            mules.Add((owner, formWcid, damage));
+        }
+
+        /// <summary>
+        /// Test seam for a mule's payout: (owner, form wcid, XP, count a monster kill). Production hands the award to the OWNER's own action
+        /// queue, because the payout loop runs on the victim's landblock thread and the owner may be on another.
+        /// </summary>
+        internal static Action<Player, uint, long, bool> MuleXpPayout = (owner, formWcid, xp, monsterKill) =>
+            owner.EnqueueAction(new ACE.Server.Entity.Actions.ActionEventDelegate(() => owner.EarnMuleXp(formWcid, xp, monsterKill)));
+
+        /// <summary>
+        /// Test seam: counts one DUEL kill for (owner, form wcid). Production hands it to the OWNER's own action queue (the payout loop runs on
+        /// the victim's landblock thread), right behind the XP that <see cref="MuleXpPayout"/> queued for the same slice.
+        /// </summary>
+        internal static Action<Player, uint> MuleDuelKillPayout = (owner, formWcid) =>
+            owner.EnqueueAction(new ACE.Server.Entity.Actions.ActionEventDelegate(() => owner.RecordMuleKill(formWcid, true)));
+
+        /// <summary>
+        /// Test seam: tells a slice's owner their duel payout was withheld by the pair cooldown (<see cref="MuleCombatText.DuelRewardWithheld"/>).
+        /// Production hands the chat to the OWNER's own action queue, like the payouts.
+        /// </summary>
+        internal static Action<Player, string> MuleDuelWithheldNotice = (owner, text) =>
+            owner.EnqueueAction(new ACE.Server.Entity.Actions.ActionEventDelegate(() => owner.SendMuleChat(text)));
+
+        /// <summary>
+        /// Test seam: pays the winner's owner the Marks of the Hopeslayer for one duel kill (<see cref="Player.EarnMuleKillMarks"/>).
+        /// Production hands it to the OWNER's own action queue, like the other payouts.
+        /// </summary>
+        internal static Action<Player> MuleKillMarksPayout = owner =>
+            owner.EnqueueAction(new ACE.Server.Entity.Actions.ActionEventDelegate(() => owner.EarnMuleKillMarks()));
+
+        /// <summary>Test seam: tells the victim's owner their mule kill window began (<see cref="MuleKillText.DeathNotice"/>), on the owner's own queue.</summary>
+        internal static Action<Player, string> MuleKillProtectionNotice = (owner, text) =>
+            owner.EnqueueAction(new ACE.Server.Entity.Actions.ActionEventDelegate(() => owner.SendMuleChat(text)));
+
+        internal static void ResetMuleXpSeams()
+        {
+            MuleKillMarksPayout = owner =>
+                owner.EnqueueAction(new ACE.Server.Entity.Actions.ActionEventDelegate(() => owner.EarnMuleKillMarks()));
+
+            MuleKillProtectionNotice = (owner, text) =>
+                owner.EnqueueAction(new ACE.Server.Entity.Actions.ActionEventDelegate(() => owner.SendMuleChat(text)));
+
+            MuleKillProtection.ResetForTests();
+            MuleKillMarksLedger.ResetForTests();
+
+            MuleDuelWithheldNotice = (owner, text) =>
+                owner.EnqueueAction(new ACE.Server.Entity.Actions.ActionEventDelegate(() => owner.SendMuleChat(text)));
+
+            MuleDuelCooldown.ResetForTests();
+
+            MuleXpPayout = (owner, formWcid, xp, monsterKill) =>
+                owner.EnqueueAction(new ACE.Server.Entity.Actions.ActionEventDelegate(() => owner.EarnMuleXp(formWcid, xp, monsterKill)));
+
+            MuleDuelKillPayout = (owner, formWcid) =>
+                owner.EnqueueAction(new ACE.Server.Entity.Actions.ActionEventDelegate(() => owner.RecordMuleKill(formWcid, true)));
+        }
+
+        /// <summary>
+        /// Pays each fighting mule its damage share of the kill's XP, like a solo player: XP only, to the mule. There is no fellowship share,
+        /// allegiance pass-up, luminance or skill XP, so this never reaches EarnXP. XP is the damage share. A monster kill (the stored MonsterKills counter, no longer a /top board
+        /// since /top mule ranks level) is counted only for the mule that landed the killing blow, <paramref name="killer"/> (the victim's last damager), and never
+        /// when the victim is itself a mule (that is a duel kill, counted right here for the same mule, once, through
+        /// <see cref="MuleDuelKillPayout"/>).
+        /// </summary>
+        internal static void PayMuleSlices(List<(Player Owner, uint FormWcid, float Damage)> mules, int xpOverride, float totalHealth, bool victimIsMule, DamageHistoryInfo killer = null, uint victimAccountId = 0, Player victimOwner = null)
+        {
+            // a mule killed by ANOTHER account's mule starts the victim account's mule kill window, whether or not the pair cooldown withholds
+            // the winner's reward below (the window is about the victim, the cooldown about the winner's payout)
+            if (victimIsMule && killer != null && killer.IsFightingMule)
+            {
+                var killerAccount = killer.TryGetPetOwner()?.Account?.AccountId ?? 0;
+
+                if (killerAccount != 0 && victimAccountId != 0 && killerAccount != victimAccountId && MuleKillProtection.Length() > TimeSpan.Zero)
+                {
+                    MuleKillProtection.ArmAfterMuleDeath(victimAccountId);
+
+                    if (victimOwner != null)
+                        MuleKillProtectionNotice(victimOwner, MuleKillText.DeathNotice(MuleKillProtection.Length()));
+                }
+            }
+
+            // Duel pair cooldown (mule_duel_pair_cooldown_minutes): a duel payout between two accounts that are still on cooldown pays no XP
+            // and counts no duel kill. Every slice of a mule victim is a duel-derived XP grant, so each is checked against its OWN pair
+            // (its owner's account with the victim owner's account), and every slice that IS paid starts that pair's cooldown, the killing
+            // blow or an assist alike (a withheld slice starts nothing). Two slices of one pair in the same kill (one owner, two forms)
+            // are one payout between two accounts: the first claims, the second rides on that claim and is paid too.
+            var withheld = new TimeSpan[mules.Count];
+
+            if (victimIsMule)
+            {
+                var claimedThisKill = new HashSet<ulong>();
+
+                for (var i = 0; i < mules.Count; i++)
+                {
+                    var sliceAccount = mules[i].Owner.Account?.AccountId ?? 0;
+
+                    if (claimedThisKill.Contains(MuleDuelCooldown.KeyOf(sliceAccount, victimAccountId)))
+                        continue;
+
+                    withheld[i] = MuleDuelCooldown.TryClaim(sliceAccount, victimAccountId);
+
+                    if (withheld[i] == TimeSpan.Zero)
+                        claimedThisKill.Add(MuleDuelCooldown.KeyOf(sliceAccount, victimAccountId));
+                }
+            }
+
+            for (var index = 0; index < mules.Count; index++)
+            {
+                var slice = mules[index];
+
+                if (withheld[index] > TimeSpan.Zero)
+                {
+                    MuleDuelWithheldNotice(slice.Owner, MuleCombatText.DuelRewardWithheld(withheld[index].TotalMinutes));
+                    continue;
+                }
+
+                var damagePercent = KillSharePercent(slice.Damage, totalHealth);
+
+                var totalXP = xpOverride * damagePercent;
+
+                var landedKillingBlow = killer != null && killer.IsFightingMule && killer.MuleFormWcid == slice.FormWcid
+                    && ReferenceEquals(killer.TryGetPetOwner(), slice.Owner);
+
+                // mule_xp_multiplier scales every mule XP award (monster kills and duel payouts alike) HERE, once, before rounding. Players' own
+                // XP never passes through this method.
+                MuleXpPayout(slice.Owner, slice.FormWcid, MuleXpRate.Scale(totalXP), !victimIsMule && landedKillingBlow);
+
+                // a mule killed by ANOTHER player's mule is a duel kill, counted for the mule that landed the killing blow (and for no
+                // monster kill above). XP was paid by the same damage-share rule just now, from the victim's own XpOverride
+                // (FightingMule.ApplyLevel sets it from the curve row's KillXp). One kill, one payout: this is the only duel-kill call.
+                if (victimIsMule && landedKillingBlow)
+                {
+                    MuleDuelKillPayout(slice.Owner, slice.FormWcid);
+                    MuleKillMarksPayout(slice.Owner);
+                }
             }
         }
 
@@ -702,6 +983,44 @@ namespace ACE.Server.WorldObjects
                     if (killQuestCreatesRow || fellow.QuestManager.HasQuest(killQuest))
                         TryHandleKillTask(fellow, killQuest, killTaskCredits, cap, killQuestCreatesRow);
                 }
+            }
+        }
+
+        /// <summary>
+        /// Hands this death to every player who earned kill credit for it, for the Quest Tracker's kill detectors. Each recipient is
+        /// ticked by its own landblock group, so the write is queued onto that player's action queue with the wcid captured: neither this
+        /// creature nor a WorldObject crosses threads. A recipient whose primary guide has no kill step for this wcid is not queued.
+        /// </summary>
+        private void OnDeath_QuestTrackerKill()
+        {
+            var wcid = WeenieClassId;
+
+            if (!QuestGuideCatalog.Current.HasKillDetector(wcid))
+                return;
+
+            var damagers = new List<(Player Player, float TotalDamage)>();
+
+            foreach (var kvp in DamageHistory.TotalDamage)
+            {
+                var player = kvp.Value.TryGetAttacker() as Player;
+
+                if (player == null && kvp.Value.PetOwner != null)
+                    player = kvp.Value.TryGetPetOwner();
+
+                damagers.Add((player, kvp.Value.TotalDamage));
+            }
+
+            var recipients = KillCreditRecipients.Resolve(damagers, p => p.Fellowship?.WithinRange(p));
+            var id = (int)wcid;
+
+            foreach (var recipient in recipients)
+            {
+                var player = recipient;
+
+                if (!player.QuestTrackerWatchesKill(id))
+                    continue;
+
+                player.EnqueueAction(new ActionEventDelegate(() => player.OnQuestTrackerKill(id)));
             }
         }
 
@@ -866,14 +1185,20 @@ namespace ACE.Server.WorldObjects
         /// </summary>
         protected void CreateCorpse(DamageHistoryInfo killer, bool hadVitae = false)
         {
+            // A World Events boss, warlord, or creature of a run latched with corpses ON never takes the ground drop: its loot is
+            // meant to sit in a corpse, so it falls through to the real corpse below. The Olthoi early return stays ahead of that
+            // override, so an Olthoi kill of such a creature behaves exactly as before. Everything else is unchanged.
             if (NoCorpse)
             {
                 if (killer != null && killer.IsOlthoiPlayer) return;
 
-                var loot = GenerateTreasure(killer, null);
+                if (!ACE.Server.WorldEvents.WorldEventHooks.RequiresCorpse(this))
+                {
+                    var loot = GenerateTreasure(killer, null);
 
-                DropLootInWorld(loot, Location, Guid);
-                return;
+                    DropLootInWorld(loot, Location, Guid);
+                    return;
+                }
             }
 
             var cachedWeenie = DatabaseManager.World.GetCachedWeenie("corpse");
@@ -941,8 +1266,10 @@ namespace ACE.Server.WorldObjects
             {
                 if (!(Generator != null && Generator.Guid == killer.Guid) && Guid != killer.Guid)
                 {
-                    if (!string.IsNullOrWhiteSpace(killer.Name))
-                        killerName = ToVtankKillerName(killer.Name);
+                    var corpseKillerName = CorpseKillerName(killer);
+
+                    if (!string.IsNullOrWhiteSpace(corpseKillerName))
+                        killerName = corpseKillerName;
 
                     corpse.KillerId = killer.Guid.Full;
 
@@ -1057,7 +1384,8 @@ namespace ACE.Server.WorldObjects
                 // hook's required exclusions then come free from this position rather than from a check -
                 // the enclosing else branch is the `player == null` branch, so a player death can never reach
                 // here, and the NoCorpse early-return at the top of this method means a corpse-less creature
-                // never reaches here either.
+                // never reaches here either (the one exception is a World Events boss, warlord or corpses-ON creature whose
+                // weenie carries NoCorpse: CreateCorpse deliberately gives it a real corpse, so it can reach this hook).
                 //
                 // THIS RUNS FOR EVERY CREATURE DEATH ON EVERY LANDBLOCK, FOREVER, ON THE TICK PATH. The entire
                 // cost it adds to a kill that is NOT on Marae Lassel is the three lines below:
@@ -1143,6 +1471,15 @@ namespace ACE.Server.WorldObjects
         }
 
         /// <summary>
+        /// What a dying creature moves to its corpse from what it carries and wears: an item whose DestinationType carries <paramref name="dropFlags"/>
+        /// and that is not Bonded Destroy. GenerateTreasure's own selection, a function of the creature so a test runs it without a live world.
+        /// </summary>
+        internal static List<WorldObject> WieldedTreasureToDrop(Creature creature, DestinationType dropFlags)
+        {
+            return creature.Inventory.Values.Concat(creature.EquippedObjects.Values).Where(i => (i.DestinationType & dropFlags) != 0 && i.Bonded != BondedStatus.Destroy).ToList();
+        }
+
+        /// <summary>
         /// Transfers generated treasure from creature to corpse. Returns the items that must be placed in the
         /// world instead: every item when corpse is null, otherwise only the items a full corpse refused.
         /// </summary>
@@ -1182,12 +1519,8 @@ namespace ACE.Server.WorldObjects
             // allow server operators to configure this behavior due to errors in createlist post 16py data
             var dropFlags = PropertyManager.GetBool("creatures_drop_createlist_wield").Item ? DestinationType.WieldTreasure : DestinationType.Treasure;
 
-            var wieldedTreasure = Inventory.Values.Concat(EquippedObjects.Values).Where(i => (i.DestinationType & dropFlags) != 0);
-            foreach (var item in wieldedTreasure.ToList())
+            foreach (var item in WieldedTreasureToDrop(this, dropFlags))
             {
-                if (item.Bonded == BondedStatus.Destroy)
-                    continue;
-
                 if (TryDequipObjectWithBroadcasting(item.Guid, out var wo, out var wieldedLocation))
                     EnqueueBroadcast(new GameMessagePublicUpdateInstanceID(item, PropertyInstanceId.Wielder, ObjectGuid.Invalid));
 

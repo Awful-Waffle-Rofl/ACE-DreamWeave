@@ -105,6 +105,19 @@ namespace ACE.Server.Tests.Avatars
         }
 
         [TestMethod]
+        public void Capture_piece_copies_anim_part_rows_and_marks_them_captured()
+        {
+            var item = MakeItem();
+            item.Biota.PropertiesAnimPart = new List<PropertiesAnimPart> { new PropertiesAnimPart { Index = 0, AnimationId = 0x010012A4 } };
+
+            var piece = AvatarLookCapture.CapturePiece(item);
+
+            Assert.AreEqual(new AvatarLookObjDescRow(AvatarLookRowKind.AnimPart, 0, 0x010012A4, 0), piece.ObjDescRows.Single());
+            Assert.IsTrue(piece.AnimPartsCaptured, "a capture always sets the flag, even with no rows, so apply replaces the template's rows");
+            Assert.IsTrue(AvatarLookCapture.CapturePiece(MakeItem()).AnimPartsCaptured);
+        }
+
+        [TestMethod]
         public void Capture_piece_drops_weapon_quality_aura()
         {
             var elite = MakeItem(dids: d => d[PropertyDataId.VisualEffectScript] = Elite);

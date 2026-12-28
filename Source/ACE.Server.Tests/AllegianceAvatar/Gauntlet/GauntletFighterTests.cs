@@ -188,14 +188,15 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
         // ---- leash rule -----------------------------------------------------------------------------------------------------
 
         [TestMethod]
-        public void Leash_TargetDropped_WhenFighterOrTargetLeavesTheCircle()
+        public void Leash_TargetDropped_PastTheDropMargin_OrWhenTheFighterIsChasedOut()
         {
-            const float r = 60.0f;
+            const float leash = 60.0f, engage = 30.0f, margin = 5.0f;
 
-            Assert.IsFalse(GauntletAvatarFighter.ShouldDropTarget(10.0, 59.9, r));
-            Assert.IsFalse(GauntletAvatarFighter.ShouldDropTarget(60.0, 60.0, r), "the edge is inside");
-            Assert.IsTrue(GauntletAvatarFighter.ShouldDropTarget(60.1, 10.0, r), "the fighter chased out");
-            Assert.IsTrue(GauntletAvatarFighter.ShouldDropTarget(10.0, 60.1, r), "the target is outside");
+            Assert.IsFalse(GauntletAvatarFighter.ShouldDropTarget(10.0, 34.9, leash, engage, margin));
+            Assert.IsFalse(GauntletAvatarFighter.ShouldDropTarget(60.0, 35.0, leash, engage, margin), "both edges are inside");
+            Assert.IsTrue(GauntletAvatarFighter.ShouldDropTarget(60.1, 10.0, leash, engage, margin), "the fighter chased out");
+            Assert.IsTrue(GauntletAvatarFighter.ShouldDropTarget(10.0, 35.1, leash, engage, margin), "the target is past 35 m of the anchor");
+            Assert.AreEqual(30.0f, GauntletAvatarFighter.EngageRadius, "owner ruling 2026-12-03: mobs up to 30 m from the centre");
         }
 
         // ---- (g) death: no corpse, no loot, no player credit ----------------------------------------------------------------
@@ -286,9 +287,9 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             Assert.IsFalse(hit.IsDead);
 
             // control: an ordinary creature is untouched by the hook
-            Assert.AreEqual(100_000f, GauntletAvatarFighter.CapGauntletFighterHit(Monster(), 100_000f));
-            Assert.AreEqual(100_000f, GauntletAvatarFighter.CapGauntletFighterHit(PlayerPet(), 100_000f), "a player's combat pet is untouched");
-            Assert.AreEqual(100_000f, GauntletAvatarFighter.CapGauntletFighterHit(null, 100_000f));
+            Assert.AreEqual(100_000f, GauntletAvatarFighter.CapGauntletFighterHit(Monster(), Monster(), 100_000f));
+            Assert.AreEqual(100_000f, GauntletAvatarFighter.CapGauntletFighterHit(PlayerPet(), Monster(), 100_000f), "a player's combat pet is untouched");
+            Assert.AreEqual(100_000f, GauntletAvatarFighter.CapGauntletFighterHit(null, Monster(), 100_000f));
         }
 
         [TestMethod]
@@ -314,21 +315,21 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             "Source/ACE.Server/WorldObjects/Monster_Combat.cs",
             "public virtual uint TakeDamage(WorldObject source, DamageType damageType, float amount, bool crit = false, IncomingDamageOrigin origin = IncomingDamageOrigin.Secondary)",
             "amount = ACE.Server.WorldEvents.WorldEventHooks.ScaleHoldKnightHit(this, source, amount);",
-            "amount = " + HookType + "CapGauntletFighterHit(this, amount);",
+            "amount = " + HookType + "CapGauntletFighterHit(this, source, amount);",
             "var tryDamage = (int)Math.Round(amount);");
 
         internal static readonly HookSite ProjectileSite = new HookSite(
             "Source/ACE.Server/WorldObjects/SpellProjectile.cs",
             "public void DamageTarget(Creature target, float damage, bool critical, bool critDefended, bool overpower)",
             "damage = ACE.Server.WorldEvents.WorldEventHooks.ScaleHoldKnightHit(target, ProjectileSource, damage);",
-            "damage = " + HookType + "CapGauntletFighterHit(target, damage);",
+            "damage = " + HookType + "CapGauntletFighterHit(target, ProjectileSource, damage);",
             "if (damage != beforeHold)");
 
         internal static readonly HookSite HarmSite = new HookSite(
             "Source/ACE.Server/WorldObjects/WorldObject_Magic.cs",
             "private void HandleCastSpell_Boost(Spell spell, Creature targetCreature, bool fromProc = false)",
             "holdHarm = ACE.Server.WorldEvents.WorldEventHooks.ScaleHoldKnightHit(targetCreature, this, holdHarm);",
-            "holdHarm = " + HookType + "CapGauntletFighterHit(targetCreature, holdHarm);",
+            "holdHarm = " + HookType + "CapGauntletFighterHit(targetCreature, this, holdHarm);",
             "if (holdHarm != -tryBoost)");
 
         internal static readonly HookSite SpellTargetSite = new HookSite(
@@ -458,8 +459,8 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             Assert.IsTrue(IsInvalidTarget(player, heal, Monster()), "beneficial on a non-player creature stays refused");
 
             // the pure core
-            Assert.IsFalse(GauntletAvatarFighter.IsInvalidFighterSpell(acceptsBeneficial: true, isBeneficial: true));
-            Assert.IsTrue(GauntletAvatarFighter.IsInvalidFighterSpell(acceptsBeneficial: true, isBeneficial: false));
+            Assert.IsFalse(GauntletAvatarFighter.IsInvalidFighterSpell(acceptsBeneficial: true, isSupport: true));
+            Assert.IsTrue(GauntletAvatarFighter.IsInvalidFighterSpell(acceptsBeneficial: true, isSupport: false));
 
             // no contact credit: a beneficial cast never reaches the contact hook, and the fighter is no Gauntlet creature,
             // so even a hit recorded against it reports nothing
@@ -482,7 +483,7 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             Assert.IsTrue(GauntletAvatarFighter.IsInvalidFighterSpellTarget(unbound, heal, out var invalid), "decided by the fighter hook");
             Assert.IsTrue(invalid);
             Assert.IsFalse(GauntletAvatarFighter.IsInvalidFighterSpellTarget(Monster(), heal, out _), "any other target is decided as before");
-            Assert.IsTrue(GauntletAvatarFighter.IsInvalidFighterSpell(acceptsBeneficial: false, isBeneficial: true));
+            Assert.IsTrue(GauntletAvatarFighter.IsInvalidFighterSpell(acceptsBeneficial: false, isSupport: true));
 
             // a run that is over: the fighter refuses once the run leaves its live states, and once removed
             var h = new FighterRunHarness();
@@ -541,7 +542,7 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
         }
 
         [TestMethod]
-        public void Restamp_ClearsBuffs()
+        public void Restamp_KeepsBuffs_AcrossWaves()
         {
             var h = new FighterRunHarness();
             var run = h.Start();
@@ -576,11 +577,12 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             var hit = (int)Math.Round(50 * (t.FighterDamageBase + t.FighterDamagePerLevel * h.AvatarLevel));
             Assert.AreEqual(hit, fighter.Biota.PropertiesBodyPart.Values.Max(p => p.DVal), "the best body part hits for PerHitMedian x the damage ratio");
 
-            // Wave 1 cleared: the Intermission start restamps from wave 2's plan and clears the members' buffs.
+            // Wave 1 cleared: the Intermission start restamps from wave 2's plan; owner ruling 2026-12-16 (Discord
+            // 1582034006466367578): the members' buffs are NOT wiped, so the fighter is not left bare every wave.
             KillWave(h, run);
             Assert.AreEqual(GauntletState.Intermission, run.State, "fixture: wave 1 cleared");
-            Assert.IsFalse(HasEnchantment(fighter, 2001), "a member's buff is cleared at the Intermission restamp");
-            Assert.IsFalse(HasEnchantment(fighter, 2002));
+            Assert.IsTrue(HasEnchantment(fighter, 2001), "a member's buff survives the Intermission restamp");
+            Assert.IsTrue(HasEnchantment(fighter, 2002));
             Assert.IsTrue(HasEnchantment(fighter, 2003), "a monster's debuff stays");
             Assert.IsTrue(HasEnchantment(fighter, 2004), "an item spell (duration -1) stays");
             Assert.AreEqual(h.AvatarLevel, fighter.Level, "still the Avatar's level A at the break (the wave level is never shown)");
@@ -590,6 +592,111 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             h.Advance(t.IntermissionSeconds + 0.5);
             Assert.AreEqual(2, run.CurrentWave, "fixture: wave 2 started");
             Assert.IsTrue(HasEnchantment(fighter, 2005), "a buff cast in the break is kept when the wave starts");
+            Assert.IsTrue(HasEnchantment(fighter, 2001), "and so is the one cast before wave 1");
+        }
+
+        [TestMethod]
+        public void ApplyStamp_MaxHealthBuff_AddsOnTopOfTheStamp_AndRepeatedRestampsDoNotEatIt()
+        {
+            var fighter = Fighter(health: 1000);
+            var stamp = new GauntletFighterStamp { Level = 150, MaxHealth = 900, MinDeathSeconds = 20, BurstSeconds = 5 };
+
+            fighter.ApplyStamp(stamp, fullHealth: true);
+            Assert.AreEqual(900u, fighter.Health.MaxValue, "fixture: the stamp's maximum, no buff yet");
+
+            EnchantMaxHealth(fighter, 3001, 100);
+            Assert.AreEqual(1000u, fighter.Health.MaxValue, "fixture: the buff adds its 100 points");
+
+            // each wave's restamp: the buff stays, and the stamp is its own unbuffed maximum (the buff is not eaten)
+            for (var wave = 0; wave < 3; wave++)
+            {
+                fighter.ApplyStamp(stamp);
+                Assert.IsTrue(HasEnchantment(fighter, 3001), $"restamp {wave}: the buff is still on");
+                Assert.AreEqual(1000u, fighter.Health.MaxValue, $"restamp {wave}: stamp 900 plus the buff's 100");
+                Assert.AreEqual(900u, fighter.Health.GetMaxValue(false), $"restamp {wave}: the unbuffed maximum is the stamp");
+            }
+        }
+
+        private static readonly GauntletFighterStamp HealthStamp = new GauntletFighterStamp { Level = 150, MaxHealth = 900, MinDeathSeconds = 20, BurstSeconds = 5 };
+
+        [TestMethod]
+        public void ApplyStamp_EnduranceBuff_PresentAtTheFirstStamp_AddsOnTopAndSurvivesRestamps()
+        {
+            var fighter = Fighter(health: 1000);
+
+            // Endurance +100 raises max health by half of it through the vital formula
+            EnchantStat(fighter, 3101, EnchantmentTypeFlags.Attribute, (uint)PropertyAttribute.Endurance, 100, beneficial: true);
+            var bonus = (int)fighter.Health.MaxValue - (int)fighter.Health.GetMaxValue(false);
+            Assert.IsTrue(bonus > 0, "fixture: the Endurance buff lifts the fighter's max health");
+
+            for (var stamps = 0; stamps < 4; stamps++)
+            {
+                fighter.ApplyStamp(HealthStamp, fullHealth: stamps == 0);
+                Assert.AreEqual(900u, fighter.Health.GetMaxValue(false), $"stamp {stamps}: the unbuffed maximum is the stamp");
+                Assert.AreEqual((uint)(900 + bonus), fighter.Health.MaxValue, $"stamp {stamps}: the buff's health rides on top of the stamp");
+            }
+        }
+
+        [TestMethod]
+        public void ApplyStamp_VitalDebuff_StaysAsADebuff_AndEndsCleanly()
+        {
+            var fighter = Fighter(health: 1000);
+            fighter.ApplyStamp(HealthStamp, fullHealth: true);
+
+            var debuff = EnchantMaxHealth(fighter, 3201, -300);
+            Assert.AreEqual(600u, fighter.Health.MaxValue, "fixture: the debuff takes 300 off");
+
+            for (var wave = 0; wave < 3; wave++)
+            {
+                fighter.ApplyStamp(HealthStamp);
+                Assert.AreEqual(600u, fighter.Health.MaxValue, $"restamp {wave}: the debuff is not baked into the base");
+                Assert.AreEqual(900u, fighter.Health.GetMaxValue(false), $"restamp {wave}: the unbuffed maximum is the stamp");
+            }
+
+            RemoveEnchantment(fighter, debuff);
+            fighter.ApplyStamp(HealthStamp);
+            Assert.AreEqual(900u, fighter.Health.MaxValue, "the debuff ran out: the fighter is back at the stamp, not below it");
+        }
+
+        [TestMethod]
+        public void ApplyStamp_BuffExpiringBetweenRestamps_LeavesTheStampNotLess()
+        {
+            var fighter = Fighter(health: 1000);
+            fighter.ApplyStamp(HealthStamp, fullHealth: true);
+
+            var buff = EnchantMaxHealth(fighter, 3301, 100);
+            fighter.ApplyStamp(HealthStamp);
+            Assert.AreEqual(1000u, fighter.Health.MaxValue, "fixture: restamped with the buff on");
+
+            RemoveEnchantment(fighter, buff);
+            Assert.AreEqual(900u, fighter.Health.MaxValue, "the buff expired between restamps: the stamp's maximum, not 800");
+
+            fighter.ApplyStamp(HealthStamp);
+            Assert.AreEqual(900u, fighter.Health.MaxValue);
+            Assert.IsTrue(fighter.Health.Current <= fighter.Health.MaxValue, "the current health never sits above the new maximum");
+        }
+
+        [TestMethod]
+        public void Restamp_ThroughTheHooks_KeepsAMaxHealthBuffOnTopOfTheStartSnapshot()
+        {
+            var h = new FighterRunHarness();
+            var run = h.StartActive();
+            var fighter = h.Placed.Single();
+            var start = fighter.Health.MaxValue;
+            Assert.AreEqual(start, fighter.Health.GetMaxValue(false), "fixture: no enchantment yet");
+
+            EnchantMaxHealth(fighter, 3401, 100);
+            Assert.AreEqual(start + 100, fighter.Health.MaxValue, "fixture: the buff adds 100");
+
+            // each Intermission restamp and the next wave's start restamp, through the live hook the run calls
+            h.Hooks.Restamp(run, FighterRunHarness.DefaultPlan(2));
+            h.Drain();
+            h.Hooks.Restamp(run, FighterRunHarness.DefaultPlan(3));
+            h.Drain();
+
+            Assert.IsTrue(HasEnchantment(fighter, 3401), "the buff is still on");
+            Assert.AreEqual(start, fighter.Health.GetMaxValue(false), "the start snapshot's maximum is unchanged");
+            Assert.AreEqual(start + 100, fighter.Health.MaxValue, "the buff's 100 still rides on top after the hook restamps");
         }
 
         [TestMethod]
@@ -775,8 +882,11 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             Assert.AreEqual(second.Health.MaxValue, second.Health.Current, "at full health");
             Assert.AreEqual(run.CentrePosition.PositionX, second.Location.PositionX, "at the centre");
             Assert.AreEqual(run.Instance, second.Location.Instance, "in the run's copy");
-            Assert.IsNull(second.Anchor, "no leash in the Gauntlet: it follows its leader (owner ruling 2026-11-23)");
-            Assert.IsNotNull(second.Participants, "it is handed the run's members to choose a leader from");
+            Assert.IsNotNull(second.Anchor, "it holds the arena's centre (owner ruling 2026-12-03)");
+            Assert.AreEqual(run.CentrePosition.PositionX, second.Anchor.PositionX, "anchored at the centre");
+            Assert.AreEqual(run.CentrePosition.PositionY, second.Anchor.PositionY);
+            Assert.AreEqual(run.Instance, second.Anchor.Instance, "in the run's copy");
+            Assert.IsNotNull(second.Participants, "it is handed the run's members (the voice's leader and the taunt's side)");
             Assert.IsTrue(second.AcceptsBeneficialSpells);
         }
 
@@ -923,7 +1033,7 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             Assert.IsFalse(h.Lines.Any(l => l.StartsWith("The Avatar has fallen.")), "a removed fighter's death is never reported");
 
             h.Hooks.Respawn(run);
-            h.Hooks.Restamp(run, FighterRunHarness.DefaultPlan(2), clearBuffs: true);
+            h.Hooks.Restamp(run, FighterRunHarness.DefaultPlan(2));
             h.Drain();
             Assert.AreEqual(1, h.Placed.Count, "nothing comes back after Remove");
         }

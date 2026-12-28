@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 using ACE.Server.ThreadDungeons;
@@ -183,6 +184,117 @@ namespace ACE.Server.Tests.ThreadDungeons
 
             Assert.AreEqual(0L, row.Participants.Single().XpGained);
             Assert.AreEqual(0L, row.Participants.Single().LumGained);
+        }
+
+        // ---- Lure (dungeon_run_lure) ----
+
+        [TestMethod]
+        public void BuildRow_omits_the_lure_when_unlured()
+        {
+            var run = NewSoloRun();
+
+            var row = DungeonRunTelemetry.BuildRow(run, ThreadDungeonRunState.Active,
+                DungeonRunTelemetry.EndReasons.ClearedAndEmpty, run.StartedUtc.AddSeconds(60), charLevel: 180);
+
+            Assert.IsNull(row.Lure);
+        }
+
+        [TestMethod]
+        public void BuildRow_maps_a_honoured_lure_record()
+        {
+            var run = NewSoloRun();
+            run.Lure = new LureTag(null, false, 1008700u);
+            run.MarkLureLost(new string('x', 200));
+
+            var row = DungeonRunTelemetry.BuildRow(run, ThreadDungeonRunState.Active,
+                DungeonRunTelemetry.EndReasons.ClearedAndEmpty, run.StartedUtc.AddSeconds(60), charLevel: 180);
+
+            Assert.IsNotNull(row.Lure);
+            Assert.AreEqual(1008700u, row.Lure.LureWcid);
+            Assert.AreEqual("any", row.Lure.LureKind, "a Wayward Lure names no kind and reads 'any'");
+            Assert.IsFalse(row.Lure.Taut);
+            Assert.AreEqual("lost", row.Lure.Outcome);
+            Assert.IsNull(row.Lure.PlacedRow);
+            Assert.IsNull(row.Lure.PlacedKind);
+            Assert.IsNull(row.Lure.PlacedTaut);
+            Assert.AreEqual(160, row.Lure.Reason.Length, "reason is clipped to 160");
+            Assert.AreEqual(0, row.Lure.PrizeRollsPaid);
+            Assert.IsNull(row.Lure.RefundedNotes, "no refund was claimed on this record");
+        }
+
+        [TestMethod]
+        public void BuildRow_maps_the_placed_row_kind_and_taut_from_the_store()
+        {
+            var json = "{\"version\":1,\"types\":[{\"id\":\"shrine_taut\",\"kind\":\"shrine\",\"taut\":true,\"enabled\":true,\"weight\":0," +
+                       "\"placement\":{\"minClearance\":1,\"minEntryWalk\":0,\"minBossDist\":0,\"minSpacing\":0}}]}";
+            var diag = new List<string>();
+            var store = ThreadEncounterStore.Parse(json, null, diag);
+            var def = store.FindType("shrine_taut");
+            Assert.IsNotNull(def, "fixture store must parse the row: " + string.Join(" | ", diag));
+            Assert.IsTrue(def.Taut, "fixture row must be Taut");
+
+            var saved = ThreadEncounterPass.StoreSource;
+            try
+            {
+                ThreadEncounterPass.StoreSource = () => store;
+
+                var run = NewSoloRun();
+                run.Lure = new LureTag("shrine", true, 1008706u);
+                run.LureSlot = 0;
+                run.MarkLurePlanned(new ThreadEncounterLureOutcome(LureResult.Picked, def, 0, "ok"));
+
+                var row = DungeonRunTelemetry.BuildRow(run, ThreadDungeonRunState.Active,
+                    DungeonRunTelemetry.EndReasons.ClearedAndEmpty, run.StartedUtc.AddSeconds(60), charLevel: 180);
+
+                Assert.AreEqual("shrine", row.Lure.LureKind);
+                Assert.IsTrue(row.Lure.Taut);
+                Assert.AreEqual("lost", row.Lure.Outcome, "a pending outcome at telemetry time is written as lost");
+                Assert.IsNull(row.Lure.PlacedRow, "a planned-but-never-placed Lure has no placed row");
+                Assert.IsNull(row.Lure.PlacedKind);
+                Assert.IsNull(row.Lure.PlacedTaut);
+
+                // Positive control: once the slot's instance places, the row, kind and taut are written.
+                var point = ThreadEncounterTestFixtures.Point(0x01500100u, 0f, 0f);
+                var pick = new ThreadEncounterPick(0, def, ThreadEncounterTestFixtures.Candidate(point), 1);
+                run.MarkLurePlaced(new ThreadEncounterInstance(1, run, pick, null));
+
+                var placedRow = DungeonRunTelemetry.BuildRow(run, ThreadDungeonRunState.Active,
+                    DungeonRunTelemetry.EndReasons.ClearedAndEmpty, run.StartedUtc.AddSeconds(60), charLevel: 180);
+
+                Assert.AreEqual("placed", placedRow.Lure.Outcome);
+                Assert.AreEqual("shrine_taut", placedRow.Lure.PlacedRow);
+                Assert.AreEqual("shrine", placedRow.Lure.PlacedKind);
+                Assert.AreEqual(true, placedRow.Lure.PlacedTaut);
+            }
+            finally
+            {
+                ThreadEncounterPass.StoreSource = saved;
+            }
+        }
+
+        [TestMethod]
+        public void BuildRow_maps_a_returned_lure()
+        {
+            var run = NewSoloRun();
+            run.LureReturned = new LureTag("shrine", true, 1008706u);
+            run.LureReturnReason = "kill switch";
+
+            var row = DungeonRunTelemetry.BuildRow(run, ThreadDungeonRunState.Active,
+                DungeonRunTelemetry.EndReasons.ClearedAndEmpty, run.StartedUtc.AddSeconds(60), charLevel: 180);
+
+            Assert.AreEqual("returned", row.Lure.Outcome);
+            Assert.AreEqual(1008706u, row.Lure.LureWcid);
+            Assert.IsTrue(row.Lure.Taut);
+            Assert.AreEqual("kill switch", row.Lure.Reason);
+            Assert.IsNull(row.Lure.RefundedNotes, "a Lure returned into the pack refunds nothing");
+
+            // A returned Lure the pack refused: the bank took it, and the row says how many notes.
+            Assert.IsTrue(run.TryClaimLureRefund(8, "refunded to bank: pack full at start"));
+            var refunded = DungeonRunTelemetry.BuildRow(run, ThreadDungeonRunState.Active, "test", DateTime.UtcNow, 0);
+            Assert.AreEqual("returned", refunded.Lure.Outcome);
+            Assert.AreEqual(8, refunded.Lure.RefundedNotes);
+            StringAssert.Contains(refunded.Lure.Reason, "refunded to bank: pack full at start");
+            Assert.IsNull(row.Lure.PlacedRow);
         }
     }
 }

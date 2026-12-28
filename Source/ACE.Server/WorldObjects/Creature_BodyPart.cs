@@ -44,6 +44,11 @@ namespace ACE.Server.WorldObjects
             // get base AL / RL
             var armorVsType = Biota.Value.BaseArmor * (float)Creature.GetArmorVsType(damageType);
 
+            // a FightingMule has no gear for an impenetrability or a bane to land on, so they land on the mule itself (owner ruling
+            // 2026-12-18) and read here as one more layer over its base armor: (AL + impen) x (RL + bane), the same product a worn piece gives
+            if (Creature is FightingMule)
+                armorVsType = FightingMule.OwnArmorVsType(Creature, Biota.Value.BaseArmor, damageType, ignoreMagicArmor);
+
             // additive enchantments:
             // imperil / armor
             var enchantmentMod = ignoreMagicResist >= 1.0 ? 0 : HollowMath.ScaleInt(EnchantmentManager.GetBodyArmorMod(), ignoreMagicResist, false, null);

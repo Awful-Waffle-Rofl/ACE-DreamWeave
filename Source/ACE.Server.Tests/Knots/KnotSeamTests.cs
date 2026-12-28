@@ -612,25 +612,24 @@ namespace ACE.Server.Tests.Knots
             Assert.IsTrue(failReturn > consumeFiber && failReturn < firstWrite, "a failed consume returns before any write");
             Assert.IsTrue(use.IndexOf("if (decision.TakesFiber)", StringComparison.Ordinal) < consumeFiber, "a full Pattern never reaches the Fiber consume");
 
-            var done = src.Substring(src.IndexOf("internal static void TryCompletePattern(", StringComparison.Ordinal));
+            var done = src.Substring(src.IndexOf("internal static bool TryCompletePattern(", StringComparison.Ordinal));
             done = done.Substring(0, done.IndexOf("/// <summary>Knot double-click.", StringComparison.Ordinal));
-            var place = done.IndexOf("KnotWeaving.TryPlaceKnot(", StringComparison.Ordinal);
-            var bind = done.IndexOf("Bind(player, knot, def);", StringComparison.Ordinal);
+            var place = done.IndexOf("KnotWeaving.TryPlaceKnot(player, level, def, out var knot)", StringComparison.Ordinal);
             var consumePattern = done.IndexOf("player.TryConsumeFromInventoryWithNetworking(pattern, 1)", StringComparison.Ordinal);
             var takeBack = done.IndexOf("player.TryConsumeFromInventoryWithNetworking(knot)", StringComparison.Ordinal);
             var record = done.IndexOf("KnotTelemetry.RecordWeave(", StringComparison.Ordinal);
             var recordBind = done.IndexOf("KnotTelemetry.RecordBind(player, knot, def, pattern);", StringComparison.Ordinal);
             var completed = done.IndexOf("KnotItems.PatternCompleted(", StringComparison.Ordinal);
-            Assert.IsTrue(place >= 0 && bind > place && consumePattern > bind, "place, then bind, then consume the Pattern");
+            Assert.IsTrue(place >= 0 && consumePattern > place, "place the Knot (bound on creation), then consume the Pattern");
             Assert.IsTrue(takeBack > consumePattern, "a failed Pattern consume takes the placed Knot back");
             Assert.IsTrue(record > takeBack && recordBind > record && completed > recordBind, "telemetry and the line only on success");
             var noRoom = done.IndexOf("KnotItems.PatternNoRoom", StringComparison.Ordinal);
-            Assert.IsTrue(noRoom > place && noRoom < bind, "no room refuses before the bind");
-            StringAssert.Contains(done.Substring(noRoom, bind - noRoom), "return;", "no room must return before the bind");
+            Assert.IsTrue(noRoom > place && noRoom < consumePattern, "no room refuses before the Pattern is consumed");
+            StringAssert.Contains(done.Substring(noRoom, consumePattern - noRoom), "return false;", "no room must return before the consume");
 
-            var refused = done.IndexOf("KnotItems.KnotEncounterRefused", StringComparison.Ordinal);
+            var refused = done.IndexOf("KnotItems.KnotEncounterRefused", consumePattern, StringComparison.Ordinal);
             Assert.IsTrue(refused > consumePattern && refused < record, "the failed Pattern consume refuses before telemetry");
-            StringAssert.Contains(done.Substring(refused, record - refused), "return;", "a failed Pattern consume must return before RecordWeave");
+            StringAssert.Contains(done.Substring(refused, record - refused), "return false;", "a failed Pattern consume must return before RecordWeave");
 
             // Fiber ownership: the target must be found in the player's own pack, never the landblock or anywhere
             StringAssert.Contains(use, "SearchLocations.MyInventory)");
@@ -683,6 +682,105 @@ namespace ACE.Server.Tests.Knots
                 Assert.IsTrue(i >= 0, marker + " missing from UseGem");
                 Assert.IsTrue(i < consume, marker + " must precede the generic consume");
             }
+        }
+
+        // ---- Discord 1577751120917561465 "Knot patterns": completing a Knot left a ghost Pattern in the pack ----
+
+        private static string Between(string src, string from, string to)
+        {
+            var a = src.IndexOf(from, StringComparison.Ordinal);
+            Assert.IsTrue(a >= 0, from + " not found");
+            var b = src.IndexOf(to, a, StringComparison.Ordinal);
+            Assert.IsTrue(b > a, to + " not found after " + from);
+            return src.Substring(a, b - a);
+        }
+
+        [TestMethod]
+        public void MessageGroups_PremiseOfTheGhostPattern()
+        {
+            // NetworkSession.Update flushes the per-group bundles in ascending group order, so a UIQueue message queued in a
+            // tick reaches the client BEFORE a SmartboxQueue message queued earlier in the same tick. Constructing the
+            // messages needs a WorldObject the test project cannot build, so read the ctors (as FacetSharedItemResyncTests does).
+            StringAssert.Contains(RepoFile("Source", "ACE.Server", "Network", "GameMessages", "Messages", "GameMessageUpdateObject.cs"), "GameMessageGroup.SmartboxQueue");
+            StringAssert.Contains(RepoFile("Source", "ACE.Server", "Network", "GameMessages", "Messages", "GameMessageCreateObject.cs"), "GameMessageGroup.SmartboxQueue");
+            StringAssert.Contains(RepoFile("Source", "ACE.Server", "Network", "GameMessages", "Messages", "GameMessageInventoryRemoveObject.cs"), "GameMessageGroup.UIQueue");
+            StringAssert.Contains(RepoFile("Source", "ACE.Server", "Network", "GameMessages", "Messages", "GameMessagePublicUpdatePropertyString.cs"), "GameMessageGroup.UIQueue");
+            Assert.IsTrue((int)ACE.Server.Network.GameMessageGroup.UIQueue < (int)ACE.Server.Network.GameMessageGroup.SmartboxQueue);
+
+            var update = RepoFile("Source", "ACE.Server", "Network", "NetworkSession.cs");
+            StringAssert.Contains(update, "for (int i = 0; i < currentBundles.Length; i++)", "the session must still flush groups in ascending order");
+        }
+
+        [TestMethod]
+        public void PatternCompletion_NeverQueuesAnUpdateObjectForThePatternItConsumes()
+        {
+            var src = RepoFile("Source", "ACE.Server", "Knots", "KnotSeam.cs");
+            var use = Between(src, "public static void UsePatternOnTarget(", "private static void SendPatternRefresh(");
+
+            // No bare UpdateObject for the Pattern between the property writes and the completion: it is refreshed only
+            // through SendPatternRefresh, on the paths where the Pattern survives.
+            Assert.IsFalse(use.Contains("GameMessageUpdateObject(pattern)"), "UsePatternOnTarget must not queue the Pattern's UpdateObject directly");
+            Assert.IsFalse(use.Contains("EnqueueBroadcast"), "a pack item is never broadcast");
+
+            var complete = use.IndexOf("TryCompletePattern(player, pattern, def)", StringComparison.Ordinal);
+            var notCompleting = use.IndexOf("if (!decision.Completes)", StringComparison.Ordinal);
+            var firstRefresh = use.IndexOf("SendPatternRefresh(player, pattern)", StringComparison.Ordinal);
+            Assert.IsTrue(notCompleting > 0 && firstRefresh > notCompleting && firstRefresh < complete,
+                "the non-completing fill refreshes the Pattern before it returns");
+
+            var afterComplete = use.Substring(complete);
+            StringAssert.Contains(afterComplete, "SendPatternRefresh(player, pattern)", "a Pattern that survives the completion is refreshed");
+            StringAssert.Contains(use, "if (!TryCompletePattern(player, pattern, def) && decision.TakesFiber)", "the refresh after the completion is conditional on it NOT consuming the Pattern");
+
+            // The refresh goes to the owner alone.
+            var refresh = Between(src, "private static void SendPatternRefresh(", "internal static bool TryCompletePattern(");
+            StringAssert.Contains(refresh, "player.Session?.Network.EnqueueSend(new GameMessageUpdateObject(pattern))");
+            Assert.IsFalse(refresh.Contains("EnqueueBroadcast"));
+        }
+
+        [TestMethod]
+        public void KnotCompletion_ChecksThePatternIsInThePackBeforeAnyKnotIsCreated()
+        {
+            var src = RepoFile("Source", "ACE.Server", "Knots", "KnotSeam.cs");
+            var done = Between(src, "internal static bool TryCompletePattern(", "/// <summary>Knot double-click.");
+
+            var guard = done.IndexOf("player.FindObject(pattern.Guid.Full, Player.SearchLocations.MyInventory) == null", StringComparison.Ordinal);
+            var place = done.IndexOf("KnotWeaving.TryPlaceKnot(", StringComparison.Ordinal);
+            Assert.IsTrue(guard >= 0, "the pack check is missing");
+            Assert.IsTrue(guard < place, "the pack check must precede the Knot's creation");
+            StringAssert.Contains(done.Substring(guard, place - guard), "return false;", "a Pattern outside the pack returns before any Knot is made");
+        }
+
+        [TestMethod]
+        public void KnotBind_RefreshesTheOwnerOnly()
+        {
+            var src = RepoFile("Source", "ACE.Server", "Knots", "KnotSeam.cs");
+            var bind = Between(src, "private static void Bind(", "internal static void ApplyBinding(");
+            StringAssert.Contains(bind, "player.Session?.Network.EnqueueSend(new GameMessageUpdateObject(knot))");
+            Assert.IsFalse(bind.Contains("EnqueueBroadcast"), "a pack Knot is never broadcast");
+        }
+
+        [TestMethod]
+        public void KnotCompletion_BindsBeforePlacement_SoNoUpdateFollowsTheCreate()
+        {
+            var src = RepoFile("Source", "ACE.Server", "Knots", "KnotSeam.cs");
+            var done = Between(src, "internal static bool TryCompletePattern(", "/// <summary>Knot double-click.");
+
+            StringAssert.Contains(done, "KnotWeaving.TryPlaceKnot(player, level, def, out var knot)");
+            Assert.IsFalse(done.Contains("Bind(player, knot, def)"), "a placed Knot must not be bound with property messages and an UpdateObject queued behind its create");
+            Assert.IsFalse(done.Contains("GameMessageUpdateObject"), "no UpdateObject for the placed Knot");
+
+            var weaving = RepoFile("Source", "ACE.Server", "Knots", "KnotWeaving.cs");
+            var place = Between(weaving, "internal static bool TryPlaceKnot(", "return true;");
+            var apply = place.IndexOf("KnotSeam.ApplyBinding(knot, def)", StringComparison.Ordinal);
+            var create = place.IndexOf("player.TryCreateInInventoryWithNetworking(knot)", StringComparison.Ordinal);
+            Assert.IsTrue(apply > 0 && create > apply, "the binding is written before the Knot is created on the client");
+
+            // ApplyBinding writes state only, no network traffic.
+            var bind = Between(src, "internal static void ApplyBinding(", "private static void Say(");
+            Assert.IsFalse(bind.Contains("UpdateProperty") || bind.Contains("EnqueueSend") || bind.Contains("EnqueueBroadcast"));
+            foreach (var marker in new[] { "PropertyString.PinnacleKey", "PropertyInt.MaxStructure", "PropertyInt.Structure", "BoundKnotName" })
+                StringAssert.Contains(bind, marker);
         }
     }
 }

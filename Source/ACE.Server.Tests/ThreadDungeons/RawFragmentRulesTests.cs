@@ -1417,7 +1417,7 @@ namespace ACE.Server.Tests.ThreadDungeons
             var store = ThreadDungeonStoreTests.LoadShipped();
 
             foreach (var component in store.Attunement.Components.Values)
-                Assert.AreEqual(RawFragmentRules.SlotCounts[component.Type], component.Limit,
+                Assert.AreEqual(RawFragmentRules.BoardSlotCounts[component.Type], component.Limit,
                     $"{component.Name} ({component.Wcid}) is a '{component.Type}'");
         }
 

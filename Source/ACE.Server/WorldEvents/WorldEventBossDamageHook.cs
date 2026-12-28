@@ -44,7 +44,7 @@ namespace ACE.Server.WorldEvents
 
         /// <summary>
         /// Records one landed hit against the run's damage controller, if and only if the attacker IS this
-        /// run's named boss and the defender counts toward the scaling audience.
+        /// run's named boss (or one of a Battle's warlords) and the defender counts toward the scaling audience.
         ///
         /// The staff exclusion is the same rule the audience sampler applies
         /// (WorldEventAudienceSampler.CountsTowardAudience): an admin standing in a run to watch it must
@@ -90,13 +90,15 @@ namespace ACE.Server.WorldEvents
 
             try
             {
-                if (attacker.Guid.Full != evt.Spawner.BossGuid)
+                // The attacker is this run's boss or one of a Battle's two warlords (each has its own controller); any other creature
+                // of the run reaches none. The audience rule is checked first, so a staff defender trains nobody.
+                if (attacker.Guid.Full != evt.Spawner.BossGuid && !evt.Spawner.IsBattleBossGuid(attacker.Guid.Full))
                     return;
 
                 if (!WorldEventAudienceSampler.CountsTowardAudience(defender.Session?.AccessLevel))
                     return;
 
-                evt.OnBossHitPlayer(damageTaken, defender.Health.MaxValue, crit);
+                evt.RouteBossHit(attacker.Guid.Full, damageTaken, defender.Health.MaxValue, crit);
             }
             catch (Exception ex)
             {

@@ -3550,6 +3550,7 @@ namespace ACE.Server.Command.Handlers
 
             CreatureAttribute attr = creature.Attributes[attrType];
             attr.StartingValue = (uint)Math.Clamp(attr.StartingValue + delta, 1, 9999);
+            creature.MarkHealthFeedDirty(); // maximum health moves with attributes and nothing writes Current
 
             if (creature is Player || creature.IsDynamicThatShouldPersistToShard())
             {

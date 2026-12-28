@@ -534,6 +534,21 @@ namespace ACE.Server
             log.Info("Initializing WorldEventManager...");
             WorldEventHooks.Initialize();
 
+            // Test Your Might runs on Content/events/test-your-might/tuning.json; without this load every contest would run on the compiled defaults.
+            log.Info("Loading Test Your Might tuning...");
+            ACE.Server.TestYourMight.TestYourMightManager.LoadTuning();
+
+            // Drift Tiers: after EventManager (each tier's retailLock event is checked against the event table).
+            log.Info("Initializing DriftTierManager...");
+            ACE.Server.DriftTiers.DriftTierManager.Initialize();
+
+            // Quest Tracker guides: Content/quest-guides. A missing folder is an empty catalog.
+            log.Info("Initializing QuestGuideCatalog...");
+            ACE.Server.QuestTracker.QuestGuideCatalog.Initialize();
+
+            log.Info("Initializing QuestStampMilestones...");
+            ACE.Server.Entity.QuestStampMilestones.Initialize();
+
             log.Info("Initializing ThreadDungeonManager...");
             ACE.Server.ThreadDungeons.ThreadDungeonManager.Initialize();
 
@@ -624,8 +639,16 @@ namespace ACE.Server
                 MarketBuyOrderExpiry.Start();
                 MarketAdvertiserJob.Start();
 
+                // The web client chargen catalog: built from the loaded portal dat and the presets file, with every
+                // rejected preset logged at Error, before the API can serve it.
+                ACE.Server.WebChargen.WebClientChargenCatalog.Initialize();
+
                 log.Info("Starting MarketApiHost...");
                 ACE.Server.Managers.Market.MarketApiHost.Start(BuildMarketApiOptions());
+            }
+            else
+            {
+                log.Info("The web chargen catalog is disabled: Market.Enabled is false, so chargen presets are not loaded or validated and GET /v1/webclient/chargen is not served.");
             }
 
             if (!PropertyManager.GetBool("world_closed", false).Item)
@@ -686,6 +709,7 @@ namespace ACE.Server
                 GetAccountById = id => DatabaseManager.Authentication.GetAccountById(id),
                 AdminWebEnabled = () => PropertyManager.GetBool("admin_web_enabled").Item,
                 SuitBuilderEnabled = () => PropertyManager.GetBool("suit_builder_enabled").Item,
+                ChargenCatalogJson = ACE.Server.WebChargen.WebClientChargenCatalog.JsonForServerSettings,
                 WebLaunchEnabled = () => PropertyManager.GetBool("web_launch_enabled").Item,
                 SuitCharacterMovesEnabled = () => PropertyManager.GetBool("suit_character_moves_enabled").Item,
                 EnumerateSettings = () => PropertyManager.EnumerateWithPrefix(""),

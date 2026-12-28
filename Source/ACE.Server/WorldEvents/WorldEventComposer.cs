@@ -4,6 +4,7 @@ using System.Linq;
 
 using ACE.Common;
 using ACE.Entity;
+using ACE.Server.WorldEvents.Battle;
 using ACE.Server.WorldEvents.Defs;
 
 namespace ACE.Server.WorldEvents
@@ -137,6 +138,9 @@ namespace ACE.Server.WorldEvents
             if (request.Random)
                 return TryComposeRandom(store, catalog, request, out composition, out error, rng);
 
+            // An explicitly named boss that brings its own minion families / reward fills whichever of the two the request left blank.
+            request = ApplyBossPins(store, request);
+
             if (string.IsNullOrWhiteSpace(request.SourceId))
             {
                 error = "missing --source";
@@ -167,6 +171,14 @@ namespace ACE.Server.WorldEvents
                 return false;
             }
 
+            var elementRefusal = WorldEventElementPin.Refusal(source, request.Element);
+
+            if (elementRefusal != null)
+            {
+                error = elementRefusal;
+                return false;
+            }
+
             if (!store.Goals.TryGetValue(goalId, out var goal))
             {
                 error = Unknown("goal", goalId, store.Goals.Keys);
@@ -177,6 +189,44 @@ namespace ACE.Server.WorldEvents
             if (goal.TypeKind == GoalType.Hold && !HoldEnabled(goal))
             {
                 error = HoldOffError(goalId);
+                return false;
+            }
+
+            IReadOnlyList<BossDef> pinnedWarlords = null;
+            string pinnedRewardId = null;
+            string pinnedRewardNote = null;
+
+            // World Events Battle: two armies, one per composed family, and no boss of the run's own (the warlords are the bosses).
+            if (goal.TypeKind == GoalType.Battle)
+            {
+                if (familyIds.Count != 2)
+                {
+                    error = Objectives.WorldEventObjectiveFactory.BattleNeedsTwoFamilies(goalId);
+                    return false;
+                }
+
+                if (!string.IsNullOrWhiteSpace(request.BossId) && Normalize(request.BossId) != DefaultBossId)
+                {
+                    error = $"goal '{goalId}' brings its own warlords; it takes no --boss";
+                    return false;
+                }
+
+                if (request.WarlordIds != null)
+                {
+                    pinnedWarlords = WorldEventWarlordPin.Resolve(store.Bosses, request.WarlordIds, out error);
+
+                    if (pinnedWarlords == null)
+                        return false;
+
+                    pinnedRewardId = WorldEventWarlordPin.FillReward(pinnedWarlords, out pinnedRewardNote);
+
+                    if (!string.IsNullOrWhiteSpace(request.RewardId))
+                        pinnedRewardNote = null;
+                }
+            }
+            else if (request.WarlordIds != null)
+            {
+                error = $"--warlords pins a Battle's two warlords; goal '{goalId}' is not a Battle";
                 return false;
             }
 
@@ -199,6 +249,8 @@ namespace ACE.Server.WorldEvents
 
             if (!string.IsNullOrWhiteSpace(request.RewardId))
                 rewardId = Normalize(request.RewardId);
+            else if (pinnedRewardId != null)
+                rewardId = pinnedRewardId;
             else if (store.Rewards.ContainsKey(DefaultRewardId))
                 rewardId = DefaultRewardId;
             else
@@ -258,8 +310,67 @@ namespace ACE.Server.WorldEvents
                     return false;
             }
 
-            composition = new WorldEventComposition(source, families, boss, goal, reward, anchor, anchorPosition, store);
+            // World Events Battle: each army's warlord is a named world-event boss, drawn once here (so the start log and the run agree).
+            IReadOnlyList<BossDef> warlords = null;
+
+            if (goal.TypeKind == GoalType.Battle && pinnedWarlords != null)
+                warlords = pinnedWarlords;
+            else if (goal.TypeKind == GoalType.Battle)
+            {
+                var named = store.Bosses.Values.Where(b => b != null && b.Kind == BossKind.Named).OrderBy(b => b.Id, StringComparer.Ordinal).ToList();
+
+                warlords = WorldEventBattleWarlords.Pick(named, store.KinOf(familyIds[0]), store.KinOf(familyIds[1]), store.KinOf,
+                    rng ?? new Random(ThreadSafeRandom.Next(0, int.MaxValue - 1)));
+
+                if (warlords == null)
+                {
+                    error = WorldEventBattleWarlords.NeedsTwoBossesError(goalId);
+                    return false;
+                }
+            }
+
+            composition = new WorldEventComposition(source, families, boss, goal, reward, anchor, anchorPosition, store, warlords);
+
+            if (pinnedWarlords != null)
+            {
+                composition.WarlordsPinned = true;
+                composition.WarlordRewardNote = pinnedRewardNote;
+            }
+
             return true;
+        }
+
+        /// <summary>
+        /// The request with an explicitly named boss's own pins filled in: its <see cref="BossDef.MinionFamilyIds"/> when the request
+        /// pinned no families, and its <see cref="BossDef.RewardId"/> when the request pinned no reward. Anything the request already
+        /// pinned wins, as does "auto" / "none" / "family_champion" / an unknown id (nothing to fill from; the ordinary refusal
+        /// follows). Returns <paramref name="request"/> itself when nothing changes; otherwise a copy, never a write to the caller's.
+        /// </summary>
+        internal static WorldEventRequest ApplyBossPins(WorldEventAxisStore store, WorldEventRequest request)
+        {
+            if (store == null || request == null || string.IsNullOrWhiteSpace(request.BossId))
+                return request;
+
+            if (!store.Bosses.TryGetValue(Normalize(request.BossId), out var boss) || boss == null || boss.Kind != BossKind.Named)
+                return request;
+
+            var fillFamilies = (request.FamilyIds == null || request.FamilyIds.Count == 0)
+                && boss.MinionFamilyIds != null && boss.MinionFamilyIds.Count > 0;
+
+            var fillReward = string.IsNullOrWhiteSpace(request.RewardId) && !string.IsNullOrWhiteSpace(boss.RewardId);
+
+            if (!fillFamilies && !fillReward)
+                return request;
+
+            var copy = request.Copy();
+
+            if (fillFamilies)
+                copy.FamilyIds = new List<string>(boss.MinionFamilyIds);
+
+            if (fillReward)
+                copy.RewardId = boss.RewardId;
+
+            return copy;
         }
 
         /// <summary>
@@ -398,6 +509,10 @@ namespace ACE.Server.WorldEvents
             WorldEventComposition composition;
             string error;
 
+            // A named boss pinned on a random request brings its own minions and reward too: the families it names become the
+            // PINNED families (so no pair is rolled over them) and the reward rides every attempt through ClonePinned.
+            request = ApplyBossPins(store, request);
+
             rng = rng ?? new Random(ThreadSafeRandom.Next(0, int.MaxValue - 1));
 
             var requestedSource = string.IsNullOrWhiteSpace(request.SourceId) ? null : Normalize(request.SourceId);
@@ -409,6 +524,25 @@ namespace ACE.Server.WorldEvents
                 .ToList();
 
             var pairs = RandomCandidatePairs(store, request, requestedSource, requestedGoal);
+
+            // --warlords is Battle-only: a pinned goal that is not a Battle is refused, and an unpinned goal narrows the roll to the
+            // Battle goals (the roll "resolves to" a Battle or nothing).
+            if (request.WarlordIds != null)
+            {
+                if (requestedGoal != null && !IsBattleGoal(store, requestedGoal))
+                {
+                    yield return new RandomComposeStep(null, $"--warlords pins a Battle's two warlords; goal '{requestedGoal}' is not a Battle");
+                    yield break;
+                }
+
+                pairs = pairs.Where(p => IsBattleGoal(store, p.goalId)).ToList();
+
+                if (pairs.Count == 0)
+                {
+                    yield return new RandomComposeStep(null, "--warlords pins a Battle's two warlords; no Battle goal is available to roll (pin --goal battle)");
+                    yield break;
+                }
+            }
 
             // Weighted draw (TECH-DESIGN 5.3): replaces the old uniform shuffle of the (source, goal) list. The list
             // comes back in draw order with every weight-0 pair removed, so "first pair that composes wins" holds.
@@ -429,20 +563,56 @@ namespace ACE.Server.WorldEvents
 
             List<List<string>> familyCandidates;
 
+            // Battle armies. A (source, goal) pair whose goal is a Battle needs a different kind of family pair from every other
+            // goal: both armies at the level floor, different kin, no degrade ladder (CandidateBattlePairs). That holds whether
+            // the goal was pinned or the unpinned draw landed on it, so the Battle candidates are listed whenever any drawn pair
+            // is a Battle and are used for exactly those pairs; every other pair keeps the ordinary candidates.
+            var goalPinnedBattle = requestedGoal != null && store.Goals.TryGetValue(requestedGoal, out var pinnedGoal)
+                && pinnedGoal.TypeKind == GoalType.Battle;
+
+            List<List<string>> battleCandidates = null;
+
+            if (pinnedFamilies.Count == 0 && (goalPinnedBattle || pairs.Any(p => IsBattleGoal(store, p.goalId))))
+            {
+                battleCandidates = WorldEventFamilyPairing.CandidateBattlePairs(catalog, floorLevel, store.KinOf, id => IsManualOnlyFamily(store, id))
+                    .Select(p => new List<string> { p.a, p.b })
+                    .ToList();
+
+                if (battleCandidates.Count == 0)
+                {
+                    // No valid Battle pair: refused when the Battle is all there is (a pinned goal, or a source that only hosts it),
+                    // otherwise the Battle pairs just drop out of the draw and the roll falls through to the pairs that remain.
+                    pairs = pairs.Where(p => !IsBattleGoal(store, p.goalId)).ToList();
+
+                    if (pairs.Count == 0)
+                    {
+                        yield return new RandomComposeStep(null, WorldEventFamilyPairing.BattleNoPairError(floorLevel));
+                        yield break;
+                    }
+                }
+            }
+
             if (pinnedFamilies.Count > 0)
             {
                 // Pinned verbatim: exactly what the admin asked for, one candidate, no constraint check and
                 // no rolled partner. A duplicate or a third id is still refused, by TryCompose.
                 familyCandidates = new List<List<string>> { pinnedFamilies };
             }
+            else if (goalPinnedBattle)
+            {
+                // Every pair is a Battle (the goal is pinned), so the Battle candidates ARE the candidates.
+                tier = WorldEventFamilyPairing.PairTier.FloorOnly;
+                familyCandidates = battleCandidates;
+            }
             else
             {
-                familyCandidates = WorldEventFamilyPairing.CandidatePairs(catalog, floorLevel, out tier)
+                familyCandidates = WorldEventFamilyPairing.CandidatePairs(catalog, floorLevel, out tier, id => IsManualOnlyFamily(store, id))
                     .Select(p => p.b == null ? new List<string> { p.a } : new List<string> { p.a, p.b })
                     .ToList();
             }
 
-            if (pairs.Count == 0 || familyCandidates.Count == 0)
+            // Nothing to cross: no (source, goal) pair, or no family candidate at all (ordinary or Battle).
+            if (pairs.Count == 0 || (familyCandidates.Count == 0 && (battleCandidates == null || battleCandidates.Count == 0)))
             {
                 if (familyCandidates.Count == 0 && pinnedFamilies.Count == 0)
                 {
@@ -486,53 +656,105 @@ namespace ACE.Server.WorldEvents
             // ResolveMaxAttempts).
             var tried = familyCandidates.Take(MaxPairsTried).ToList();
 
+            // The Battle candidates are shuffled lazily, on the first drawn Battle pair, so a roll that never reaches a Battle
+            // consumes the same rng stream it always did. When the goal is pinned they are the same list as `tried`.
+            List<List<string>> battleTried = goalPinnedBattle ? tried : null;
+            var battleTriedCount = battleCandidates == null ? 0 : Math.Min(battleCandidates.Count, MaxPairsTried);
+
             string lastError = null;
             var attempts = 0;
 
-            var maxAttempts = ResolveMaxAttempts(tried.Count, pairs.Count);
+            var maxAttempts = ResolveMaxAttempts(Math.Max(tried.Count, battleTriedCount), pairs.Count);
 
-            foreach (var combo in tried.SelectMany(f => pairs.Select(p => (p.sourceId, p.goalId, familyIds: f))))
+            for (var familyIndex = 0; familyIndex < Math.Max(tried.Count, battleTriedCount) && attempts < maxAttempts; familyIndex++)
             {
-                if (attempts >= maxAttempts)
-                    break;
-
-                attempts++;
-
-                string bossId;
-
-                if (!string.IsNullOrWhiteSpace(request.BossId))
-                    bossId = request.BossId;
-                else if (store.Goals.TryGetValue(combo.goalId, out var goalDef) && goalDef.TypeKind == GoalType.KillBoss)
-                    bossId = AutoBossId;
-                else if (goalDef != null && goalDef.TypeKind == GoalType.Hold)
-                    // A Hold run brings its own finale boss; a rolled family champion would also arm the base champion
-                    // tick, whose placement grace can end the run as SuccessBossAbsent. Same as a pinned Hold start.
-                    bossId = DefaultBossId;
-                else
-                    bossId = rng.Next(2) == 0 ? DefaultBossId : "family_champion";
-
-                var attemptRequest = ClonePinned(request, combo.sourceId, combo.familyIds, combo.goalId, bossId);
-
-                if (TryCompose(store, catalog, attemptRequest, out composition, out error, rng))
+                foreach (var pair in pairs)
                 {
-                    // Only a ROLLED pair has a tier worth reporting; a pinned --family bypassed the rule
-                    // entirely, so it leaves these null and WorldEventManager logs no pairing line.
-                    if (pinnedFamilies.Count == 0)
+                    if (attempts >= maxAttempts)
+                        break;
+
+                    var isBattle = battleCandidates != null && IsBattleGoal(store, pair.goalId);
+
+                    List<string> familyIds;
+
+                    if (isBattle)
                     {
-                        composition.PairingTier = tier;
-                        composition.PairingFloorLevel = floorLevel;
+                        if (battleTried == null)
+                        {
+                            var shuffled = battleCandidates.ToList();
+                            Shuffle(shuffled, rng);
+                            battleTried = shuffled.Take(MaxPairsTried).ToList();
+                        }
+
+                        if (familyIndex >= battleTried.Count)
+                            continue;
+
+                        familyIds = battleTried[familyIndex];
+                    }
+                    else
+                    {
+                        if (familyIndex >= tried.Count)
+                            continue;
+
+                        familyIds = tried[familyIndex];
                     }
 
-                    yield return new RandomComposeStep(composition, null);
-                    continue;
-                }
+                    attempts++;
 
-                lastError = error;
+                    string bossId;
+
+                    if (!string.IsNullOrWhiteSpace(request.BossId))
+                        bossId = request.BossId;
+                    else if (store.Goals.TryGetValue(pair.goalId, out var goalDef) && goalDef.TypeKind == GoalType.KillBoss)
+                        bossId = AutoBossId;
+                    else if (goalDef != null && (goalDef.TypeKind == GoalType.Hold || goalDef.TypeKind == GoalType.Battle))
+                        // A Hold run brings its own finale boss; a rolled family champion would also arm the base champion
+                        // tick, whose placement grace can end the run as SuccessBossAbsent. Same as a pinned Hold start.
+                        bossId = DefaultBossId;
+                    else
+                        bossId = rng.Next(2) == 0 ? DefaultBossId : "family_champion";
+
+                    var attemptRequest = ClonePinned(request, pair.sourceId, familyIds, pair.goalId, bossId);
+
+                    if (TryCompose(store, catalog, attemptRequest, out composition, out error, rng))
+                    {
+                        // Only a ROLLED pair has a tier worth reporting; a pinned --family bypassed the rule
+                        // entirely, so it leaves these null and WorldEventManager logs no pairing line.
+                        if (pinnedFamilies.Count == 0)
+                        {
+                            composition.PairingTier = isBattle ? WorldEventFamilyPairing.PairTier.FloorOnly : tier;
+                            composition.PairingFloorLevel = floorLevel;
+                        }
+
+                        yield return new RandomComposeStep(composition, null);
+                        continue;
+                    }
+
+                    lastError = error;
+                }
             }
 
             yield return new RandomComposeStep(null, lastError != null
                 ? $"{lastError}; no compatible source/family/goal combination was found"
                 : "no compatible source/family/goal combination was found");
+        }
+
+        /// <summary>True when <paramref name="goalId"/> names a loaded Battle goal.</summary>
+        private static bool IsBattleGoal(WorldEventAxisStore store, string goalId) =>
+            store.Goals.TryGetValue(goalId, out var goal) && goal.TypeKind == GoalType.Battle;
+
+        /// <summary>True when families.json marks the family manual-only (FamilyDef.ManualOnly), or a manual-only boss lists it in minionFamilyIds: random draws skip it, pins do not.</summary>
+        internal static bool IsManualOnlyFamily(WorldEventAxisStore store, string familyId)
+        {
+            if (store == null || familyId == null)
+                return false;
+
+            if (store.Families.TryGetValue(familyId, out var def) && def != null && def.ManualOnly)
+                return true;
+
+            // Fail closed: a family a manual-only boss fields as its minions is manual-only too, so the guarantee holds even when
+            // the families.json entry (or the whole file) failed to load and the flag is gone.
+            return store.Bosses.Values.Any(b => b != null && b.ManualOnly && b.MinionFamilyIds != null && b.MinionFamilyIds.Contains(familyId));
         }
 
         /// <summary>
@@ -562,6 +784,10 @@ namespace ACE.Server.WorldEvents
                 if (!string.IsNullOrWhiteSpace(request.AnchorId)
                     && store.Anchors.TryGetValue(Normalize(request.AnchorId), out var namedAnchor)
                     && !WorldEventAnchorRules.Hosts(namedAnchor, source))
+                    continue;
+
+                // --element: a roll only crosses the sources that can host the pinned element.
+                if (!WorldEventElementPin.Hosts(source, request.Element))
                     continue;
 
                 // An unrestricted in-game roll skips a source that opts out (envoy_muster: its only goal is ambush's too).
@@ -677,7 +903,9 @@ namespace ACE.Server.WorldEvents
                 MinDurationSeconds = request.MinDurationSeconds,
                 AbandonAfterSeconds = request.AbandonAfterSeconds,
                 WipeGraceSeconds = request.WipeGraceSeconds,
-                TeaserLeadSeconds = request.TeaserLeadSeconds
+                TeaserLeadSeconds = request.TeaserLeadSeconds,
+                Element = request.Element,
+                WarlordIds = request.WarlordIds == null ? null : new List<string>(request.WarlordIds)
             };
         }
 
@@ -803,14 +1031,17 @@ namespace ACE.Server.WorldEvents
             bossId = null;
             error = null;
 
+            // A manualOnly boss is never an automatic pick, in the family-bound pool or the all-named fallback alike.
             var named = store.Bosses.Values
-                .Where(b => b.Kind == BossKind.Named)
+                .Where(b => b.Kind == BossKind.Named && !b.ManualOnly)
                 .OrderBy(b => b.Id, StringComparer.Ordinal)
                 .ToList();
 
             if (named.Count == 0)
             {
-                error = "boss 'auto' needs at least one named boss in bosses.json";
+                error = store.Bosses.Values.Any(b => b.Kind == BossKind.Named)
+                    ? "boss 'auto' needs at least one named boss in bosses.json that is not manualOnly"
+                    : "boss 'auto' needs at least one named boss in bosses.json";
                 return false;
             }
 
@@ -824,6 +1055,17 @@ namespace ACE.Server.WorldEvents
 
             bossId = pool[rng.Next(pool.Count)].Id;
             return true;
+        }
+
+        /// <summary>
+        /// Whether a family id resolves at all: in families.json (or a species table) OR in the weenie-scan catalog. The ONE lookup
+        /// <see cref="TryResolveFamily"/> refuses on, and the one WorldEventManager checks a boss's minionFamilyIds with at load, so the
+        /// load-time warning and the start-time refusal cannot disagree.
+        /// </summary>
+        internal static bool FamilyKnown(WorldEventAxisStore store, WorldEventCatalog catalog, string familyId)
+        {
+            return store != null && familyId != null
+                && (store.Families.ContainsKey(familyId) || (catalog != null && catalog.Families.ContainsKey(familyId)));
         }
 
         /// <summary>
@@ -843,7 +1085,7 @@ namespace ACE.Server.WorldEvents
             IReadOnlyList<FamilyMember> members = null;
             var inCatalog = catalog != null && catalog.Families.TryGetValue(familyId, out members);
 
-            if (!inStore && !inCatalog)
+            if (!FamilyKnown(store, catalog, familyId))
             {
                 var known = store.Families.Keys.AsEnumerable();
 

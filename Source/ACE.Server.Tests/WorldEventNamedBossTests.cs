@@ -52,7 +52,7 @@ namespace ACE.Server.Tests
             return File.ReadAllText(Path.Combine(dir, "bosses.json"));
         }
 
-        /// <summary>The ten bosses in BOSS-STANDARD.md section 4 order, with their reserved wcids.</summary>
+        /// <summary>The ten bosses in BOSS-STANDARD.md section 4 order, with their reserved wcids, then the manual-only Christmas bosses (2026-12-20).</summary>
         private static readonly (string id, uint wcid, string displayName)[] ShippedBosses =
         {
             ("vhaleth", 1002619u, "Vhaleth, Matron of the Black Clutch"),
@@ -64,7 +64,9 @@ namespace ACE.Server.Tests
             ("ghurrak", 1002625u, "Ghurrak Bonehide"),
             ("black_draught", 1002626u, "The Black Draught"),
             ("violet_wake", 1002627u, "The Violet Wake"),
-            ("blackwing_eclipse", 1002628u, "The Blackwing Eclipse")
+            ("blackwing_eclipse", 1002628u, "The Blackwing Eclipse"),
+            ("gladwick_glumwick", 1009250u, "Gladwick and Glumwick"),
+            ("sclavus_claws", 1009273u, "Sclavus Claws")
         };
 
         /// <summary>
@@ -83,18 +85,20 @@ namespace ACE.Server.Tests
             ["ghurrak"] = "tusker",
             ["black_draught"] = "sleech",
             ["violet_wake"] = "remoran",
-            ["blackwing_eclipse"] = "margul"
+            ["blackwing_eclipse"] = "margul",
+            ["gladwick_glumwick"] = "snowman",
+            ["sclavus_claws"] = "sclavus"
         };
 
         [TestMethod]
-        public void ShippedBossesJson_ParsesCleanly_TenNamedBossesPlusTheTwoBuiltIns()
+        public void ShippedBossesJson_ParsesCleanly_TwelveNamedBossesPlusTheTwoBuiltIns()
         {
-            var store = WorldEventAxisStore.Parse(null, null, null, null, null, ReadShippedBosses());
+            var store = ParseShippedBosses();
 
             CollectionAssert.AreEqual(Array.Empty<string>(), store.Diagnostics.ToArray(),
                 "the shipped bosses.json must validate clean");
 
-            Assert.AreEqual(12, store.Bosses.Count, "two built-ins plus ten named bosses");
+            Assert.AreEqual(14, store.Bosses.Count, "two built-ins plus ten named bosses plus the two manual-only Christmas bosses");
 
             Assert.AreEqual(BossKind.None, store.Bosses["none"].Kind);
             Assert.AreEqual(BossKind.FamilyChampion, store.Bosses["family_champion"].Kind);
@@ -349,6 +353,17 @@ namespace ACE.Server.Tests
         }
 
         // ---- (d) the boss-to-family auto-pick binding ------------------------------------------------------------
+
+        /// <summary>
+        /// The shipped bosses.json parsed with the shipped families.json and rewards.json, because the store drops a boss whose
+        /// minionFamilyIds or rewardId points at nothing (the manual-only Christmas boss names two families and a reward).
+        /// </summary>
+        private static WorldEventAxisStore ParseShippedBosses()
+        {
+            var (_, families, _, rewards, _) = ReadShippedAxes();
+
+            return WorldEventAxisStore.Parse(null, families, null, rewards, null, ReadShippedBosses());
+        }
 
         private static (string sources, string families, string goals, string rewards, string anchors) ReadShippedAxes()
         {
@@ -987,7 +1002,8 @@ namespace ACE.Server.Tests
         /// </summary>
         private static WorldEvent BossRun(Func<double> clock, Func<AudienceEstimate> audience,
             List<(uint Wcid, double Mult)> spawns, BossDef boss = null, Func<bool> placementSucceeds = null,
-            Func<bool> throughputFlag = null, GoalDef goal = null, int? maxDurationSeconds = 100000)
+            Func<bool> throughputFlag = null, GoalDef goal = null, int? maxDurationSeconds = 100000,
+            int minDurationSeconds = TestMinDuration, IWorldEventObjective objective = null)
         {
             var composition = new WorldEventComposition(WaveTheme(),
                 new[] { Family(new FamilyMember { Wcid = 1002604, Name = "Drone", Level = 100, Role = 0 }) },
@@ -1023,13 +1039,13 @@ namespace ACE.Server.Tests
                 GoalId = "kill_boss",
                 AnnounceLeadSeconds = 0,
                 MaxDurationSeconds = maxDurationSeconds,
-                MinDurationSeconds = TestMinDuration,
+                MinDurationSeconds = minDurationSeconds,
                 AbandonAfterSeconds = 100000,
                 WipeGraceSeconds = 100000,
                 Invoker = "test"
             };
 
-            return new WorldEvent(1, composition, request, new OpenObjective(), audience, clock,
+            return new WorldEvent(1, composition, request, objective ?? new OpenObjective(), audience, clock,
                 null, (wcid, mult) =>
                 {
                     spawns.Add((wcid, mult));
@@ -1073,6 +1089,105 @@ namespace ACE.Server.Tests
             }
 
             Assert.AreEqual(1, spawns.Count, "and exactly once, however many ticks follow");
+        }
+
+        private sealed class CompletableObjective : IWorldEventObjective
+        {
+            public bool Complete;
+
+            public void OnCreatureDied(Creature creature, ACE.Server.Entity.DamageHistoryInfo lastDamager,
+                ACE.Server.Entity.DamageHistoryInfo topDamager)
+            {
+            }
+
+            public void Tick(double now)
+            {
+            }
+
+            public bool IsComplete => Complete;
+
+            public string ProgressText => "test";
+
+            public WorldEventMvp Mvp() => WorldEventMvp.None;
+        }
+
+        private static GoalDef KillCountGoal() => new GoalDef
+        {
+            Id = "kill_count",
+            DisplayName = "Clear the field",
+            Type = "KillCount",
+            TypeKind = GoalType.KillCount,
+            MvpRule = "killingBlowAndTopDamage",
+            RuleKind = MvpRule.KillingBlowAndTopDamage,
+            ProgressTemplate = "{remaining} remain."
+        };
+
+        /// <summary>
+        /// 2026-12-12 decoupling: the default minimum duration is 0 (a run ends the tick its objective completes) but the champion keeps
+        /// its 300 s arrival, because it reads <see cref="WorldEvent.PacingSeconds"/>, not the minimum. Expected values are the
+        /// origin/master behaviour (TestMinDuration = 300 was the default there).
+        /// </summary>
+        [TestMethod]
+        public void DefaultRun_ChampionStillArrivesAt300s_WhileTheMinimumDurationIsZero()
+        {
+            var now = T0;
+            var spawns = new List<(uint Wcid, double Mult)>();
+
+            var evt = BossRun(() => now, () => WorldEventRosterSelector.FloorEstimate, spawns,
+                minDurationSeconds: WorldEvent.DefaultMinDurationSeconds);
+
+            Assert.AreEqual(0, evt.MinDurationSeconds);
+            Assert.AreEqual(300, evt.PacingSeconds);
+
+            evt.Stage(now);
+            evt.Tick(now);
+
+            now = T0 + 299.9;
+            evt.Tick(now);
+            Assert.AreEqual(0, spawns.Count, "no champion before the 300 s pacing horizon, though the minimum duration is 0");
+
+            now = T0 + 300;
+            evt.Tick(now);
+            Assert.AreEqual(1, spawns.Count, "and it lands on the first tick at 300 s, exactly as on origin/master");
+        }
+
+        [TestMethod]
+        public void DefaultRun_WithAChampionPending_StillFinishesTheTickItsObjectiveCompletes()
+        {
+            var now = T0;
+            var spawns = new List<(uint Wcid, double Mult)>();
+            var objective = new CompletableObjective();
+
+            var evt = BossRun(() => now, () => WorldEventRosterSelector.FloorEstimate, spawns, goal: KillCountGoal(),
+                minDurationSeconds: WorldEvent.DefaultMinDurationSeconds, objective: objective);
+
+            evt.Stage(now);
+            evt.Tick(now);
+
+            objective.Complete = true;
+            now = T0 + 10;
+            evt.Tick(now);
+
+            Assert.AreEqual(WorldEventState.Rewarding, evt.State, "no completion hold at the default minimum of 0");
+            Assert.AreEqual(WorldEventOutcome.Success, evt.Outcome);
+            Assert.AreEqual(0, spawns.Count, "the optional champion had not arrived yet and the run did not wait for it");
+        }
+
+        [TestMethod]
+        public void KillBossRun_CannotCompleteBeforeTheChampionExists_SoTheZeroMinimumNeverEndsItEarly()
+        {
+            // KillBossObjective.IsComplete is bossDead, and OnDeathCore ignores any guid while the boss guid is 0, which it is until the
+            // champion is placed at the pacing horizon. Completion is therefore unreachable before the champion exists.
+            uint bossGuid = 0;
+            var objective = new KillBossObjective(new GoalDef { Id = "kill_boss", Type = "KillBoss", TypeKind = GoalType.KillBoss },
+                () => bossGuid);
+
+            objective.OnDeathCore(77, "a", "a");
+            Assert.IsFalse(objective.IsComplete, "no boss placed (guid 0): nothing can complete the goal");
+
+            bossGuid = 77;
+            objective.OnDeathCore(77, "a", "a");
+            Assert.IsTrue(objective.IsComplete);
         }
 
         [TestMethod]
@@ -1899,7 +2014,7 @@ namespace ACE.Server.Tests
         [TestMethod]
         public void EveryShippedBoss_ProducesAFailLine()
         {
-            var store = WorldEventAxisStore.Parse(null, null, null, null, null, ReadShippedBosses());
+            var store = ParseShippedBosses();
 
             foreach (var expected in ShippedBosses)
             {
@@ -2038,7 +2153,7 @@ namespace ACE.Server.Tests
         [TestMethod]
         public void ShippedBosses_AllLeaveBaseHealthToTheWeenie()
         {
-            var store = WorldEventAxisStore.Parse(null, null, null, null, null, ReadShippedBosses());
+            var store = ParseShippedBosses();
 
             foreach (var expected in ShippedBosses)
                 Assert.AreEqual(0u, store.Bosses[expected.id].BaseHealth, expected.id);
@@ -2631,7 +2746,8 @@ namespace ACE.Server.Tests
 
             foreach (var goal in store.Goals.Values)
             {
-                var expected = goal.Id == "kill_boss" || goal.Id == "destroy_source" ? 900 : 0;
+                // battle carries its own run length: wave phase + duel + boss phase, no margin (12 minutes, owner request 2026-12-10).
+                var expected = goal.Id == "kill_boss" || goal.Id == "destroy_source" ? 900 : goal.Id == "battle" ? 720 : 0;
 
                 Assert.AreEqual(expected, goal.MaxDurationSeconds, goal.Id);
             }
@@ -2642,7 +2758,7 @@ namespace ACE.Server.Tests
         [TestMethod]
         public void ShippedBosses_AllCarryTheSameChampionBudget()
         {
-            var store = WorldEventAxisStore.Parse(null, null, null, null, null, ReadShippedBosses());
+            var store = ParseShippedBosses();
 
             foreach (var expected in ShippedBosses)
             {

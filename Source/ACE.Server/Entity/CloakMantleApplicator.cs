@@ -155,7 +155,7 @@ namespace ACE.Server.Entity
 
         public static string AmplifierSuccessText(WorldObject target, int pct)
         {
-            return $"Your {target.Name}'s proc is now {pct}% stronger.";
+            return $"Your {target.Name}'s proc is now amplified by {pct}%.";
         }
 
         public static string MantleSuccessText(WorldObject target)

@@ -51,9 +51,14 @@ namespace ACE.Server.WorldObjects
                 return;
             }
 
-            Fellowship = new Fellowship(this, fellowshipName, shareXP);
+            var open = PropertyManager.GetBool("fellowship_open_default").Item;
+
+            Fellowship = new Fellowship(this, fellowshipName, shareXP, open);
             Session.Network.EnqueueSend(new GameEventFellowshipFullUpdate(Session));
             Session.Network.EnqueueSend(new GameEventFellowshipFellowUpdateDone(Session));
+
+            if (Fellowship.Open)
+                Session.Network.EnqueueSend(new GameMessageSystemChat(Fellowship.CreatedOpenNotice, ChatMessageType.Fellowship));
         }
 
         public void HandleActionFellowshipChangeOpenness(bool openness)

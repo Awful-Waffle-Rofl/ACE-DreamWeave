@@ -47,8 +47,12 @@ namespace ACE.Server.HazardMechanics
         {
             settings = WispSettings.From(ctx.Args);
 
-            var spots = WispFormations.SpawnPoints(ctx.Region, settings.Count, ctx.EdgeInset, ctx.Rng,
-                p => ctx.HasCell(new Vector3(p.X, p.Y, ctx.HazardZ(p.X, p.Y))));
+            Func<Vector2, bool> open = p => ctx.HasCell(new Vector3(p.X, p.Y, ctx.HazardZ(p.X, p.Y)));
+
+            // origins (a Drift Curator's standing turrets): the squad spawns there, round-robin; else round the region edge, as before
+            var spots = settings.Origins != null
+                ? WispFormations.SpawnPointsFrom(settings.Origins, settings.Count, open)
+                : WispFormations.SpawnPoints(ctx.Region, settings.Count, ctx.EdgeInset, ctx.Rng, open);
 
             var wisps = new List<HazardHandle>();
 

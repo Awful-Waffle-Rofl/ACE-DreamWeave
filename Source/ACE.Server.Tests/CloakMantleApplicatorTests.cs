@@ -261,7 +261,7 @@ namespace ACE.Server.Tests
             Assert.AreEqual("Apply the Mantle to Test Cloak? This cannot be undone.", CloakMantleApplicator.GetConfirmationText(MantleGem(), cloak));
             Assert.AreEqual("Amplify the proc of Test Cloak by 100% to 200%? This cannot be undone.", CloakMantleApplicator.GetConfirmationText(AmplifierGem(1.0), cloak));
             Assert.AreEqual("The Mantle settles into your Test Cloak. It now guards your back, growing stronger as the cloak levels.", CloakMantleApplicator.GetSuccessText(MantleGem(), cloak, 0));
-            Assert.AreEqual("Your Test Cloak's proc is now 137% stronger.", CloakMantleApplicator.GetSuccessText(AmplifierGem(1.0), cloak, 137));
+            Assert.AreEqual("Your Test Cloak's proc is now amplified by 137%.", CloakMantleApplicator.GetSuccessText(AmplifierGem(1.0), cloak, 137));
         }
 
         [TestMethod]

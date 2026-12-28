@@ -246,7 +246,7 @@ namespace ACE.Server.ThreadDungeons
         /// production one, which reads GameTables.SkillTable.SkillBaseHash and needs a loaded portal.dat).
         ///
         /// <paramref name="maxHighEdge"/> (default no cap) clamps the SAMPLE band's integer high edge. Threads
-        /// never passes it; World Events passes its own audience ceiling (MaxConsideredLevel, 400; Pinnacles 275) so its standard is measured over
+        /// never passes it; World Events passes its own per-level band ceiling (WorldEventRosterSelector.BandCeilingFor: 400 for a level at or below 400, 600 above; Pinnacles 275) so its standard is measured over
         /// the band its picks are actually drawn from.
         /// </summary>
         public static DungeonBandStandard Compute(IReadOnlyDictionary<string, SpeciesTableDef> tables, int level,

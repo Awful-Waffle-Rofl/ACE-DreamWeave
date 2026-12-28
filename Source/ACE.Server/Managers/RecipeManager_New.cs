@@ -45,9 +45,33 @@ namespace ACE.Server.Managers
         /// White Rabbit's Foot.sql), a clone of retail 32937 (W_LUCKYRABBITSFOOT_CLASS).</summary>
         private const uint LuckyRabbitsFootWcid = 1004136;
 
+        /// <summary>WaffleACE Foolproof Wool (Content/sql/weenies/1009000 Foolproof Wool.sql), a clone of retail
+        /// 36626 with Wool material; tinkers exactly like the standard Wool bag (20995, recipe 3862).</summary>
+        public const uint FoolproofWoolWcid = 1009000;
+
+        /// <summary>
+        /// Target gate shared by the armor-tinkering salvage bags (Steel, Alabaster, Wool ... in the switch in
+        /// GetNewRecipe) and Foolproof Wool: a loot-generated item with an armor level that is armor, or clothing
+        /// covering only an extremity (this excludes boots and robes that cover extremities + non-extremities).
+        /// </summary>
+        public static bool IsArmorTinkerTarget(WorldObject target)
+        {
+            if (target.Workmanship == null || !target.HasArmorLevel())
+                return false;
+
+            var allowArmor = target.ItemType == ItemType.Armor;
+
+            var allowClothing = target.ItemType == ItemType.Clothing && (target.ValidLocations == EquipMask.HeadWear || target.ValidLocations == EquipMask.HandWear || target.ValidLocations == EquipMask.FootWear);
+
+            return allowArmor || allowClothing;
+        }
+
         public static Recipe GetNewRecipe(Player player, WorldObject source, WorldObject target)
         {
             Recipe recipe = null;
+
+            // a retail tinker Hammer is dispatched as its material's bag (RetailTinkerHammer); every other source as itself
+            var sourceWcid = RetailTinkerHammer.RecipeSourceWcid(source);
 
             // WaffleACE - Foolproof White Quartz (wcid 1002700) cannot be a WeenieClassName case label:
             // that enum is backed by `ushort` (max 65535) and every fork wcid starts at 1000000, so
@@ -57,12 +81,23 @@ namespace ACE.Server.Managers
             // recipe id as the standard White Quartz bag's case in the switch below - see
             // Content/wcid-registry.tsv life-rending-imbue and RecipeManager.foolproofTinkers (which
             // guarantees this source's success chance).
-            if (source.WeenieClassId == 1002700)
+            if (sourceWcid == 1002700)
             {
                 if (target.WeenieType != WeenieType.Caster || target.Workmanship == null)
                     return null;
 
                 return DatabaseManager.World.GetCachedRecipe(LifeRendingImbueRecipeId);
+            }
+
+            // WaffleACE - Foolproof Wool (wcid 1009000) is a fork wcid (>= 1000000), so like the guards above it
+            // cannot be a WeenieClassName case label. Same target gate and same recipe (3862) as the standard
+            // Wool bag; RecipeManager.foolproofTinkers guarantees its success chance.
+            if (sourceWcid == FoolproofWoolWcid)
+            {
+                if (!IsArmorTinkerTarget(target))
+                    return null;
+
+                return DatabaseManager.World.GetCachedRecipe(SourceToRecipe[WeenieClassName.W_MATERIALWOOL_CLASS]);
             }
 
             // WaffleACE - Lucky White Rabbit's Foot (Content/sql/weenies/1004136 Lucky White Rabbit's
@@ -72,7 +107,7 @@ namespace ACE.Server.Managers
             // rather than matching. Handled here instead, on the raw uint wcid, applying retail's exact
             // W_LUCKYRABBITSFOOT_CLASS gate and dispatching through the same SourceToRecipe lookup so
             // recipe 8751 is not duplicated as a literal.
-            if (source.WeenieClassId == LuckyRabbitsFootWcid)
+            if (sourceWcid == LuckyRabbitsFootWcid)
             {
                 if (target.WeenieType != WeenieType.MeleeWeapon || target.Workmanship == null)
                     return null;
@@ -91,7 +126,7 @@ namespace ACE.Server.Managers
                 return DatabaseManager.World.GetCachedRecipe(PerennialDyes.RecipeIdFor(perennialKind.Value));
             }
 
-            switch ((WeenieClassName)source.WeenieClassId)
+            switch ((WeenieClassName)sourceWcid)
             {
                 case WeenieClassName.W_POTDYEDARKGREEN_CLASS:
                 case WeenieClassName.W_POTDYEDARKRED_CLASS:
@@ -135,7 +170,7 @@ namespace ACE.Server.Managers
                     if (!(target.GetProperty(PropertyBool.Ivoryable) ?? false))
                         return null;
 
-                    var recipeId = source.WeenieClassId == (int)WeenieClassName.W_MATERIALRAREETERNALIVORY_CLASS ? 9069 : 3977;
+                    var recipeId = sourceWcid == (int)WeenieClassName.W_MATERIALRAREETERNALIVORY_CLASS ? 9069 : 3977;
 
                     recipe = DatabaseManager.World.GetCachedRecipe((uint)recipeId);
 
@@ -152,7 +187,7 @@ namespace ACE.Server.Managers
                     if (target.MaterialType == null && !target.IsSellable && target.ItemMaxMana == null)
                         return null;
 
-                    recipeId = source.WeenieClassId == (int)WeenieClassName.W_MATERIALRAREETERNALLEATHER_CLASS ? 9070 : 4426;
+                    recipeId = sourceWcid == (int)WeenieClassName.W_MATERIALRAREETERNALLEATHER_CLASS ? 9070 : 4426;
 
                     recipe = DatabaseManager.World.GetCachedRecipe((uint)recipeId);
 
@@ -229,7 +264,7 @@ namespace ACE.Server.Managers
                         return null;
 
                     // grab correct recipe to use as base
-                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)source.WeenieClassId]);
+                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)sourceWcid]);
                     break;
 
                 case WeenieClassName.W_MATERIALMAHOGANY100_CLASS:
@@ -301,7 +336,7 @@ namespace ACE.Server.Managers
                     if (target.WeenieType != WeenieType.Generic || target.Workmanship == null || target.ValidLocations == EquipMask.TrinketOne)
                         return null;
 
-                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)source.WeenieClassId]);
+                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)sourceWcid]);
                     break;
 
                 //case WeenieClassName.W_MATERIALSTEEL50_CLASS:
@@ -318,24 +353,15 @@ namespace ACE.Server.Managers
                 case WeenieClassName.W_MATERIALSILVER_CLASS:
                 case WeenieClassName.W_MATERIALCOPPER_CLASS:
 
-                    // ensure loot-generated item w/ armor level
-                    if (target.Workmanship == null || !target.HasArmorLevel())
-                        return null;
-
-                    var allowArmor = target.ItemType == ItemType.Armor;
-
-                    // allow clothing that only covers an extremity
-                    // this excludes some clothing like boots and robes that cover extremities + non-extremities
-                    var allowClothing = target.ItemType == ItemType.Clothing && (target.ValidLocations == EquipMask.HeadWear || target.ValidLocations == EquipMask.HandWear || target.ValidLocations == EquipMask.FootWear);
-
-                    if (!allowArmor && !allowClothing)
+                    // ensure loot-generated item w/ armor level (see IsArmorTinkerTarget)
+                    if (!IsArmorTinkerTarget(target))
                         return null;
 
                     // TODO: replace with PropertyInt.MeleeDefenseImbuedEffectTypeCache == 1 when data is updated
                     if (source.MaterialType == MaterialType.Steel && !target.IsEnchantable)
                         return null;
 
-                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)source.WeenieClassId]);
+                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)sourceWcid]);
                     break;
 
                 case WeenieClassName.W_MATERIALPERIDOT_CLASS:
@@ -353,7 +379,7 @@ namespace ACE.Server.Managers
                     if (!target.HasArmorLevel() || target.Workmanship == null)
                         return null;
 
-                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)source.WeenieClassId]);
+                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)sourceWcid]);
                     break;
 
                 // imbues - foolproof handled in regular imbue code
@@ -406,7 +432,7 @@ namespace ACE.Server.Managers
                 case WeenieClassName.W_MATERIALACE36627FOOLPROOFSUNSTONE:
                 case WeenieClassName.W_MATERIALACE36628FOOLPROOFWHITESAPPHIRE:
 
-                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)source.WeenieClassId]);
+                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)sourceWcid]);
                     break;
 
                 // WaffleACE - Life Rending (HealthRending) imbue on the standard (non-foolproof) White
@@ -419,7 +445,7 @@ namespace ACE.Server.Managers
                     if (target.WeenieType != WeenieType.Caster || target.Workmanship == null)
                         return null;
 
-                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)source.WeenieClassId]);
+                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)sourceWcid]);
                     break;
 
                 // Society Shields
@@ -455,7 +481,7 @@ namespace ACE.Server.Managers
                     if (target.WeenieType != WeenieType.Generic || target.ItemType != ItemType.Armor || !target.IsShield)
                         return null;
 
-                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)source.WeenieClassId]);
+                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)sourceWcid]);
                     break;
 
                 // Slayer stones
@@ -464,7 +490,7 @@ namespace ACE.Server.Managers
                 case WeenieClassName.W_SPECTRALSKULL_CLASS:
                 case WeenieClassName.W_ANEKSHAYSLAYERSTONE_CLASS:
 
-                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)source.WeenieClassId]);
+                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)sourceWcid]);
                     break;
 
                 // Paragon Weapons
@@ -539,7 +565,7 @@ namespace ACE.Server.Managers
                 case WeenieClassName.W_LUMINOUSAMBEROFTHE48THTIERPARAGON_CLASS:
                 case WeenieClassName.W_LUMINOUSAMBEROFTHE49THTIERPARAGON_CLASS:
                 case WeenieClassName.W_LUMINOUSAMBEROFTHE50THTIERPARAGON_CLASS:
-                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)source.WeenieClassId]);
+                    recipe = DatabaseManager.World.GetCachedRecipe(SourceToRecipe[(WeenieClassName)sourceWcid]);
                     break;
 
                 case WeenieClassName.W_UNINSCRIPTIONSTONE_CLASS:

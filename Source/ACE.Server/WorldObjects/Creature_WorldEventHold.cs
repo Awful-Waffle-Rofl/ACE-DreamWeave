@@ -542,6 +542,11 @@ namespace ACE.Server.WorldObjects
         /// <summary>Puts <paramref name="target"/> on this monster's visible-target list (the tick drops a target that is not on it); true when it is there.</summary>
         private bool EnsureHoldVisibleTarget(Creature target)
         {
+            // Drift Tier level gate: every Hold pick (taunt/pull holder, knight, healer hunt, wake) passes through here before
+            // it is written, so a target the gate refuses is never chosen and the caller falls through to normal targeting.
+            if (RefusesTarget(target))
+                return false;
+
             if (!IsVisibleTarget(target))
                 PhysicsObj.ObjMaint.AddVisibleTargets(new List<PhysicsObj> { target.PhysicsObj });
 
@@ -717,7 +722,7 @@ namespace ACE.Server.WorldObjects
             {
                 var healer = PlayerManager.GetOnlinePlayer(guid);
 
-                if (healer == null || healer.IsDead || healer.Teleporting || !healer.Attackable || healer.PhysicsObj == null)
+                if (healer == null || healer.IsDead || healer.Teleporting || !healer.Attackable || healer.PhysicsObj == null || RefusesTarget(healer))
                     continue;
 
                 var distSq = PhysicsObj.get_distance_sq_to_object(healer.PhysicsObj, true);
@@ -761,7 +766,7 @@ namespace ACE.Server.WorldObjects
 
             foreach (var p in players)
             {
-                if (p.IsDead || p.Teleporting || !p.Attackable || p.PhysicsObj == null)
+                if (p.IsDead || p.Teleporting || !p.Attackable || p.PhysicsObj == null || RefusesTarget(p))
                     continue;
 
                 usable.Add(p);
@@ -1188,6 +1193,12 @@ namespace ACE.Server.WorldObjects
                     CurrentSpell = new ACE.Server.Entity.Spell(spellId);
                     CurrentAttack = CombatType.Magic;
                     MaxRange = GetMaxRange();
+
+                    // AiCastOnly: GetMaxRange's no-line-of-sight reroll can skip the attack (CurrentAttack null). Report no
+                    // attack, or the tick would reach Attack() with a null attack every tick.
+                    if (CurrentAttack == null)
+                        return false;
+
                     return true;
                 }
             }

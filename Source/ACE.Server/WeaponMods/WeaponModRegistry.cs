@@ -66,8 +66,8 @@ namespace ACE.Server.WeaponMods
     /// grind. Any change that lets a player choose, replace or reroll a single special invalidates that
     /// assessment and needs it re-derived first. The bound itself moved from 3 to 4 on 2026-08-06; the
     /// re-derivation of the ceiling that goes with it belongs to the magnitude pass, not to this structural
-    /// change, and until that pass lands the fourth special is unreachable because
-    /// weapon_mod_special_chance_4 defaults to 0.
+    /// change. The fourth special is reachable: the v3 pass of 2026-08-06 opened
+    /// weapon_mod_special_chance_4 (default 0.05 since 2026-12-24).
     ///
     /// EXCEPTION, owner ruling 2026-11-15: Paragon modifiers (weapon levels 51-55) ARE player-chosen. They live in
     /// their own slots outside MaxSpecials, are never rerolled, and were accepted without a power re-check. See

@@ -33,6 +33,14 @@ namespace ACE.Server.WorldObjects
         public Player P_WaveOwner;
 
         /// <summary>
+        /// DPS challenge (WaffleACE): the player whose run spawned this target dummy. Set by
+        /// Player_DpsChallenge.SpawnDpsChallengeTarget and read by Creature.Die() so the run can bank the damage it
+        /// has dealt at the moment the dummy dies, instead of reading a dead (and soon destroyed) dummy at expiry.
+        /// Purely in-memory and never persisted (mirrors P_WaveOwner above).
+        /// </summary>
+        public Player P_DpsChallengeOwner;
+
+        /// <summary>
         /// World events (WaffleACE): the run that spawned this creature. Set by WorldEventSpawner on every
         /// creature that makes it into the world, and read by Creature.Die() to report the death back to the
         /// run. Purely in-memory and NEVER persisted - it is nulled by the spawner's DestroyAll, and a
@@ -40,6 +48,31 @@ namespace ACE.Server.WorldObjects
         /// WorldEventManager.OnEventCreatureDied (mirrors P_WaveOwner above).
         /// </summary>
         public ACE.Server.WorldEvents.WorldEvent P_WorldEvent;
+
+        /// <summary>
+        /// World events (WaffleACE): true once the spawner has recorded this creature as its run's boss (the Boss slot) or as
+        /// one of a two-army run's warlords. In-memory and NEVER persisted, like P_WorldEvent, but unlike P_WorldEvent it is
+        /// NOT cleared when the run finishes (WorldEventSpawner nulls the back-reference on every held creature at Finish and
+        /// the run object is no longer reachable from the creature after that), so a boss killed after Finish still knows it
+        /// is the boss and keeps its corpse. Read by <see cref="IsWorldEventOrphanDeath(bool, int?, bool)"/>.
+        /// </summary>
+        public bool WorldEventBoss;
+
+        /// <summary>
+        /// World events (WaffleACE): true once the spawner has adopted this creature, of ANY kind (wave, source, boss, npc, inert
+        /// objective, generated add) or a scene placed it. In-memory, never persisted, never cleared. It exists because a generated
+        /// add is deliberately NOT stamped with PropertyInt.WorldEventId (a stamp is a persistence exclusion, and the add is already
+        /// excluded for a stronger reason; see WorldEventSpawnKind.Add) and has no P_WorldEvent, so neither run key can identify it.
+        /// Read first by the orphan predicate so the hot death path costs one bool read for every non-event creature.
+        /// </summary>
+        public bool WorldEventOwned;
+
+        /// <summary>
+        /// World events (WaffleACE): the run that adopted this creature AS A GENERATED ADD, and only then. Deliberately NOT
+        /// P_WorldEvent: participation and the alive counts read that, and an add must change neither. In-memory, never persisted,
+        /// never cleared (the spawner's Finish nulls P_WorldEvent only); liveness is asked of the run, not inferred from nullness.
+        /// </summary>
+        public ACE.Server.WorldEvents.WorldEvent WorldEventAddRun;
 
         /// <summary>
         /// Threads (WaffleACE): the run that spawned this creature. Set by ThreadDungeonSpawner before

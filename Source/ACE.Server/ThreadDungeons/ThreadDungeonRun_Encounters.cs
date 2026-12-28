@@ -177,6 +177,19 @@ namespace ACE.Server.ThreadDungeons
         public IReadOnlyList<ThreadEncounterInstance> PlacedEncounters { get { lock (stateLock) return placedEncounters.ToList(); } }
 
         /// <summary>
+        /// Takes back an instance recorded by <see cref="TryRecordEncounterPlaced"/>. True when it was still recorded (the
+        /// caller then owes it its own OnRunEnded); false when the end sweep has already taken it, and so ends it.
+        /// </summary>
+        internal bool TryUnrecordEncounterPlaced(ThreadEncounterInstance instance)
+        {
+            if (instance == null)
+                return false;
+
+            lock (stateLock)
+                return placedEncounters.Remove(instance);
+        }
+
+        /// <summary>
         /// The end sweep: marks the run's encounters ended (so no later placement is recorded), releases the populate
         /// context, and hands the caller every placed instance exactly once. A second call returns an empty list.
         /// </summary>

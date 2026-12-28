@@ -203,7 +203,6 @@ namespace ACE.Server.Tests
             ("portal_count", SettingKind.Long, "0", 1, 8, SettingUnsetRule.NonPositiveIsUnset, "protect.portals.count", "NextEvent"),
             ("portal_radius", SettingKind.Double, "0", 5, 80, SettingUnsetRule.NonPositiveIsUnset, "protect.portals.radius", "NextEvent"),
             ("hold_seconds", SettingKind.Long, "0", 60, 3600, SettingUnsetRule.NonPositiveIsUnset, "holdSeconds", "Live"),
-            ("max_seconds", SettingKind.Long, "0", 360, 3600, SettingUnsetRule.NonPositiveIsUnset, null, "NextEvent"),
             ("abandon_seconds", SettingKind.Long, "-1", 0, 3600, SettingUnsetRule.NegativeIsUnset, null, "NextEvent"),
             ("finale_health_mult", SettingKind.Double, "0", 1, 10, SettingUnsetRule.NonPositiveIsUnset, "protect.finaleBossHealthMult", "NextSpawn"),
             ("finale_health", SettingKind.Long, "0", 1000, 10000000, SettingUnsetRule.NonPositiveIsUnset, null, "NextSpawn"),

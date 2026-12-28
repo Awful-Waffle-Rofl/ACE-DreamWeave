@@ -143,6 +143,60 @@ namespace ACE.Database
             }
         }
 
+        /// <summary>The most keys one IN list carries; a longer request is read in chunks of this size.</summary>
+        private const int RewardClaimKeyChunk = 100;
+
+        /// <summary>
+        /// Which of <paramref name="keys"/> <paramref name="accountId"/> holds a reward_claim row for, for the quest stamp reward crate cache.
+        /// <c>WHERE account_Id = @a AND claim_Key IN (...)</c>: every key is a point lookup on the PRIMARY KEY (claim_Key, account_Id), so the cost
+        /// follows the number of keys asked about and not the number of accounts that have claimed. A plain read-only SELECT with its own context and
+        /// no transaction, so it takes no lock a claim INSERT waits on. FALSE means the read FAILED (never throws); TRUE with an empty list means the
+        /// account holds none of them, and an empty <paramref name="keys"/> is answered without a query.
+        /// </summary>
+        public bool TryGetRewardClaimKeysForAccount(uint accountId, IReadOnlyCollection<string> keys, out List<string> claimed)
+        {
+            claimed = null;
+
+            if (accountId == 0 || keys == null)
+            {
+                log.Error("[REWARDCLAIM] TryGetRewardClaimKeysForAccount called with account 0 or no key list.");
+                return false;
+            }
+
+            var distinct = keys.Where(k => !string.IsNullOrEmpty(k)).Distinct(StringComparer.Ordinal).ToList();
+            var found = new List<string>();
+
+            try
+            {
+                using (var context = new ShardDbContext())
+                {
+                    for (var offset = 0; offset < distinct.Count; offset += RewardClaimKeyChunk)
+                    {
+                        var chunk = distinct.Skip(offset).Take(RewardClaimKeyChunk).ToList();
+                        var names = Enumerable.Range(0, chunk.Count).Select(i => "@k" + i).ToList();
+                        var sql = "SELECT `claim_Key` AS `Value` FROM `reward_claim` WHERE `account_Id` = @accountId AND `claim_Key` IN (" + string.Join(", ", names) + ")";
+
+                        var parameters = new List<object> { new MySqlParameter("@accountId", accountId) };
+
+                        for (var i = 0; i < chunk.Count; i++)
+                            parameters.Add(new MySqlParameter(names[i], chunk[i]));
+
+                        found.AddRange(context.Database.SqlQueryRaw<string>(sql, parameters.ToArray()).ToList());
+                    }
+                }
+
+                found.Sort(StringComparer.Ordinal);
+                claimed = found;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                log.Error($"[REWARDCLAIM] TryGetRewardClaimKeysForAccount failed for account {accountId} ({distinct.Count} key(s)): {ex.GetFullMessage()}");
+                claimed = null;
+                return false;
+            }
+        }
+
         /// <summary>
         /// Deletes the WHOLE rows for <paramref name="claimKey"/> that match <paramref name="accountId"/>
         /// OR <paramref name="ipKey"/>, which frees both the account and the IP each row held for that key.

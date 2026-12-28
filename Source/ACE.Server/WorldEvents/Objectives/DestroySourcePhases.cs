@@ -22,6 +22,12 @@ namespace ACE.Server.WorldEvents.Objectives
         public double HardTimeoutSeconds { get; init; } = 180;
         public int BankMax { get; init; } = 1;
 
+        /// <summary>
+        /// The least seconds between one phase opening and the next (phase 1 is measured from the machine's first tick). An earned phase
+        /// waits out the gap; timeouts and boss credits cannot skip it. 0 = no gap.
+        /// </summary>
+        public double MinPhaseSeconds { get; init; } = 30;
+
         /// <summary>The shipped values.</summary>
         public static DestroySourcePhaseSettings Defaults => new DestroySourcePhaseSettings();
 
@@ -53,6 +59,7 @@ namespace ACE.Server.WorldEvents.Objectives
                 SoftTimeoutSeconds = PropertyManager.GetDouble(K.PropertyPrefix + K.SoftTimeoutSeconds, d.SoftTimeoutSeconds).Item,
                 HardTimeoutSeconds = PropertyManager.GetDouble(K.PropertyPrefix + K.HardTimeoutSeconds, d.HardTimeoutSeconds).Item,
                 BankMax = (int)Math.Clamp(PropertyManager.GetLong(K.PropertyPrefix + K.BankMax, d.BankMax).Item, 0, 5),
+                MinPhaseSeconds = PropertyManager.GetDouble(K.PropertyPrefix + K.MinPhaseSeconds, d.MinPhaseSeconds).Item,
             };
         }
 
@@ -74,6 +81,7 @@ namespace ACE.Server.WorldEvents.Objectives
                 SoftTimeoutSeconds = soft,
                 HardTimeoutSeconds = Math.Max(hard, soft),
                 BankMax = Math.Clamp(s.BankMax, 0, 5),
+                MinPhaseSeconds = Finite(s.MinPhaseSeconds, d.MinPhaseSeconds, 0, 600),
             };
         }
 
@@ -100,6 +108,9 @@ namespace ACE.Server.WorldEvents.Objectives
         public const string PhaseOpenText = "The ward falters ({phase} of {phases})! Strike while it is down.";
         public const string ReShieldText = "The ward rises again. Slay {need} more invaders to weaken it.";
         public const string FinalPhaseText = "The ward is broken. Destroy it!";
+
+        /// <summary>Said once per phase when a phase is earned but still waiting out the minimum gap, so the wait does not read as a bug.</summary>
+        public const string WeakeningText = "The ward is weakening...";
 
         /// <summary>
         /// The health floor while phase <paramref name="phase"/> of <paramref name="phaseCount"/> is open: ceil(max x (1 - phase/phaseCount)),
@@ -144,6 +155,10 @@ namespace ACE.Server.WorldEvents.Objectives
     /// earns one full phase on its own. The quota only ratchets UP with the wave count. Soft timeout: no phase earned for that long and at
     /// least one kill this phase = the phase is earned (the quota fell to the kills made). Hard timeout: earned regardless of kills.
     ///
+    /// Pacing: a phase opens no sooner than min_phase_seconds after the previous one (phase 1: after the first tick). An earned phase
+    /// waits out the gap, the boss's and the timeouts' too, and the final phase is gated like the rest. The gap pauses nothing else: it
+    /// only holds the OPEN, so the waves, the kills and the bank cap run as usual; kills made while a credit is held only by the gap carry over, capped at one quota.
+    ///
     /// Banking: an earned phase opens only while the open phase minus the phase the slowest live source has used up is at most bank_max, so
     /// the current phase plus bank_max more can sit unused. A boss phase ignores that gate.
     ///
@@ -178,6 +193,10 @@ namespace ACE.Server.WorldEvents.Objectives
         private double? lastEarn;
         private double lastNow;
         private int riseAnnouncedPhase = -1;
+        private double? lastOpenAt;
+        private bool gapHeld;
+        private int weakeningAnnouncedPhase = -1;
+        private bool bankOpenAtLastTick = true;
 
         public DestroySourcePhases(DestroySourcePhaseSettings settings, IDestroySourcePhasePort port, Func<int> waveCount)
         {
@@ -259,7 +278,18 @@ namespace ACE.Server.WorldEvents.Objectives
 
             // The credits a kill may bank are capped, so a long-blocked phase cannot pile up a burst of free ones.
             if (credits >= Math.Max(1, settings.BankMax))
+            {
+                // A credit held ONLY by the min_phase_seconds gap (the bank would let it open) must not waste the kills made while it
+                // waits: they carry over, capped at one quota so the wait never stores a burst. A strong group then gets phases exactly one
+                // gap apart and never needs a fresh quota after the gap. A credit the bank holds drops its kills as before.
+                if (!GapElapsed() && bankOpenAtLastTick)
+                {
+                    RatchetQuota();
+                    killsInPhase = Math.Min(killsInPhase + 1, quota);
+                }
+
                 return;
+            }
 
             // A kill that lands before the first tick must not be weighed against the unsized quota of 1.
             RatchetQuota();
@@ -287,8 +317,17 @@ namespace ACE.Server.WorldEvents.Objectives
 
             lastNow = now;
             lastEarn ??= now;
+            lastOpenAt ??= now;
 
             RatchetQuota();
+
+            // Kills carried over a gap-held credit (OnDeathCore) turn into the next credit as soon as the bank has room for it.
+            if (killsInPhase >= quota && credits < Math.Max(1, settings.BankMax) && phase < settings.PhaseCount)
+            {
+                killsInPhase -= quota;
+                credits++;
+                lastEarn = now;
+            }
 
             var live = new List<(SourceState S, uint Cur, uint Max)>();
 
@@ -314,6 +353,8 @@ namespace ACE.Server.WorldEvents.Objectives
             }
 
             var before = phase;
+
+            gapHeld = false;
 
             if (phase < settings.PhaseCount)
             {
@@ -341,11 +382,19 @@ namespace ACE.Server.WorldEvents.Objectives
                 }
             }
 
+            bankOpenAtLastTick = BankAllows(live);
+
             if (opened)
             {
                 port.Announce(phase >= settings.PhaseCount
                     ? DestroySourcePhaseRules.FinalPhaseText
                     : DestroySourcePhaseRules.Format(DestroySourcePhaseRules.PhaseOpenText, phase, settings.PhaseCount, 0));
+            }
+            else if (gapHeld && weakeningAnnouncedPhase != phase && live.Any(l => l.S.SealedPhase == phase))
+            {
+                // Earned but waiting out the gap while the ward is shut: a "slay N more" line would be false, so say this once instead.
+                weakeningAnnouncedPhase = phase;
+                port.Announce(DestroySourcePhaseRules.WeakeningText);
             }
             else if (rose && PendingPhases == 0 && riseAnnouncedPhase != phase)
             {
@@ -392,11 +441,20 @@ namespace ACE.Server.WorldEvents.Objectives
         {
             while (phase < settings.PhaseCount)
             {
+                var earned = bossCredits > 0 || (credits > 0 && BankAllows(live));
+
+                if (earned && !GapElapsed())
+                {
+                    gapHeld = true;
+                    break;
+                }
+
                 if (bossCredits > 0)
                 {
                     bossCredits--;
                     phase++;
                     lastEarn = lastNow;
+                    lastOpenAt = lastNow;
                     continue;
                 }
 
@@ -405,6 +463,7 @@ namespace ACE.Server.WorldEvents.Objectives
                     credits--;
                     phase++;
                     lastEarn = lastNow;
+                    lastOpenAt = lastNow;
                     continue;
                 }
 
@@ -417,6 +476,10 @@ namespace ACE.Server.WorldEvents.Objectives
                 bossCredits = 0;
             }
         }
+
+        /// <summary>True once min_phase_seconds have passed since the last phase opened (or the first tick, before any has).</summary>
+        private bool GapElapsed() =>
+            settings.MinPhaseSeconds <= 0 || lastNow - (lastOpenAt ?? lastNow) >= settings.MinPhaseSeconds;
 
         private bool BankAllows(List<(SourceState S, uint Cur, uint Max)> live)
         {

@@ -125,9 +125,12 @@ namespace ACE.Server.WorldEvents
             // WP-18 item 3: with a single cache there is no ring to build - a lone chest offset 3 m from the
             // centre reads as misplaced, and the centre is where the fight (and the decor above it) already
             // points. Multi-cache runs keep the ring exactly as before, which is what spreads a crowd out.
+            // Caches are collected, so they are kept out of house barriers: the ring is built around an open centre.
+            var centre = OpenCacheCentre(anchor, p => WorldEventHouseBarrier.Blocks(p), SnapToTerrain, n => ThreadSafeRandom.Next(0, n - 1));
+
             var positions = count == 1
-                ? new List<Position> { new Position(anchor) }
-                : BuildRing(anchor, count);
+                ? new List<Position> { new Position(centre) }
+                : BuildRing(centre, count);
 
             var landblock = LandblockManager.GetLandblock(new LandblockId(anchor.LandblockId.Raw), anchor.Instance, false);
 
@@ -220,7 +223,7 @@ namespace ACE.Server.WorldEvents
 
                 for (var cacheIndex = 0; cacheIndex < positions.Count; cacheIndex++)
                 {
-                    if (!SpawnOne(evt, runId, cacheWcid, positions[cacheIndex], anchor, cacheIndex, reward.CacheDecor, cacheEffectScriptDid, cacheEffectRepeatSeconds))
+                    if (!SpawnOne(evt, runId, cacheWcid, positions[cacheIndex], centre, cacheIndex, reward.CacheDecor, cacheEffectScriptDid, cacheEffectRepeatSeconds))
                         break;   // permanent: the weenie does not build, so the remaining caches would fail identically
                 }
             }));
@@ -394,7 +397,8 @@ namespace ACE.Server.WorldEvents
             // paid nobody. The plan below tries the requested point, the anchor, solid points on growing rings
             // around the anchor, and finally an ethereal cache, which only static geometry can refuse. It is
             // lazy: a cache accepted at its requested point snaps no ring point at all.
-            var plan = EnumeratePlacementPlan(position, anchor, cacheIndex, SnapToTerrain);
+            var plan = OutsideBarriers(EnumeratePlacementPlan(position, anchor, cacheIndex, SnapToTerrain), anchor,
+                p => WorldEventHouseBarrier.Blocks(p));
 
             WorldObject placed = null;
 
@@ -431,6 +435,38 @@ namespace ACE.Server.WorldEvents
             SpawnCacheDecor(evt, runId, cacheDecor, new Position(placed.Location ?? position));
 
             return true;
+        }
+
+        /// <summary>
+        /// The point the caches are placed around: the anchor, or when that stands behind a house barrier the nearest open
+        /// point ON THE SAME LANDBLOCK (this code holds only that landblock's action queue), snapped to the ground. The
+        /// anchor when there is none.
+        /// </summary>
+        internal static Position OpenCacheCentre(Position anchor, Func<Position, bool> blocked, Action<Position> snapOutdoor,
+            Func<int, int> pick)
+        {
+            if (anchor == null || anchor.Indoors || !blocked(anchor))
+                return anchor;
+
+            var open = WorldEventHouseBarrier.FindOpenSpot(anchor,
+                p => p.InstancedLandblock == anchor.InstancedLandblock && !blocked(p), pick);
+
+            if (open == null)
+                return anchor;
+
+            Snap(open, snapOutdoor);
+            return open;
+        }
+
+        /// <summary>
+        /// <paramref name="plan"/> without the candidates behind a house barrier, still lazy. A blocked
+        /// <paramref name="centre"/> (no open ground was found) leaves the plan whole: a cache behind a barrier still beats a
+        /// run that pays nobody.
+        /// </summary>
+        internal static IEnumerable<CachePlacementAttempt> OutsideBarriers(IEnumerable<CachePlacementAttempt> plan, Position centre,
+            Func<Position, bool> blocked)
+        {
+            return blocked(centre) ? plan : plan.Where(attempt => !blocked(attempt.Position));
         }
 
         /// <summary>Radii in metres of the solid fallback rings around the anchor, tried in this order.</summary>
@@ -984,7 +1020,8 @@ namespace ACE.Server.WorldEvents
 
         /// <summary>
         /// The WP-21 form: as the five-argument overload, but also applies <paramref name="pitchDegrees"/>
-        /// about the object's local X axis before the yaw (see WorldEventSpawner.DecorRotation's remarks).
+        /// about the object's local X axis before the yaw (see WorldEventSpawner.DecorRotation's remarks). The (dx, dy) offset is in the
+        /// cache's frame: it is turned by the cache's own rotation about Z.
         /// </summary>
         public static Position CacheDecorPosition(Position cache, float dx, float dy, bool inverted,
             float yawDegrees, float pitchDegrees)
@@ -997,7 +1034,12 @@ namespace ACE.Server.WorldEvents
                 cache.RotationX, cache.RotationY, cache.RotationZ, cache.RotationW,
                 cache.Instance);
 
-            position.SetPosition(new Vector3(cache.PositionX + dx, cache.PositionY + dy, cache.PositionZ));
+            // (dx, dy) is in the CACHE's frame, turned by the cache's own facing: a cache is placed with the anchor's rotation (the
+            // admin's heading for --here), and a prop authored against the cache's model (the Christmas tree's lights sit on its card
+            // planes) has to follow that heading. An identity cache rotation leaves the offset in world axes, as before.
+            var offset = Vector3.Transform(new Vector3(dx, dy, 0f), cache.Rotation);
+
+            position.SetPosition(new Vector3(cache.PositionX + offset.X, cache.PositionY + offset.Y, cache.PositionZ));
 
             position.Rotation = WorldEventSpawner.DecorRotation(inverted, yawDegrees, pitchDegrees);
 

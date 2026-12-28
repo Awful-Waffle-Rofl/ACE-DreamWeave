@@ -71,7 +71,6 @@ namespace ACE.Server.WorldEvents.Objectives
         private PendingEscort escort;
 
         private uint finaleBossWcid;
-        private LevelBand? lastBand;
         private double lastHealthMult = 1.0;
         private double lastAddsAt;
 
@@ -411,7 +410,7 @@ namespace ACE.Server.WorldEvents.Objectives
                 TargetWaves = target,
                 Pick = pick,
                 Knights = KnightSlots(),
-                RangedPool = WorldEventRangedMembers.Pool(members, p.Band),
+                RangedPool = WorldEventRangedMembers.Pool(members),
                 IsCaster = WorldEventRangedMembers.IsCasterWcid,
                 Members = members,
                 Champion = champion,
@@ -421,7 +420,6 @@ namespace ACE.Server.WorldEvents.Objectives
             var plan = planner.BuildPlan(request);
             var anchors = WaveAnchors();
 
-            lastBand = p.Band;
             lastHealthMult = p.HealthMult;
 
             if (plan.FinaleBossOnly)
@@ -450,7 +448,7 @@ namespace ACE.Server.WorldEvents.Objectives
 
         /// <summary>
         /// The finale's boss: finale_boss_wcid when set, else the roster's champion for the audience shifted by
-        /// finale_level_offset, else the nearest-level member promoted (RosterSelector.PickFinaleBossFallback).
+        /// finale_level_offset, else the highest-level non-named member promoted (RosterSelector.PickFinaleBossFallback).
         /// </summary>
         private ChampionPick PickFinaleChampion(FamilyDef roster, out string name)
         {
@@ -472,7 +470,11 @@ namespace ACE.Server.WorldEvents.Objectives
             return champion;
         }
 
-        /// <summary>An audience estimate with every level moved by <paramref name="offset"/> (pure; 0 hands it back unchanged).</summary>
+        /// <summary>
+        /// An audience estimate with every level moved by <paramref name="offset"/> (pure; 0 hands it back unchanged). The result
+        /// remembers the p90 it was moved from (<see cref="AudienceEstimate.MovedFromP90"/>), so a p90 at or below 400 shifted
+        /// over 400 is still drawn with the 400 band ceiling and uplift level it had before the level cap rose to 600.
+        /// </summary>
         public static AudienceEstimate ShiftAudience(AudienceEstimate audience, int offset)
         {
             if (offset == 0)
@@ -482,7 +484,8 @@ namespace ACE.Server.WorldEvents.Objectives
 
             var levels = (audience.Levels ?? Array.Empty<int>()).Select(Move).ToList();
 
-            return new AudienceEstimate(audience.Count, Move(audience.MedianLevel), Move(audience.P90Level), levels, audience.PowerSum);
+            return new AudienceEstimate(audience.Count, Move(audience.MedianLevel), Move(audience.P90Level), levels, audience.PowerSum,
+                audience.MovedFromP90 > 0 ? audience.MovedFromP90 : audience.P90Level);
         }
 
         /// <summary>The standing knights as the planner sees them: guid, name and offset from the anchor in metres.</summary>
@@ -597,7 +600,7 @@ namespace ACE.Server.WorldEvents.Objectives
 
             lastAddsAt = tickNow;
 
-            evt.Spawner.SpawnHoldFinaleAdds(evt, evt.Composition?.Roster?.Members, lastBand, finaleBossWcid, WaveAnchors(), lastHealthMult, Run, rng);
+            evt.Spawner.SpawnHoldFinaleAdds(evt, evt.Composition?.Roster?.Members, finaleBossWcid, WaveAnchors(), lastHealthMult, Run, rng);
         }
 
         // ---- the wave and phase lines -------------------------------------------------------------------------------------

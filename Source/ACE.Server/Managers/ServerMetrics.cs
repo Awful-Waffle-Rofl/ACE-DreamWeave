@@ -58,6 +58,14 @@ namespace ACE.Server.Managers
         public static readonly Counter<long> PacketsReceived =
             Meter.CreateCounter<long>("ace.network.packets.received", "packets", "Total UDP datagrams received from clients");
 
+        /// <summary>
+        /// Datagrams from a Server.Network.TrustedProxyAddresses relay dropped before Unpack because the Simple Proxy
+        /// Protocol header was missing or invalid, tagged by reason (missing_header, invalid_client, too_large). Nonzero
+        /// means a misconfigured relay or a spoof attempt; NetworkSession never sees these.
+        /// </summary>
+        public static readonly Counter<long> SppDatagramsDropped =
+            Meter.CreateCounter<long>("ace.network.spp.dropped", "datagrams", "Datagrams from a trusted proxy dropped for a missing or invalid Simple Proxy Protocol header");
+
         private static readonly Histogram<double> WorldTickMs =
             Meter.CreateHistogram<double>("ace.world.tick.duration", "ms", "UpdateGameWorld duration per game tick");
 
@@ -344,6 +352,10 @@ namespace ACE.Server.Managers
         {
             Meter.CreateObservableGauge("ace.players.online", () => PlayerManager.GetOnlineCount(),
                 "players", "Players currently online");
+
+            // Session.ViaProxy (trusted-proxy session) is the web-client signal.
+            Meter.CreateObservableGauge("ace.players.online.web", () => PlayerManager.GetOnlineWebClientCount(),
+                "players", "Players currently online through the web client (trusted-proxy sessions); a subset of ace.players.online");
 
             Meter.CreateObservableGauge("ace.landblocks.loaded", () => LandblockManager.GetLoadedLandblocks().Count,
                 "landblocks", "Active loaded landblocks");

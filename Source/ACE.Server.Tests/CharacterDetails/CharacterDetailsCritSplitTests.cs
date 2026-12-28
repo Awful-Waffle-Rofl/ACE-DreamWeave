@@ -171,7 +171,8 @@ namespace ACE.Server.Tests.CharacterDetails
         {
             const string sig = "public static float GetWeaponMagicCritFrequency(WorldObject weapon, Creature wielder, CreatureSkill skill, Creature target)";
             AssertFirstIf(WeaponFile, sig, "if (weapon == null)");
-            AssertLineOnce(WeaponFile, sig, "return WithPetFocusCriticalStrike(defaultMagicCritFrequency, defaultMagicCritFrequency, wielder, skill, target) + (float)SummonerFocus.PetFocusModValue(wielder, target, WeaponModId.Focus);");
+            AssertLineOnce(WeaponFile, sig, "var petBitingStrike = WithPetFocusBitingStrike(defaultMagicCritFrequency, wielder, target);");
+            AssertLineOnce(WeaponFile, sig, "return WithPetFocusCriticalStrike(petBitingStrike, petBitingStrike, wielder, skill, target) + (float)SummonerFocus.PetFocusModValue(wielder, target, WeaponModId.Focus);");
             AssertLineOnce(WeaponFile, sig, "var critRate = GetWeaponMagicCritFrequencyPreResist(weapon, wielder, skill, target);");
             AssertLineOnce(WeaponFile, sig, "return ApplyCritResist(critRate, target.GetCritResistRating());");
             AssertNoLineContains(WeaponFile, "public static float GetWeaponMagicCritFrequencyPreResist(WorldObject weapon, Creature wielder, CreatureSkill skill, Creature target)",

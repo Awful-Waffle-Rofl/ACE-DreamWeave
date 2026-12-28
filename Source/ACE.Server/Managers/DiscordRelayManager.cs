@@ -38,11 +38,11 @@ namespace ACE.Server.Managers
     /// Configuration precedence (highest first):
     ///   1. Environment variables (ACE_DISCORD_RELAY_ENABLED, ACE_DISCORD_WEBHOOK_URL_GENERAL,
     ///      ACE_DISCORD_WEBHOOK_URL_TRADE, ACE_DISCORD_WEBHOOK_URL_AUDIT,
-    ///      ACE_DISCORD_WEBHOOK_URL_EVENTS, ACE_DISCORD_WEBHOOK_URL_PVP) - lets a single container
+    ///      ACE_DISCORD_WEBHOOK_URL_EVENTS, ACE_DISCORD_WEBHOOK_URL_PVP, ACE_DISCORD_WEBHOOK_URL_ISSUES) - lets a single container
     ///      image be disabled in Stage and enabled in Prod purely from compose.
     ///   2. PropertyManager DB properties (discord_relay_enabled, discord_webhook_url_general,
     ///      discord_webhook_url_trade, discord_webhook_url_audit, discord_webhook_url_events,
-    ///      discord_webhook_url_pvp) - runtime toggleable via /modifybool and /modifystring.
+    ///      discord_webhook_url_pvp, discord_webhook_url_issues) - runtime toggleable via /modifybool and /modifystring.
     ///   3. Defaults (disabled, empty URLs).
     /// </summary>
     public static class DiscordRelayManager
@@ -95,9 +95,14 @@ namespace ACE.Server.Managers
         private static readonly RelayChannel pvpChannel =
             new RelayChannel("PvP", "ACE_DISCORD_WEBHOOK_URL_PVP", "discord_webhook_url_pvp");
 
-        // Everything Flush() drains: chat plus audit plus world events plus PvP.
+        // The Issues feed: player issue reports, posted to a Discord FORUM channel webhook. Unlike every other feed
+        // its queue holds prebuilt JSON payloads (one per report, never batched) - see QueueIssue and Flush.
+        private static readonly RelayChannel issuesChannel =
+            new RelayChannel("Issues", "ACE_DISCORD_WEBHOOK_URL_ISSUES", "discord_webhook_url_issues");
+
+        // Everything Flush() drains: chat plus audit plus world events plus PvP plus issue reports.
         private static readonly IReadOnlyList<RelayChannel> allChannels =
-            new List<RelayChannel>(chatChannels.Values) { auditChannel, eventsChannel, pvpChannel };
+            new List<RelayChannel>(chatChannels.Values) { auditChannel, eventsChannel, pvpChannel, issuesChannel };
 
         // Guard so overlapping flushes never run (timer + slow POST).
         private static int flushing;
@@ -226,6 +231,19 @@ namespace ACE.Server.Managers
         }
 
         /// <summary>
+        /// Queue one prebuilt issue-report webhook payload (JSON, see ReportIssueBuilder.BuildPayload). Reports are never
+        /// batched: each is its own POST and creates its own forum thread. No-ops unless the relay is enabled and
+        /// discord_webhook_url_issues is configured (the report is still in the server log either way).
+        /// </summary>
+        public static void QueueIssue(string payloadJson)
+        {
+            if (string.IsNullOrWhiteSpace(payloadJson))
+                return;
+
+            Enqueue(issuesChannel, payloadJson);
+        }
+
+        /// <summary>
         /// Shared gate for every queue: relay on, destination configured, backlog not saturated.
         /// </summary>
         private static void Enqueue(RelayChannel channel, string line)
@@ -315,6 +333,12 @@ namespace ACE.Server.Managers
                         continue;
                     }
 
+                    if (ReferenceEquals(channel, issuesChannel))
+                    {
+                        DrainIssues(channel.Queue, payload => PostRaw(channel.Name, url, payload), MaxMessagesPerFlush);
+                        continue;
+                    }
+
                     for (var sent = 0; sent < MaxMessagesPerFlush && !channel.Queue.IsEmpty; sent++)
                     {
                         var batch = BuildBatch(channel.Queue);
@@ -367,6 +391,29 @@ namespace ACE.Server.Managers
             });
 
             // Fire-and-forget: never block the flush timer thread on network I/O.
+            _ = PostAsync(channelName, url, payload);
+        }
+
+        /// <summary>
+        /// Issue reports are never batched: post each queued payload on its own, at most max per flush. Returns the count posted.
+        /// </summary>
+        internal static int DrainIssues(ConcurrentQueue<string> queue, Action<string> post, int max)
+        {
+            var posted = 0;
+            while (posted < max && queue.TryDequeue(out var payload))
+            {
+                post(payload);
+                posted++;
+            }
+            return posted;
+        }
+
+        /// <summary>True when an issue report queued now would actually be posted (relay on and issues URL set).</summary>
+        internal static bool IssuesRelayActive => Enabled && !string.IsNullOrWhiteSpace(issuesChannel.WebhookUrl);
+
+        private static void PostRaw(string channelName, string url, string payload)
+        {
+            // Fire-and-forget, like Post, for an already-built payload (no content wrapper).
             _ = PostAsync(channelName, url, payload);
         }
 

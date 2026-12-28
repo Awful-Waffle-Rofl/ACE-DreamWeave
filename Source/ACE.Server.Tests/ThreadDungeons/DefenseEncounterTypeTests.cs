@@ -137,7 +137,7 @@ namespace ACE.Server.Tests.ThreadDungeons
 
             Assert.AreEqual(0, diagnostics.Count, string.Join("\n", diagnostics));
 
-            var row = store.Types.Single(t => t.Kind == DefenseEncounterType.KindName);
+            var row = store.Types.Single(t => t.Kind == DefenseEncounterType.KindName && !t.Taut);
             Assert.AreEqual("defense", row.Id);
             Assert.IsTrue(row.Enabled);
             Assert.AreEqual(1.0, row.Weight, "open to the slot roll (owner ruling 2026-11-11)");

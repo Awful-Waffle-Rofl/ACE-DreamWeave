@@ -180,6 +180,14 @@ namespace ACE.Server.ThreadDungeons
         public static string ComposeDoseLog(string playerName, DoseLogEntry dose)
             => $"[DYNDUNGEON] press {playerName} {dose?.Name} {dose?.Before} -> {dose?.After}";
 
+        /// <summary>
+        /// The INFO line for the Lure the press copied into the gem, or null when the Lure slot was empty. The
+        /// Lure has no DoseLogEntry (the dose log is pinned slot-for-slot against the nine-slot board), so this
+        /// line is its only trace in the press log.
+        /// </summary>
+        public static string ComposeLureLog(string playerName, LureTag lure)
+            => lure == null ? null : $"[DYNDUNGEON] press {playerName} lure={lure.Format()}";
+
         public static string ComposeNotTakingWorkMessage(WorldObject press)
             => $"The {press?.Name ?? "Fragment Press"} is not taking work right now.";
 
@@ -426,6 +434,10 @@ namespace ACE.Server.ThreadDungeons
 
             foreach (var dose in doses)
                 log.Info(ComposeDoseLog(player.Name, dose));
+
+            var lureLog = ComposeLureLog(player.Name, result.Spec.Lure);
+            if (lureLog != null)
+                log.Info(lureLog);
 
             // The modifier magnitude curve's exponent, read ONCE so the narrated dose lines and the summary
             // below print the same scaled numbers the run will apply (DungeonModifierLevelScale).

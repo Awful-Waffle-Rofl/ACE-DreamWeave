@@ -132,12 +132,23 @@ namespace ACE.Server.WorldEvents
         public const double CurveDamageRate = DungeonPopulationLimits.DefaultDamageCurveRateAbovePivot;
 
         /// <summary>
-        /// World Events does NOT take the Threads 400 knee (owner ruling 2026-11-17 softens Threads only). Weapon attack above
-        /// 400 keeps its unsoftened slope (1.0), and melee defense above 400 keeps the 0.5 defense rate it had (the knee rate
-        /// REPLACES the defense rate there, so passing <see cref="CurveDefenseRate"/> reproduces the old curve exactly).
+        /// World Events takes the Threads 400 knee (owner ruling 2026-12-20, reversing the 2026-11-17 exemption that softened
+        /// Threads only): above monster level 400 the weapon attack slope and the melee defense slope are the Threads
+        /// defaults (<see cref="DungeonPopulationLimits.DefaultWeaponAttackCurveRateAbove400"/>,
+        /// <see cref="DungeonPopulationLimits.DefaultMeleeDefenseCurveRateAbove400"/>), so a WE creature uplifted to a slot
+        /// level above 400 is priced exactly as a Threads creature of that level. Like every Curve* constant these are the
+        /// compiled defaults, never the live dynamic_dungeons_*_above_400 values. At or below 400 nothing changes.
         /// </summary>
-        public const double CurveWeaponAttackRateAbove400 = 1.0;
-        public const double CurveMeleeDefenseRateAbove400 = CurveDefenseRate;
+        public const double CurveWeaponAttackRateAbove400 = DungeonPopulationLimits.DefaultWeaponAttackCurveRateAbove400;
+        public const double CurveMeleeDefenseRateAbove400 = DungeonPopulationLimits.DefaultMeleeDefenseCurveRateAbove400;
+
+        /// <summary>
+        /// The top level of the WE health floor's curve (owner ruling 2026-12-20): the Threads health curve
+        /// (DungeonHealthCurve.Target) extrapolated on its own ratio up to here, then flat. It is the WE audience cap, not
+        /// Threads' run ceiling (DungeonGemSpec.MaxRunLevel, 500, which is unchanged), so a level-600 slot's floor rises
+        /// past the level-500 one instead of stopping there.
+        /// </summary>
+        public const int CurveHealthTopLevel = WorldEventRosterSelector.MaxConsideredLevel;
 
         private static State state = new State();
 
@@ -265,13 +276,18 @@ namespace ACE.Server.WorldEvents
         /// The band standard for a slot level under WE's band. The sample band is
         /// [floor(L * <paramref name="low"/>), min(<paramref name="maxHighEdge"/>, ceil(L * <paramref name="high"/>))]
         /// and widens its low edge down to <paramref name="lowFloor"/> exactly as Threads' does.
+        /// <paramref name="maxHighEdge"/> defaults to <see cref="WorldEventRosterSelector.PerLevelBandCeiling"/>, which
+        /// resolves per slot level (<see cref="WorldEventRosterSelector.BandCeilingFor"/>: 400 for a level at or below 400,
+        /// 600 above it); an explicit value (the Pinnacles pass 275) is used as given.
         /// </summary>
         public static DungeonBandStandard StandardFor(IReadOnlyDictionary<string, SpeciesTableDef> tables, int level,
             double low, double high, double lowFloor, Func<uint, DungeonStatProfile> resolveProfile,
-            int maxHighEdge = WorldEventRosterSelector.MaxConsideredLevel)
+            int maxHighEdge = WorldEventRosterSelector.PerLevelBandCeiling)
         {
             if (tables == null || resolveProfile == null)
                 return DungeonBandStandard.Empty;
+
+            maxHighEdge = WorldEventRosterSelector.ResolveBandCeiling(level, maxHighEdge);
 
             var s = Volatile.Read(ref state);
             var key = new Key(tables, level, low, high, lowFloor, maxHighEdge);
@@ -295,10 +311,12 @@ namespace ACE.Server.WorldEvents
         /// </summary>
         public static uint MedianHealthFor(IReadOnlyDictionary<string, SpeciesTableDef> tables, int level,
             double low, double high, Func<uint, DungeonStatProfile> resolveProfile,
-            int maxHighEdge = WorldEventRosterSelector.MaxConsideredLevel)
+            int maxHighEdge = WorldEventRosterSelector.PerLevelBandCeiling)
         {
             if (tables == null || resolveProfile == null)
                 return 0;
+
+            maxHighEdge = WorldEventRosterSelector.ResolveBandCeiling(level, maxHighEdge);
 
             var s = Volatile.Read(ref state);
             var key = new Key(tables, level, low, high, 0.0, maxHighEdge);
@@ -395,10 +413,12 @@ namespace ACE.Server.WorldEvents
         /// </summary>
         public static DungeonBandStandard CurveStandardFor(IReadOnlyDictionary<string, SpeciesTableDef> tables, int level,
             double low, double high, double lowFloor, Func<uint, DungeonStatProfile> resolveProfile, bool statCurve,
-            int maxHighEdge = WorldEventRosterSelector.MaxConsideredLevel)
+            int maxHighEdge = WorldEventRosterSelector.PerLevelBandCeiling)
         {
             if (tables == null || resolveProfile == null)
                 return DungeonBandStandard.Empty;
+
+            maxHighEdge = WorldEventRosterSelector.ResolveBandCeiling(level, maxHighEdge);
 
             if (RegimeFor(statCurve, level, int.MaxValue) == CurveRegime.Measured)
                 return StandardFor(tables, level, low, high, lowFloor, resolveProfile, maxHighEdge);
@@ -432,10 +452,12 @@ namespace ACE.Server.WorldEvents
         /// </summary>
         public static uint CurveMedianHealthFor(IReadOnlyDictionary<string, SpeciesTableDef> tables, int level,
             double low, double high, Func<uint, DungeonStatProfile> resolveProfile, bool statCurve,
-            int maxHighEdge = WorldEventRosterSelector.MaxConsideredLevel)
+            int maxHighEdge = WorldEventRosterSelector.PerLevelBandCeiling)
         {
             if (tables == null || resolveProfile == null)
                 return 0;
+
+            maxHighEdge = WorldEventRosterSelector.ResolveBandCeiling(level, maxHighEdge);
 
             if (RegimeFor(statCurve, level, int.MaxValue) == CurveRegime.Measured)
                 return MedianHealthFor(tables, level, low, high, resolveProfile, maxHighEdge);
@@ -476,8 +498,11 @@ namespace ACE.Server.WorldEvents
             if (!enabled)
                 return 0;
 
+            // Top level and ceiling are both the WE cap (CurveHealthTopLevel), not Threads' DefaultHealthCurveTopLevel (500): the
+            // 5-argument form is the one the Gauntlet uses to play above the run ceiling. At or below 500 it is bit-for-bit the
+            // 4-argument form.
             var target = DungeonHealthCurve.Target(level, DungeonPopulationLimits.DefaultHealthCurveAnchorLow,
-                DungeonPopulationLimits.DefaultHealthCurveAnchorHigh, DungeonPopulationLimits.DefaultHealthCurveTopLevel);
+                DungeonPopulationLimits.DefaultHealthCurveAnchorHigh, CurveHealthTopLevel, CurveHealthTopLevel);
 
             return (uint)Math.Clamp(Math.Round(target), 0, int.MaxValue);
         }

@@ -38,7 +38,7 @@ namespace ACE.Server.Entity
                 lines.Add($"- Summoner Focus: your summons deal +{(dealt - 1.0) * 100.0:0.#}% damage and take {(1.0 - taken) * 100.0:0.#}% less damage while this is wielded");
             else
                 lines.Add($"- Summoner Focus: your summons deal +{(dealt - 1.0) * 100.0:0.#}% damage while this is wielded");
-            lines.Add($"- Your own damage is {(1.0 - SummonerFocus.WielderDamageModSetting()) * 100.0:0.#}% lower while this is wielded");
+            lines.Add($"- Your own damage, except Drain Health, is {(1.0 - SummonerFocus.WielderDamageModSetting()) * 100.0:0.#}% lower while this is wielded");
 
             // an imbue is not a weapon mod, so its transfer (and this line) does not follow the weapon-mod gate
             var imbueSuffix = StrengthSuffix(SummonerFocus.PetImbueTransferPercent());

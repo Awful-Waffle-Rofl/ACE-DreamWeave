@@ -459,13 +459,17 @@ namespace ACE.Server.WorldEvents
         // ---- the element --------------------------------------------------------------------------------------------
 
         /// <summary>
-        /// The element of the event (pure): the plan's fixed element, else the style element at <paramref name="styleIndex"/>
-        /// (-1 = no style was picked), else one of the five at random.
+        /// The element of the event (pure): the plan's fixed element, else the admin's pin (<paramref name="pinnedElement"/>, the
+        /// request's --element, so the pin wins even when no decor style was picked), else the style element at
+        /// <paramref name="styleIndex"/> (-1 = no style was picked), else one of the five at random.
         /// </summary>
-        public static WorldEventHazardElement ResolveElement(WorldEventHazardPlan plan, int styleIndex, Random rng)
+        public static WorldEventHazardElement ResolveElement(WorldEventHazardPlan plan, int styleIndex, Random rng, string pinnedElement = null)
         {
             if (plan?.FixedElement != null)
                 return plan.FixedElement.Value;
+
+            if (WorldEventHazardElements.TryParse(pinnedElement, out var pinned))
+                return pinned;
 
             var styles = plan?.StyleElements;
 

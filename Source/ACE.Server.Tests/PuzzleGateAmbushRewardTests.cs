@@ -22,8 +22,18 @@ namespace ACE.Server.Tests
         [TestMethod]
         public void Predicate_IsKeyedOnTheAmbushFlag()
         {
-            Assert.IsTrue(Creature.IsRewardlessDeath(true));
-            Assert.IsFalse(Creature.IsRewardlessDeath(false));
+            Assert.IsTrue(Creature.IsRewardlessDeath(true, false));
+            Assert.IsFalse(Creature.IsRewardlessDeath(false, false));
+        }
+
+        /// <summary>Battle P1: an army creature no player damaged is rewardless exactly like an ambush; either flag alone closes the rewards.</summary>
+        [TestMethod]
+        public void Predicate_AlsoClosesTheRewards_ForAnUnearnedBattleDeath()
+        {
+            Assert.IsTrue(Creature.IsRewardlessDeath(false, true), "an unearned Battle death pays nothing");
+            Assert.IsTrue(Creature.IsRewardlessDeath(true, true));
+            Assert.IsTrue(Creature.IsRewardlessDeath(true, false), "the ambush rule is unchanged");
+            Assert.IsFalse(Creature.IsRewardlessDeath(false, false), "an earned (or non-Battle) death pays as before");
         }
 
         [TestMethod]
@@ -31,7 +41,7 @@ namespace ACE.Server.Tests
         {
             var body = PooledLootSourceText.MethodBody(PooledLootSourceText.Read(DeathFile), OnDeathSig);
 
-            var guard = body.IndexOf("if (IsRewardlessDeath(IsPuzzleAmbush))", StringComparison.Ordinal);
+            var guard = body.IndexOf("if (IsRewardlessDeath(IsPuzzleAmbush, IsBattleDeathUnearned))", StringComparison.Ordinal);
             Assert.IsTrue(guard >= 0, "OnDeath must test the ambush flag");
 
             var ret = body.IndexOf("return GetDeathMessage(", guard, StringComparison.Ordinal);
@@ -61,7 +71,7 @@ namespace ACE.Server.Tests
         {
             var body = PooledLootSourceText.MethodBody(PooledLootSourceText.Read(DeathFile), DieSig);
 
-            var decide = body.IndexOf("var rewardless = IsRewardlessDeath(IsPuzzleAmbush);", StringComparison.Ordinal);
+            var decide = body.IndexOf("var rewardless = IsRewardlessDeath(IsPuzzleAmbush, IsBattleDeathUnearned);", StringComparison.Ordinal);
             var corpseLocal = body.IndexOf("var suppressCorpse = ", StringComparison.Ordinal);
             var corpseLine = body.Substring(corpseLocal, body.IndexOf(';', corpseLocal) - corpseLocal);
 

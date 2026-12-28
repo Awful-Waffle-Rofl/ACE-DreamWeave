@@ -449,7 +449,7 @@ namespace ACE.Server.Entity
             HoldKnightHit = ACE.Server.WorldEvents.WorldEventHooks.IsHoldKnightTargetFor(attacker, defender);
 
             // class-ability avoidance (Shield Block / Parry) - resolved BEFORE the evade roll so a blocked
-            // or parried hit can proc its synergy (Thorns / Shield Check / Riposte), whereas an evaded hit
+            // or parried hit can proc its synergy (Thorns on a block or a parry, Riposte on a parry), whereas an evaded hit
             // procs nothing. PvE only (playerAttacker == null), matching every other class ability's PvP
             // exclusion; no-op unless the defender has learned one of those skills.
             if (!Overpower && playerDefender != null && playerAttacker == null)
@@ -712,7 +712,8 @@ namespace ACE.Server.Entity
 
                 // Jewelry Aspects Penetration (elemental resistance only, never armor): a player's hit on a non-player defender
                 // moves a resisted modifier (< 1) toward 1.0, never a weakness
-                if (attacker is Player penetrationAttacker)
+                var penetrationAttacker = Player.GetPenetrationSource(attacker, defender);
+                if (penetrationAttacker != null)
                 {
                     var penetrationP = penetrationAttacker.GetPenetrationAgainst(defender);
                     ResistanceMod = JewelryAspectMath.Penetrate(ResistanceMod, penetrationP, penetrationP > 0 ? penetrationAttacker.GetPenetrationAmplify() : 0.0);
@@ -760,6 +761,13 @@ namespace ACE.Server.Entity
 
                 if (holdMult != 1.0)
                     held = (float)(Damage * holdMult);
+
+                // Drift Tiers: a tier creature's hit on a player takes its tier's damage dial (drift_tier_<tier>_damage_mult).
+                // 1 after one field read for every untagged creature.
+                var driftMult = ACE.Server.DriftTiers.DriftDifficulty.PlayerDamageMult(attacker);
+
+                if (driftMult != 1.0)
+                    held = (float)(held * driftMult);
             }
 
             if (held != Damage)

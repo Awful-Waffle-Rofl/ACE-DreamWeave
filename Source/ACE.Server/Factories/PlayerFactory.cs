@@ -181,18 +181,7 @@ namespace ACE.Server.Factories
 
                     var skill = DatManager.PortalDat.SkillTable.SkillBaseHash[(uint)i];
 
-                    var trainedCost = skill.TrainedCost;
-                    var specializedCost = skill.UpgradeCostFromTrainedToSpecialized;
-
-                    foreach (var skillGroup in heritageGroup.Skills)
-                    {
-                        if (skillGroup.SkillNum == i)
-                        {
-                            trainedCost = skillGroup.NormalCost;
-                            specializedCost = skillGroup.PrimaryCost;
-                            break;
-                        }
-                    }
+                    var (trainedCost, specializedCost) = ResolveSkillCosts(skill, heritageGroup.Skills, i);
 
                     if (sac == SkillAdvancementClass.Specialized)
                     {
@@ -332,6 +321,21 @@ namespace ACE.Server.Factories
                         }
                     }
                 }
+
+                // Every spell the new character starts with goes on the first spell bar,
+                // grouped by school (spellbook panel order) and alphabetical within a school.
+                if (player.Biota.PropertiesSpellBook?.Count > 0)
+                {
+                    var starterSpells = player.Biota.PropertiesSpellBook.Keys.Select(id =>
+                    {
+                        var spell = new ACE.Server.Entity.Spell(id, false);
+                        var known = spell._spellBase != null;
+                        return (SpellId: (uint)id, School: known ? spell.School : MagicSchool.None, Name: known ? spell.Name ?? "" : "");
+                    }).ToList();
+
+                    if (PlaceStarterSpellsOnBar(player.Character, player.CharacterDatabaseLock, starterSpells))
+                        player.CharacterChangesDetected = true;
+                }
             }
             else
             {
@@ -413,6 +417,9 @@ namespace ACE.Server.Factories
             }
 
             CharacterCreateSetDefaultCharacterOptions(player);
+
+            // Quest tracker: new characters start on the Training Academy guide (invisible to a desktop player).
+            ACE.Server.QuestTracker.QuestTrackerAcademy.Apply(player, starterArea.Name);
 
             return CreateResult.Success;
         }
@@ -578,6 +585,55 @@ namespace ACE.Server.Factories
             }
         }
 
+        /// <summary>
+        /// The schools in the order the spellbook panel lists its filter buttons: Creature, Item, Life, War, Void.
+        /// </summary>
+        private static int StarterSpellBarSchoolRank(MagicSchool school)
+        {
+            switch (school)
+            {
+                case MagicSchool.CreatureEnchantment: return 0;
+                case MagicSchool.ItemEnchantment:     return 1;
+                case MagicSchool.LifeMagic:           return 2;
+                case MagicSchool.WarMagic:            return 3;
+                case MagicSchool.VoidMagic:           return 4;
+                default:                              return 5;
+            }
+        }
+
+        /// <summary>
+        /// The order a new character's starting spells take on the first spell bar:
+        /// by school (Creature, Item, Life, War, Void, then anything else), then alphabetical by name.
+        /// </summary>
+        public static List<uint> OrderStarterSpellBar(IEnumerable<(uint SpellId, MagicSchool School, string Name)> spells)
+        {
+            return spells
+                .OrderBy(s => StarterSpellBarSchoolRank(s.School))
+                .ThenBy(s => s.Name ?? "", StringComparer.OrdinalIgnoreCase)
+                .ThenBy(s => s.SpellId)
+                .Select(s => s.SpellId)
+                .ToList();
+        }
+
+        /// <summary>
+        /// Puts a new character's starting spells on its first spell bar (bar id 0), in OrderStarterSpellBar order.
+        /// Returns true when anything was added.
+        /// </summary>
+        public static bool PlaceStarterSpellsOnBar(ACE.Database.Models.Shard.Character character, System.Threading.ReaderWriterLockSlim rwLock, IEnumerable<(uint SpellId, MagicSchool School, string Name)> spells)
+        {
+            var added = false;
+            var position = 0u;
+            foreach (var spellId in OrderStarterSpellBar(spells))
+            {
+                if (ACE.Database.Models.Shard.CharacterExtensions.AddSpellToBar(character, 0, position, spellId, rwLock))
+                {
+                    position++;
+                    added = true;
+                }
+            }
+            return added;
+        }
+
         public static WorldObject CreateIOU(uint missingWeenieId)
         {
             if (!PropertyManager.GetBool("iou_trades").Item)
@@ -601,9 +657,38 @@ namespace ACE.Server.Factories
         }
 
         /// <summary>
+        /// The credit cost of one skill at character creation: the SkillTable's trained cost and
+        /// trained-to-specialized upgrade cost, unless the heritage group's SkillCG list names the skill, in which
+        /// case that entry's NormalCost (training) and PrimaryCost (the upgrade) replace both. Shared by Create's
+        /// skill loop and the web client chargen catalog (ChargenRulesBuilder), so the catalog cannot drift from
+        /// what Create charges. Extracted with no behaviour change from the loop's inline code.
+        /// </summary>
+        internal static (int Trained, int Specialize) ResolveSkillCosts(ACE.DatLoader.Entity.SkillBase skill, IEnumerable<ACE.DatLoader.Entity.SkillCG> heritageOverrides, int skillId)
+        {
+            var trainedCost = skill.TrainedCost;
+            var specializedCost = skill.UpgradeCostFromTrainedToSpecialized;
+
+            foreach (var skillGroup in heritageOverrides)
+            {
+                if (skillGroup.SkillNum == skillId)
+                {
+                    trainedCost = skillGroup.NormalCost;
+                    specializedCost = skillGroup.PrimaryCost;
+                    break;
+                }
+            }
+
+            return (trainedCost, specializedCost);
+        }
+
+        /// <summary>Per-attribute bounds ValidateAttributeCredits enforces; the web client chargen catalog publishes the same two numbers.</summary>
+        internal const uint MinAttributeValue = 10;
+        internal const uint MaxAttributeValue = 100;
+
+        /// <summary>
         /// Validates character creation attribute info
         /// </summary>
-        private static CreateResult ValidateAttributeCredits(CharacterCreateInfo info, uint maxAttributes)
+        internal static CreateResult ValidateAttributeCredits(CharacterCreateInfo info, uint maxAttributes)
         {
             var attributeValues = new List<uint>()
             {
@@ -619,7 +704,7 @@ namespace ACE.Server.Factories
 
             foreach (var attributeValue in attributeValues)
             {
-                if (attributeValue < 10 || attributeValue > 100)
+                if (attributeValue < MinAttributeValue || attributeValue > MaxAttributeValue)
                     return CreateResult.InvalidSkillRequested;
 
                 total += attributeValue;

@@ -404,7 +404,7 @@ namespace ACE.Server.Tests.HazardMechanics
             ("Source/ACE.Server/HazardMechanics/WispSquadMechanic.cs", "hitGroup: volley == 0 ? (int?)null : volley", 1),
             ("Source/ACE.Server/HazardMechanics/WispSquadMechanic.cs", "position = inRegion[0].Position;", 1),
             ("Source/ACE.Server/HazardMechanics/WispSquadMechanic.cs", "foreach (var (player, position) in ctx.PlayersInRegion())\n                    result.Add((position, player.Guid.Full));", 1),
-            ("Source/ACE.Server/HazardMechanics/WispSquadMechanic.cs", "var spots = WispFormations.SpawnPoints(ctx.Region, settings.Count, ctx.EdgeInset, ctx.Rng,", 1),
+            ("Source/ACE.Server/HazardMechanics/WispSquadMechanic.cs", ": WispFormations.SpawnPoints(ctx.Region, settings.Count, ctx.EdgeInset, ctx.Rng, open);", 1),
             ("Source/ACE.Server/HazardMechanics/HazardContext.cs", "var key = (hitGroup ?? source.Id, seen.Guid);", 1),
             // the World Event start
             ("Source/ACE.Server/WorldEvents/WorldEvent.cs", "var kind = WorldEventHazards.NextRunKind(hazardPlan, hazardRng);", 1),

@@ -77,6 +77,11 @@ namespace ACE.Server.WorldObjects
             if (MlDigsite.MlDigsiteInterruptObject.TryHandleUse(this, player))
                 return;
 
+            // Drift Tiers: the Drift Summoner (one wcid for every tier) summons its site's boss set. One wcid compare for every
+            // other Generic object.
+            if (DriftTiers.DriftSummoner.TryHandleUse(this, player))
+                return;
+
             if (UseSound > 0)
                 player.Session.Network.EnqueueSend(new GameMessageSound(player.Guid, UseSound));
         }

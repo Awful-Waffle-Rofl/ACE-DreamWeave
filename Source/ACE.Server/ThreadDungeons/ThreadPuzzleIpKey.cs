@@ -72,7 +72,7 @@ namespace ACE.Server.ThreadDungeons
         /// </summary>
         public static string For(Session session, IpLimitManager.HouseholdLists lists)
         {
-            var address = session?.EndPointC2S?.Address;
+            var address = session?.ClientAddress;
 
             if (address == null)
             {

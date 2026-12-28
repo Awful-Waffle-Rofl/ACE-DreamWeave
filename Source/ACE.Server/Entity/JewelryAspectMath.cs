@@ -236,6 +236,76 @@ namespace ACE.Server.Entity
         }
 
         /// <summary>
+        /// Swap honouring a Drift Lock. With a null lock this is the legacy Swap, draw for draw. With a lock, the locked type is
+        /// never the type taken from: the first draw is next(10 - counts[locked]) walked over the other types in enum order, then
+        /// next(2) picks the destination among the two types other than from (the locked type is a valid destination). A piece
+        /// whose ten slots are all the locked type has nothing to move and throws.
+        /// </summary>
+        public static AspectCounts Swap(AspectCounts counts, Func<int, int> next, AspectType? locked, out AspectType from, out AspectType to)
+        {
+            if (locked == null)
+                return Swap(counts, next, out from, out to);
+
+            if (counts.Attack < 0 || counts.Defense < 0 || counts.Utility < 0 || counts.Total != SlotCount)
+                throw new ArgumentException("Aspect counts must be non-negative and sum to 10", nameof(counts));
+
+            var lockedType = locked.Value;
+
+            if (counts[lockedType] == SlotCount)
+                throw new ArgumentException("All ten slots are the locked type; there is nothing to swap", nameof(counts));
+
+            var span = SlotCount - counts[lockedType];
+            var pick = next(span);
+
+            if (pick < 0 || pick >= span)
+                throw new InvalidOperationException($"Swap draw {pick} is outside 0..{span - 1}");
+
+            from = AspectType.Attack;
+            var remaining = pick;
+
+            foreach (AspectType type in Enum.GetValues(typeof(AspectType)))
+            {
+                if (type == lockedType)
+                    continue;
+
+                if (remaining < counts[type])
+                {
+                    from = type;
+                    break;
+                }
+
+                remaining -= counts[type];
+            }
+
+            var other = next(2);
+
+            if (other < 0 || other > 1)
+                throw new InvalidOperationException($"Swap draw {other} is outside 0..1");
+
+            to = AspectType.Attack;
+            var seen = 0;
+
+            foreach (AspectType type in Enum.GetValues(typeof(AspectType)))
+            {
+                if (type == from)
+                    continue;
+
+                if (seen == other)
+                {
+                    to = type;
+                    break;
+                }
+
+                seen++;
+            }
+
+            counts[from]--;
+            counts[to]++;
+
+            return counts;
+        }
+
+        /// <summary>
         /// The layer total for a worn slot count: min(slots * perSlot, cap). 0.0 when disabled, PvP, or when slots, perSlot
         /// or cap is negative or not finite. The cap is clamped to [0, 1].
         /// </summary>

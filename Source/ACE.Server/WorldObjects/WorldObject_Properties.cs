@@ -3258,6 +3258,8 @@ namespace ACE.Server.WorldObjects
 
             EncumbranceVal = unitEncumbrance * (StackSize ?? 1);
             Value = unitValue * (StackSize ?? 1);
+            (Container as Player ?? Container?.Container as Player ?? Wielder as Player)?.QuestStatus?.OnItemChanged(this);
+            (Container as Player ?? Container?.Container as Player ?? Wielder as Player)?.OnQuestTrackerItemChanged(this);
         }
 
         /// <summary>
@@ -3437,6 +3439,16 @@ namespace ACE.Server.WorldObjects
         {
             get => GetProperty(PropertyBool.DontTurnOrMoveWhenGiving) ?? false;
             set { if (!value) RemoveProperty(PropertyBool.DontTurnOrMoveWhenGiving); else SetProperty(PropertyBool.DontTurnOrMoveWhenGiving, value); }
+        }
+
+        /// <summary>
+        /// WaffleACE fork (PropertyBool 9111). On a thrown weapon: a non-player thrower's projectile flies at the scale of the
+        /// copy in its hand. Opt-in; see Creature_Missile.ResolveThrownProjectileScale.
+        /// </summary>
+        public bool ThrownProjectileMatchesHeldScale
+        {
+            get => GetProperty(PropertyBool.ThrownProjectileMatchesHeldScale) ?? false;
+            set { if (!value) RemoveProperty(PropertyBool.ThrownProjectileMatchesHeldScale); else SetProperty(PropertyBool.ThrownProjectileMatchesHeldScale, value); }
         }
 
         /// <summary>

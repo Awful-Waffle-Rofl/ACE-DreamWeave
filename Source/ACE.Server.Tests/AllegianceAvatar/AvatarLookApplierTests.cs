@@ -498,6 +498,61 @@ namespace ACE.Server.Tests.Avatars
             Assert.IsNull(npc.HairTextureOverride);
         }
 
+        private static void GiveTemplateAnimParts(WorldObject wo, uint animationId) =>
+            wo.Biota.PropertiesAnimPart = new List<PropertiesAnimPart> { new PropertiesAnimPart { Index = 0, AnimationId = animationId } };
+
+        [TestMethod]
+        public void Captured_piece_without_anim_parts_clears_the_templates_anim_parts()
+        {
+            // an Eye-like wcid: its weenie carries a part 0 swap, but the captured (tailored) piece had none
+            const uint Eye = 9201;
+            AvatarLookApplier.PieceBuilder = wcid => { var wo = BuildPiece(wcid); GiveTemplateAnimParts(wo, 0x010012A4); return wo; };
+
+            var npc = MakeVendor();
+            AvatarLookApplier.Apply(npc, Look(Body(), Piece(Eye, EquipMask.MeleeWeapon) with { AnimPartsCaptured = true }));
+
+            var eye = npc.EquippedObjects.Values.Single(i => i.WeenieClassId == Eye);
+            Assert.AreEqual(0, eye.Biota.PropertiesAnimPart?.Count ?? 0, "the template's own part swap must not survive a capture that had none");
+        }
+
+        [TestMethod]
+        public void Legacy_piece_without_the_anim_part_flag_keeps_the_templates_anim_parts()
+        {
+            const uint Eye = 9201;
+            AvatarLookApplier.PieceBuilder = wcid => { var wo = BuildPiece(wcid); GiveTemplateAnimParts(wo, 0x010012A4); return wo; };
+
+            var legacy = AvatarLookJson.Parse(LegacyGoldenJson);
+            Assert.IsFalse(legacy.Pieces.Any(p => p.AnimPartsCaptured), "a look stored before the flag existed parses as false");
+
+            var npc = MakeVendor();
+            AvatarLookApplier.Apply(npc, Look(Body(), Piece(Eye, EquipMask.MeleeWeapon)));
+
+            var eye = npc.EquippedObjects.Values.Single(i => i.WeenieClassId == Eye);
+            Assert.AreEqual(0x010012A4u, eye.Biota.PropertiesAnimPart.Single().AnimationId, "old behaviour: template rows left alone");
+        }
+
+        [TestMethod]
+        public void Anim_part_rows_round_trip_through_capture_serialization_and_apply()
+        {
+            const uint Eye = 9201;
+            var officer = SalvageRollerVendorTests.MakePlayer(0x50000778);
+            var eyeItem = BuildPiece(Eye);
+            eyeItem.Biota.PropertiesAnimPart = new List<PropertiesAnimPart> { new PropertiesAnimPart { Index = 0, AnimationId = 0x010012A4 }, new PropertiesAnimPart { Index = 2, AnimationId = 0x01000777 } };
+            eyeItem.CurrentWieldedLocation = EquipMask.MeleeWeapon;
+            officer.EquippedObjects[eyeItem.Guid] = eyeItem;
+
+            var json = AvatarLookJson.Serialize(AvatarLookCapture.FromPlayer(officer, new DateTime(2026, 11, 28, 0, 0, 0, DateTimeKind.Utc)));
+            StringAssert.Contains(json, "\"AnimPartsCaptured\":true");
+
+            // the rebuilt piece carries a DIFFERENT template swap, which the capture must replace
+            AvatarLookApplier.PieceBuilder = wcid => { var wo = BuildPiece(wcid); GiveTemplateAnimParts(wo, 0x01000999); return wo; };
+            var npc = MakeVendor();
+            AvatarLookApplier.Apply(npc, AvatarLookJson.Parse(json));
+
+            var rows = npc.EquippedObjects.Values.Single(i => i.WeenieClassId == Eye).Biota.PropertiesAnimPart;
+            CollectionAssert.AreEqual(new[] { (0, 0x010012A4u), (2, 0x01000777u) }, rows.Select(r => ((int)r.Index, r.AnimationId)).ToArray());
+        }
+
         [TestMethod]
         public void Reduced_coat_and_its_sleeves_both_equip()
         {
@@ -651,7 +706,10 @@ namespace ACE.Server.Tests.Avatars
         // 15 HairPalette, 18 HeadObject; Stance 0x8000003E, Pose 0x420000F9 (ATOYOT); the coat (wcid 124, ChestArmor 512) carries the
         // tailored ClothingBase 0x10000ABC, palette template 85, shade 0.5 and one texture and one palette row; the sword (wcid 5555,
         // MeleeWeapon 1048576) keeps the non-tier aura 0x33001999 under DataIds 9000.
-        private const string GoldenJson = @"{""Version"":1,""DressedAtUtc"":""2026-11-21T00:00:00Z"",""Body"":{""Ints"":{""113"":2,""188"":1,""9012"":3},""Floats"":{""39"":1.1},""DataIds"":{""1"":33554434,""15"":67111680,""18"":16779776},""Strings"":{""3"":""Female"",""4"":""Aluvian""},""DefaultHairTexture"":null,""HairTexture"":null,""Stance"":2147483710,""Pose"":1107296505},""Pieces"":[{""Wcid"":124,""Slot"":512,""Ints"":{""3"":85},""Floats"":{""12"":0.5},""DataIds"":{""7"":268438204},""Bools"":{},""ObjDescRows"":[{""Kind"":0,""A"":9,""B"":83897379,""C"":83897682},{""Kind"":1,""A"":67113524,""B"":8,""C"":16}],""Name"":""Piece 124"",""Strings"":{}},{""Wcid"":5555,""Slot"":1048576,""Ints"":{},""Floats"":{},""DataIds"":{""7"":268435457,""9000"":855644569},""Bools"":{},""ObjDescRows"":[],""Name"":""Piece 5555"",""Strings"":{}}]}";
+        private const string GoldenJson = @"{""Version"":1,""DressedAtUtc"":""2026-11-21T00:00:00Z"",""Body"":{""Ints"":{""113"":2,""188"":1,""9012"":3},""Floats"":{""39"":1.1},""DataIds"":{""1"":33554434,""15"":67111680,""18"":16779776},""Strings"":{""3"":""Female"",""4"":""Aluvian""},""DefaultHairTexture"":null,""HairTexture"":null,""Stance"":2147483710,""Pose"":1107296505},""Pieces"":[{""Wcid"":124,""Slot"":512,""Ints"":{""3"":85},""Floats"":{""12"":0.5},""DataIds"":{""7"":268438204},""Bools"":{},""ObjDescRows"":[{""Kind"":0,""A"":9,""B"":83897379,""C"":83897682},{""Kind"":1,""A"":67113524,""B"":8,""C"":16}],""Name"":""Piece 124"",""Strings"":{},""AnimPartsCaptured"":true},{""Wcid"":5555,""Slot"":1048576,""Ints"":{},""Floats"":{},""DataIds"":{""7"":268435457,""9000"":855644569},""Bools"":{},""ObjDescRows"":[],""Name"":""Piece 5555"",""Strings"":{},""AnimPartsCaptured"":true}]}";
+
+        // The shape stored before anim parts were captured: no AnimPartsCaptured property on any piece.
+        private const string LegacyGoldenJson = @"{""Version"":1,""DressedAtUtc"":""2026-11-21T00:00:00Z"",""Body"":{""Ints"":{""113"":2,""188"":1,""9012"":3},""Floats"":{""39"":1.1},""DataIds"":{""1"":33554434,""15"":67111680,""18"":16779776},""Strings"":{""3"":""Female"",""4"":""Aluvian""},""DefaultHairTexture"":null,""HairTexture"":null,""Stance"":2147483710,""Pose"":1107296505},""Pieces"":[{""Wcid"":124,""Slot"":512,""Ints"":{""3"":85},""Floats"":{""12"":0.5},""DataIds"":{""7"":268438204},""Bools"":{},""ObjDescRows"":[{""Kind"":0,""A"":9,""B"":83897379,""C"":83897682},{""Kind"":1,""A"":67113524,""B"":8,""C"":16}],""Name"":""Piece 124"",""Strings"":{}},{""Wcid"":5555,""Slot"":1048576,""Ints"":{},""Floats"":{},""DataIds"":{""7"":268435457,""9000"":855644569},""Bools"":{},""ObjDescRows"":[],""Name"":""Piece 5555"",""Strings"":{}}]}";
 
         private const string NetworkingFile = "Source/ACE.Server/WorldObjects/WorldObject_Networking.cs";
 

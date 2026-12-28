@@ -153,6 +153,7 @@ namespace ACE.Server.ThreadDungeons
 
             var types = new List<ThreadEncounterTypeDef>();
             var ids = new HashSet<string>(StringComparer.Ordinal);
+            var tautKinds = new HashSet<string>(StringComparer.Ordinal);
 
             var rows = file.Types ?? new List<JsonElement>();
 
@@ -191,6 +192,13 @@ namespace ACE.Server.ThreadDungeons
                 if (!ids.Add(def.Id))
                 {
                     diagnostics.Add($"{FileName}: duplicate type id '{def.Id}'; the first stands");
+                    continue;
+                }
+
+                // Encounter Lures: a Taut Lure forces THE taut row of its kind (ThreadEncounterLure.RowFor), so one per kind.
+                if (def.Taut && !tautKinds.Add(def.Kind))
+                {
+                    diagnostics.Add($"{FileName}: {label}: a second taut row of kind '{def.Kind}'; the first stands, this one is skipped");
                     continue;
                 }
 
@@ -248,6 +256,12 @@ namespace ACE.Server.ThreadDungeons
 
             if (double.IsNaN(def.Weight) || double.IsInfinity(def.Weight) || def.Weight < 0)
                 return $"weight {def.Weight.ToString(CultureInfo.InvariantCulture)} must be a finite number >= 0";
+
+            if (def.Taut && def.Weight != 0)
+                return $"taut weight {def.Weight.ToString(CultureInfo.InvariantCulture)} must be 0: a Taut row is placed only through a Lure or by admin";
+
+            if (def.Taut && !ThreadEncounterLure.IsLureable(def.Kind))
+                return $"taut kind '{def.Kind}' is not lure-able (one of {string.Join(", ", ThreadEncounterLure.LureableKinds)})";
 
             if (def.MaxPerRun < 1)
                 return $"maxPerRun {def.MaxPerRun.Value.ToString(CultureInfo.InvariantCulture)} must be at least 1 (leave it out for no cap)";

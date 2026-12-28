@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 using ACE.Entity;
 using ACE.Entity.Enum;
@@ -34,6 +35,42 @@ public static class AvatarSeatRules
     /// </summary>
     public static bool Qualifies(HouseType type, uint? houseOwner, uint monarchGuid, uint keeperGuid) =>
         type == HouseType.Mansion && houseOwner != null && (houseOwner == monarchGuid || houseOwner == keeperGuid);
+
+    /// <summary>
+    /// How far (2D, metres) from any of the mansion's buildings the Keeper may stand and still be on its grounds. A
+    /// retail mansion lot is four surface House rows (the anchors) on one landblock; every one of its hooks (yard,
+    /// roof, floor, ceiling, wall) sits within 19.3 m of its nearest anchor (ace_world, all 80 lots), and the nearest
+    /// other lot is 714 m away. 32 m covers each building's walls, roof and yard with margin.
+    /// </summary>
+    public const float SeatGroundsRadius = 32f;
+
+    /// <summary>
+    /// True when <paramref name="keeper"/> stands on the mansion's grounds: <paramref name="onHouseProperty"/>
+    /// (House.OnProperty: an anchor's landcell, or the house dungeon) or within <see cref="SeatGroundsRadius"/> of any
+    /// of <paramref name="anchors"/> in the same instance, whether outdoors, indoors or on a roof. House.OnProperty
+    /// alone accepts only the 24 m landcell holding each anchor, which refused most of a mansion's roof and yard.
+    /// An indoor cell counts only on an anchor's own landblock: a neighbouring landblock's interiors (a dungeon) use
+    /// their own frame, so their coordinates say nothing about distance.
+    /// </summary>
+    public static bool OnGrounds(Position keeper, IEnumerable<Position> anchors, bool onHouseProperty)
+    {
+        if (onHouseProperty)
+            return true;
+        if (keeper == null || anchors == null)
+            return false;
+
+        foreach (var anchor in anchors)
+        {
+            if (anchor == null || keeper.Instance != anchor.Instance)
+                continue;
+            if (keeper.Indoors && keeper.LandblockShort != anchor.LandblockShort)
+                continue;
+            if (keeper.Distance2DSquared(anchor) <= SeatGroundsRadius * SeatGroundsRadius)
+                return true;
+        }
+
+        return false;
+    }
 
     /// <summary>True when the reseat cooldown allows a (re)seat: never seated, or seated at least reseatCooldownDays ago.</summary>
     public static bool CanReseat(DateTime? seatedAtUtc, DateTime nowUtc, AvatarTuning t)

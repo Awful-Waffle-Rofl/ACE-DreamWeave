@@ -11,6 +11,7 @@ using ACE.Entity;
 using ACE.Entity.Enum.Properties;
 using ACE.Server.Entity;
 using ACE.Server.Managers;
+using ACE.Server.TestYourMight;
 using ACE.Server.WorldEvents.Defs;
 using ACE.Server.WorldEvents.Objectives;
 using ACE.Server.WorldObjects;
@@ -32,7 +33,10 @@ namespace ACE.Server.WorldEvents
         NoAxes,
         InvalidDurations,
         CompositionFailed,
-        ObjectiveFailed
+        ObjectiveFailed,
+
+        /// <summary>A Test Your Might contest is still running (after an event, or admin-started). Appended last so the earlier values keep their numbers.</summary>
+        ContestRunning
     }
 
     /// <summary>Why <see cref="WorldEventManager.TryStopCurrent"/> refused.</summary>
@@ -108,6 +112,9 @@ namespace ACE.Server.WorldEvents
         /// this player at the event" check in this system already reads (see
         /// <see cref="WorldEvent.SampleAudience"/> and <see cref="WorldEventRewardDelivery.SpawnCaches"/>).
         ///
+        /// A death inside a live <see cref="ProtectedZoneRegistry"/> zone (the post-event contest) is protected too,
+        /// gated on world_event_death_protection alone - see <see cref="ProtectedZoneRegistry"/>.
+        ///
         /// Announced is included, not just Active, because Asheron's start line broadcasts at the Announced
         /// transition (WorldEvent.Stage), up to AnnounceLeadSeconds (default 30s) before the run reaches
         /// Active - without this, a death in that window would hear "fight without fear" and then take the
@@ -121,24 +128,40 @@ namespace ACE.Server.WorldEvents
         {
             try
             {
-                bool worldEventsEnabled;
-                bool deathProtectionEnabled;
+                // world_events_enabled is read on its own: a failure there only turns off the event half, the
+                // contest-zone half below is gated on world_event_death_protection alone.
+                var worldEventsEnabled = false;
 
                 try
                 {
                     worldEventsEnabled = Enabled;
+                }
+                catch (Exception ex)
+                {
+                    log.Warn("[WORLDEVENT] could not read world_events_enabled; treating the event half of death protection as off", ex);
+                }
+
+                bool deathProtectionEnabled;
+
+                try
+                {
                     deathProtectionEnabled = PropertyManager.GetBool("world_event_death_protection").Item;
                 }
                 catch (Exception ex)
                 {
-                    log.Warn("[WORLDEVENT] could not read world event death protection properties; treating death protection as off", ex);
+                    log.Warn("[WORLDEVENT] could not read world_event_death_protection; treating death protection as off", ex);
                     return false;
                 }
 
                 var evt = Current;
 
-                return ProtectsDeathAtCore(worldEventsEnabled, deathProtectionEnabled, evt?.State,
-                    loc, evt?.Composition?.AnchorPosition, DeathProtectionRadius(evt));
+                if (ProtectsDeathAtCore(worldEventsEnabled, deathProtectionEnabled, evt?.State,
+                        loc, evt?.Composition?.AnchorPosition, DeathProtectionRadius(evt)))
+                    return true;
+
+                // Post-event contest zones (Test Your Might). Gated on world_event_death_protection alone, so a
+                // world_events_enabled of false still allows this half.
+                return ProtectedZoneRegistry.Protects(loc, DateTime.UtcNow);
             }
             catch (Exception ex)
             {
@@ -265,7 +288,28 @@ namespace ACE.Server.WorldEvents
 
             log.Info($"[WORLDEVENT] axes loaded: sources={store.Sources.Count} families={store.Families.Count} bosses={store.Bosses.Count} goals={store.Goals.Count} rewards={store.Rewards.Count} anchors={store.Anchors.Count} diagnostics={store.Diagnostics.Count} notes={store.Notes.Count}");
 
-            return (store, BuildCatalog(store));
+            var catalog = BuildCatalog(store);
+
+            WarnUnknownMinionFamilies(store, catalog);
+
+            return (store, catalog);
+        }
+
+        /// <summary>
+        /// A named boss's minionFamilyIds that the composer would refuse (neither in families.json / a species table nor in the weenie
+        /// catalog; the same <see cref="WorldEventComposer.FamilyKnown"/> test). The store cannot make this check - it never sees the
+        /// catalog - so it is a boot warning here, and an explicit start of that boss is refused with "unknown family".
+        /// </summary>
+        internal static void WarnUnknownMinionFamilies(WorldEventAxisStore store, WorldEventCatalog catalog)
+        {
+            foreach (var boss in store?.Bosses?.Values ?? Enumerable.Empty<BossDef>())
+            {
+                foreach (var id in boss?.MinionFamilyIds ?? new List<string>())
+                {
+                    if (!WorldEventComposer.FamilyKnown(store, catalog, id))
+                        log.Warn($"[WORLDEVENT] boss '{boss.Id}' names minion family '{id}', which is in neither the axis files nor the weenie catalog; starting that boss will be refused");
+                }
+            }
         }
 
         /// <summary>
@@ -469,7 +513,7 @@ namespace ACE.Server.WorldEvents
                 composition = step.Composition;
 
                 if (WorldEvent.ValidateDurations(request.MinDurationSeconds,
-                        WorldEvent.ResolveMaxDuration(request.MaxDurationSeconds, composition.Goal?.MaxDurationSeconds ?? 0), out _))
+                        WorldEvent.ResolveMaxDuration(request.MaxDurationSeconds, WorldEvent.GoalMaxSeconds(composition.Goal)), out _))
                     return true;
             }
 
@@ -554,6 +598,15 @@ namespace ACE.Server.WorldEvents
                     return false;
                 }
 
+                // Test Your Might runs after its event has resolved, so Current is already clear. One volatile read, no lock:
+                // this is inside sync. The scheduler maps the refusal to Busy and waits; an admin sees which contest it is.
+                if (TestYourMightManager.ContestRunning)
+                {
+                    error = $"{TestYourMightManager.RunningLabel} is running; try again when it ends";
+                    refusal = WorldEventStartRefusal.ContestRunning;
+                    return false;
+                }
+
                 if (Store == null || Store.IsEmpty)
                 {
                     error = "no axes loaded";
@@ -571,6 +624,21 @@ namespace ACE.Server.WorldEvents
                 {
                     refusal = WorldEventStartRefusal.InvalidDurations;
                     return false;
+                }
+
+                // A spot the request names is judged once, before any candidate: a start-spot rule must not turn a refused
+                // spot into an event somewhere else. The largest shipped arena is used; each candidate is checked again.
+                if (request?.AnchorPosition != null)
+                {
+                    var askedRefusal = WorldEventHouseBarrier.StartRefusal(request.AnchorPosition, WorldEventHouseBarrier.FallbackArenaRadius);
+
+                    if (askedRefusal != null)
+                    {
+                        error = askedRefusal;
+                        refusal = WorldEventStartRefusal.CompositionFailed;
+                        log.Warn($"[WORLDEVENT] start refused at the asked spot {request.AnchorPosition.ToLOCString()}: {askedRefusal}");
+                        return false;
+                    }
                 }
 
                 // A pinned start is one candidate. A RANDOM start walks the composer's weighted order: a candidate the
@@ -634,6 +702,16 @@ namespace ACE.Server.WorldEvents
 
                 log.Info(composition.ToLogLine(candidate.RunId));
 
+                var kinWarning = composition.BattleSameKinWarning();
+
+                if (kinWarning != null)
+                    log.Warn($"[WORLDEVENT] run={candidate.RunId} {kinWarning}");
+
+                var warlordsLine = composition.BattleWarlordsSummary();
+
+                if (warlordsLine != null)
+                    log.Info($"[WORLDEVENT] run={candidate.RunId} {warlordsLine}");
+
                 // Two-family composition (2026-08-29): one line per RANDOMLY composed run saying which
                 // pair was drawn and how constrained the draw could be. Warn on any degraded tier, because
                 // a tier below FloorAndCaster means the catalog itself could not satisfy the pairing rule -
@@ -647,7 +725,11 @@ namespace ACE.Server.WorldEvents
                     var pairingLine = $"[WORLDEVENT] run={candidate.RunId} family pairing tier={composition.PairingTier} " +
                                       $"a={a} b={b} floor={composition.PairingFloorLevel}";
 
-                    if (composition.PairingTier == WorldEventFamilyPairing.PairTier.FloorAndCaster)
+                    // FloorOnly is the Battle's own expected tier (CandidateBattlePairs has no caster rule), not a degraded draw.
+                    var expectedTier = composition.PairingTier == WorldEventFamilyPairing.PairTier.FloorAndCaster
+                        || (composition.Goal?.TypeKind == GoalType.Battle && composition.PairingTier == WorldEventFamilyPairing.PairTier.FloorOnly);
+
+                    if (expectedTier)
                         log.Info(pairingLine);
                     else
                         log.Warn(pairingLine);
@@ -703,7 +785,7 @@ namespace ACE.Server.WorldEvents
 
             if (!WorldEvent.ValidateDurations(
                     request?.MinDurationSeconds ?? WorldEvent.DefaultMinDurationSeconds,
-                    WorldEvent.ResolveMaxDuration(request?.MaxDurationSeconds, composition.Goal?.MaxDurationSeconds ?? 0),
+                    WorldEvent.ResolveMaxDuration(request?.MaxDurationSeconds, WorldEvent.GoalMaxSeconds(composition.Goal)),
                     out error))
             {
                 refusal = WorldEventStartRefusal.InvalidDurations;
@@ -716,6 +798,19 @@ namespace ACE.Server.WorldEvents
             {
                 error ??= $"no start spot for goal '{composition.Goal?.Id}'";
                 refusal = WorldEventStartRefusal.CompositionFailed;
+                return false;
+            }
+
+            // Read after the rule, which may have moved the anchor: a spot with much of its arena behind house barriers is
+            // refused like any other start spot (a random start tries the next candidate, the scheduler the next anchor).
+            var barrierRefusal = WorldEventHouseBarrier.StartRefusal(composition.AnchorPosition,
+                WorldEventHouseBarrier.ArenaRadius(composition.Source, composition.Goal, composition.AnchorPosition));
+
+            if (barrierRefusal != null)
+            {
+                error = barrierRefusal;
+                refusal = WorldEventStartRefusal.CompositionFailed;
+                log.Warn($"[WORLDEVENT] start refused at {composition.AnchorPosition?.ToLOCString()}: {barrierRefusal}");
                 return false;
             }
 

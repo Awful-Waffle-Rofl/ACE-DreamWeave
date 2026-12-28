@@ -106,7 +106,7 @@ namespace ACE.Server.Entity
         /// Item-targeting: an Item Enchantment spell with no creature category lands on a held item (weapon and armor
         /// auras and the other item enchantments), the same test Creature_Magic uses to pick its target.
         /// Portal: any portal-type meta spell (link, recall, sending, summon, fellowship sending).
-        /// Self-drain: a Transfer whose destination is the caster, or a beneficial Transfer whose source and
+        /// Self-drain: a Transfer the caster pays for and receives (the "X to Y Self" family), or a beneficial Transfer whose source and
         /// destination are both the target (see the comment at the rule).
         /// </summary>
         public static SpellBindFacts FactsFrom(MagicSchool school, bool hasItemCategory, SpellType metaType, TransferFlags transfer, bool isBeneficial,
@@ -120,11 +120,14 @@ namespace ACE.Server.Entity
                 || metaType == SpellType.PortalSummon
                 || metaType == SpellType.FellowPortalSending;
 
-            // Owner ruling: refuse a Transfer that lands on the caster itself (the "X to Y Self" family), and a
-            // beneficial Transfer whose source AND destination are both the target (it would convert the owner's own
-            // vitals). "X to Y Other" harmful drains are allowed. Infuse-style spells (the pet pays, the owner receives) pass this rule but are refused as Unusable below, because the caster brain never casts a beneficial Transfer.
+            // Owner ruling: refuse a Transfer that costs the caster's own vitals and lands on the caster (the "X to Y Self"
+            // family, CasterSource | CasterDestination), and a beneficial Transfer whose source AND destination are both the
+            // target (the "X to Y Other" conversions, which would convert the owner's own vitals). Drains ("Drain X Other",
+            // TargetSource | CasterDestination) take from the target and cost the caster nothing, so they are allowed (owner
+            // ruling 2026-12-17): the pet drains its enemy and keeps the vital. Infuse-style spells (the pet pays, the owner
+            // receives) pass this rule but are refused as Unusable below, because the caster brain never casts a beneficial Transfer.
             var selfDrain = metaType == SpellType.Transfer
-                && (transfer.HasFlag(TransferFlags.CasterDestination)
+                && ((transfer.HasFlag(TransferFlags.CasterSource) && transfer.HasFlag(TransferFlags.CasterDestination))
                     || (isBeneficial && transfer.HasFlag(TransferFlags.TargetSource) && transfer.HasFlag(TransferFlags.TargetDestination)));
 
             var unusable = PetCasterBrain.ClassifySpell(metaType, isBeneficial, selfTargeted, boost, vitalDamageType, align, out _) == CasterSpellKind.Unusable;
@@ -178,7 +181,7 @@ namespace ACE.Server.Entity
                 case BindVerdict.RefusedPortal:
                     return $"{spellName} is a portal spell, so a summon cannot bind it.";
                 case BindVerdict.RefusedSelfDrain:
-                    return $"{spellName} costs the caster's own vitals, so a summon cannot bind it.";
+                    return $"{spellName} converts vitals rather than attacking, so a summon cannot bind it.";
                 case BindVerdict.RefusedCannotCast:
                     return $"You are not trained in the school of {spellName}, so you cannot bind it.";
                 case BindVerdict.RefusedUnusable:

@@ -49,7 +49,7 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
         private const int Seed = 424242;
         private const long MaxCreatureHealth = 2_000_000_000;
         private const int GauntletCurveTop = 1000;
-        private const int TimingRepeats = 5;
+        private const int TimingRepeats = 1;
 
         internal sealed record ProbeRow(int Level, int Headcount, bool Extended, string Threw, int Entries, bool AllFinite,
             long MaxShapedHealth, long MinShapedHealth, double MaxPlanHealthDouble, bool BossPresent, bool BossNoCandidate,
@@ -213,8 +213,8 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
 
             try
             {
-                // TimingRepeats cold-memo builds of the same spec; the plan is deterministic per spec, the elapsed time is
-                // the median (one noisy GC or JIT pause does not decide the row).
+                // One cold-memo build per row by default (TimingRepeats = 1); the plan is deterministic per spec. With more repeats
+                // the elapsed time is the median. The timing is informational only: no assertion reads it.
                 for (var i = 0; i < TimingRepeats; i++)
                 {
                     ThreadPlanCache.Invalidate();

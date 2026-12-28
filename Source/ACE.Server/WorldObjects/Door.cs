@@ -167,6 +167,32 @@ namespace ACE.Server.WorldObjects
             }
         }
 
+        /// <summary>
+        /// A scripted exit (the Drift Tier window's exitDoorGuid): opens the door if it is not open, never closes or toggles it,
+        /// and makes it close itself its ResetInterval from now. The new UseTimestamp voids an earlier auto-close timer (Reset
+        /// compares it). A locked door opens too (Reset locks a DefaultLocked one again); a door still animating shut reopens,
+        /// and its pending FinalizeClose sees IsOpen and does nothing. A SealedShut door is left alone. Landblock thread.
+        /// </summary>
+        public void OpenAndRestartTimer()
+        {
+            if (SealedShut)
+            {
+                log.Warn($"[DOOR] '{Name}' (0x{Guid.Full:X8}) is sealed shut; not opened");
+                return;
+            }
+
+            var useTimestamp = Time.GetUnixTime();
+            UseTimestamp = useTimestamp;
+
+            if (!IsOpen)
+                Open();
+
+            var autoCloseTimer = new ActionChain();
+            autoCloseTimer.AddDelaySeconds(ResetInterval ?? 0);
+            autoCloseTimer.AddAction(this, () => Reset(useTimestamp));
+            autoCloseTimer.EnqueueChain();
+        }
+
         public void Open(ObjectGuid opener = new ObjectGuid())
         {
             if (CurrentMotionState == motionOpen)

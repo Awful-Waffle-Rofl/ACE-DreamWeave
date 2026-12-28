@@ -79,6 +79,9 @@ internal interface IGauntletWorld
     /// <summary>Sends one line to one character, if online.</summary>
     void TellCharacter(uint characterGuid, string text);
 
+    /// <summary>The character's name, logged in or not. Null when no such character is known.</summary>
+    string CharacterName(uint characterGuid);
+
     /// <summary>Sends everyone in the copy to their stamp (lifestone fallback) with <paramref name="line"/>, then lets the copy unload.</summary>
     void EvictAndRelease(GauntletRun run, string line);
 }
@@ -169,13 +172,12 @@ internal interface IGauntletFighterHooks
 
     /// <summary>
     /// The fighter's stats are fixed once, at the run's start, from the first plan it is given (wave 1's); a later call never
-    /// changes them (the hooks only clear buffs and keep the shown level at the Avatar's own level). <paramref name="wave"/> is
-    /// the wave's plan (null when that plan was refused). The run calls it with
-    /// <paramref name="clearBuffs"/> true at each Intermission start, from the next wave's plan, so buffs cast during the break
-    /// carry into the wave; and with false when a wave's stats arrive without a break (wave 1 at the end of Staging, or a
-    /// refused wave whose re-plan succeeded mid-wave), so those never wipe buffs.
+    /// changes them (the hooks only keep the shown level at the Avatar's own level). <paramref name="wave"/> is
+    /// the wave's plan (null when that plan was refused). The run calls it at each Intermission start, from the next wave's
+    /// plan, and when a wave's stats arrive without a break (wave 1 at the end of Staging, or a refused wave whose re-plan
+    /// succeeded mid-wave). It never removes the members' buffs: they carry across waves.
     /// </summary>
-    void Restamp(GauntletRun run, GauntletWavePlan wave, bool clearBuffs);
+    void Restamp(GauntletRun run, GauntletWavePlan wave);
 
     /// <summary>The respawn hold after a fighter death is over: bring it back at the centre at full health.</summary>
     void Respawn(GauntletRun run);
@@ -259,7 +261,7 @@ internal sealed class NoGauntletHooks : IGauntletFighterHooks, IGauntletDeathHoo
     public const int DefaultClaimWindowSeconds = 300;
 
     public void Spawn(GauntletRun run) { }
-    public void Restamp(GauntletRun run, GauntletWavePlan wave, bool clearBuffs) { }
+    public void Restamp(GauntletRun run, GauntletWavePlan wave) { }
     public void Respawn(GauntletRun run) { }
     void IGauntletFighterHooks.Remove(GauntletRun run) { }
     public void Ensure(GauntletRun run) { }

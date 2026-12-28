@@ -22,7 +22,9 @@ namespace ACE.Server.Avatars.Gauntlet;
 /// WorldEventHooks.AvatarEventHost, so World Events reaches it only through that seam, and only for a run with an AvatarId.
 /// <list type="bullet">
 /// <item>Active: the summoned vendor despawns, and a fighter (AvatarFighterFactory: dressed, 2x, NPC-presented) is placed at
-/// the event anchor, leashed to <see cref="LeashRadius"/>. It follows the highest-level living player near the anchor.</item>
+/// the event anchor. It holds the anchor (owner ruling 2026-12-03): it fights monsters within
+/// GauntletAvatarFighter.EngageRadius (30 m) of the anchor, never chases past <see cref="LeashRadius"/>, follows no player, and
+/// walks back to the anchor when nothing is left to fight.</item>
 /// <item>Each wave: restamped at min(Avatar level, the wave band's top) from the World Events band basis
 /// (WorldEventHooks.AvatarFighterBasisAt) through the Gauntlet fighter's stats function.</item>
 /// <item>A fall: it returns after <see cref="RespawnSeconds"/>, at the anchor, at full health.</item>
@@ -35,13 +37,23 @@ internal sealed class AvatarEventFighterHost : IAvatarEventHost
 {
     private static readonly ILog log = LogManager.GetLogger(System.Reflection.MethodBase.GetCurrentMethod().DeclaringType);
 
-    /// <summary>The event radius the fighter is leashed to, in metres (design part B).</summary>
+    /// <summary>
+    /// The event radius, in metres (design part B): the fighter's self-leash (a chase never carries it farther from the
+    /// anchor) and the reach of the people it speaks to and counts as participants. Targets are bounded tighter, by
+    /// GauntletAvatarFighter.EngageRadius.
+    /// </summary>
     public const float LeashRadius = 60.0f;
 
     /// <summary>Seconds a fallen event fighter is held out before it returns (design part B).</summary>
     public const double RespawnSeconds = 60.0;
 
     public const string SummonRefusal = "The Avatar is in the field with your allegiance's event. It cannot be summoned until the event ends.";
+
+    /// <summary>
+    /// /avatar summon from inside a live Allegiance Gauntlet arena copy (owner ruling 2026-11-28: the summoned NPC stood idle
+    /// beside the fighter and read as a second Avatar). Any summoner in the copy, of any allegiance.
+    /// </summary>
+    public const string GauntletArenaSummonRefusal = "The Avatar cannot be summoned inside an Allegiance Gauntlet arena.";
 
     public static AvatarEventFighterHost Live { get; } = new AvatarEventFighterHost();
 
@@ -104,6 +116,12 @@ internal sealed class AvatarEventFighterHost : IAvatarEventHost
         public readonly Position Anchor;
         public volatile GauntletAvatarFighter Fighter;
         public volatile GauntletFighterStamp LastStamp;
+
+        /// <summary>
+        /// The members' buffs read off a fighter that fell (or was lost) and not yet written onto its replacement
+        /// (<see cref="GauntletFighterBuffs"/>). Taken once per body, consumed by the placement that succeeds.
+        /// </summary>
+        public volatile List<FighterBuff> CarriedBuffs;
         public volatile bool Removed;
         public volatile bool EverPlaced;
         public int BandTop;
@@ -129,6 +147,19 @@ internal sealed class AvatarEventFighterHost : IAvatarEventHost
         /// <summary>Members may heal and buff the fighter while its event is on.</summary>
         public bool IsLiveCopy => !Removed;
 
+        /// <summary>Reads the members' buffs off a body that is about to be replaced; once, so a retry never re-reads against a later clock.</summary>
+        public void CarryBuffsFrom(GauntletAvatarFighter fighter)
+        {
+            try
+            {
+                CarriedBuffs ??= GauntletFighterBuffs.Capture(fighter, Host.Now());
+            }
+            catch (Exception ex)
+            {
+                log.Error($"[AVATAR] event run {Event?.RunId}: fighter 0x{fighter?.Guid}: reading its buffs threw; the replacement starts unbuffed", ex);
+            }
+        }
+
         public void OnFighterDied(GauntletAvatarFighter fighter)
         {
             lock (this)
@@ -136,6 +167,7 @@ internal sealed class AvatarEventFighterHost : IAvatarEventHost
                 if (Removed || !ReferenceEquals(Fighter, fighter))
                     return;
 
+                CarryBuffsFrom(fighter);
                 Fighter = null;
                 PendingUntil = Host.PendingDeadline();
             }
@@ -251,6 +283,7 @@ internal sealed class AvatarEventFighterHost : IAvatarEventHost
         {
             log.Warn($"[AVATAR] event run {slot.Event?.RunId}: fighter 0x{stale.Guid} left the world without a death; replacing it");
             stale.Owner = null;
+            slot.CarryBuffsFrom(stale);
             SafeDestroy(stale);
         }
 
@@ -356,6 +389,25 @@ internal sealed class AvatarEventFighterHost : IAvatarEventHost
         }
     }
 
+    /// <summary>Writes the slot's carried member buffs onto a new body, with what is left of each. Never throws into the placement.</summary>
+    private void RestoreBuffs(Slot slot, GauntletAvatarFighter fighter)
+    {
+        var carried = slot.CarriedBuffs;
+
+        if (carried == null || carried.Count == 0)
+            return;
+
+        try
+        {
+            var n = GauntletFighterBuffs.Restore(fighter, carried, Now());
+            log.Info($"[AVATAR] event run {slot.Event?.RunId}: the fighter returns with {n} of {carried.Count} carried member buff(s)");
+        }
+        catch (Exception ex)
+        {
+            log.Error($"[AVATAR] event run {slot.Event?.RunId}: restoring the fighter's carried buffs threw; it returns without them", ex);
+        }
+    }
+
     /// <summary>Builds, stamps and places a fighter for <paramref name="slot"/> (the anchor landblock's thread).</summary>
     internal GauntletAvatarFighter PlaceNew(Slot slot)
     {
@@ -405,6 +457,11 @@ internal sealed class AvatarEventFighterHost : IAvatarEventHost
         fighter.Participants = () => People(slot);
         fighter.Audience = () => Listeners(slot);
         fighter.Owner = slot;
+
+        // The members' buffs from the body this one replaces, BEFORE the stamp: ApplyStamp sets the new maximum health on top of
+        // the enchantments' bonus, so a health buff counts and the fighter returns at full (buffed) health.
+        RestoreBuffs(slot, fighter);
+
         fighter.ApplyStamp(slot.LastStamp, fullHealth: true);
 
         bool placed;
@@ -436,6 +493,7 @@ internal sealed class AvatarEventFighterHost : IAvatarEventHost
             if (!ended)
             {
                 slot.Fighter = fighter;
+                slot.CarriedBuffs = null;
                 slot.PlaceFailures = 0;
             }
         }

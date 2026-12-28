@@ -237,7 +237,7 @@ namespace ACE.Server.Tests.RareReissue
                 var locked = Rows(item.Clone, "weenie_properties_bool").TryGetValue(TinkerLockedProp, out var lockText) && lockText == "True";
                 int? mask = ints.TryGetValue(ModSalvageAllowMaskProp, out var maskText) ? int.Parse(maskText) : null;
                 Assert.IsFalse(ACE.Server.Entity.TinkerLock.IsRefused(locked, sourceIsManaStone: false, hasCookbookRow: false), $"{item.Clone} TinkerLocked refuses the gem and the jade");
-                Assert.IsFalse(ACE.Server.Entity.TinkerLock.ModSalvageMaskRefuses(mask, false, false, ACE.Server.Entity.TinkerLock.ModSalvageKind.Other, true, true, false), $"{item.Clone} salvage mask refuses the gem and the jade");
+                Assert.IsFalse(ACE.Server.Entity.TinkerLock.ModSalvageMaskRefuses(mask, false, false, ACE.Server.Entity.TinkerLock.ModSalvageKind.Other, true, true, false, false), $"{item.Clone} salvage mask refuses the gem and the jade");
                 Assert.IsFalse(ints.ContainsKey(9100) || ints.ContainsKey(9101) || ints.ContainsKey(9102), $"{item.Clone} carries aspect counts");
             }
         }

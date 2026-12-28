@@ -181,6 +181,9 @@ namespace ACE.Server.WorldObjects.Managers
 
         private void ClearCache()
         {
+            (WorldObject as Creature)?.MarkDebuffFeedDirty();
+            (WorldObject as Creature)?.MarkHealthFeedDirty(); // maximum health moves with enchantments
+
             hasEnchantments = null;
             hasVitae = null;
 

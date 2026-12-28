@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 using log4net;
 
@@ -137,9 +138,18 @@ namespace ACE.Server.Entity
             if (accountId == 0)
                 return 0;
 
+            return SumAugCount(PlayerManager.GetAccountPlayersSnapshot(accountId), prop);
+        }
+
+        /// <summary>
+        /// The pure half of <see cref="AccountAugCount"/>: sums <paramref name="prop"/> over the given
+        /// characters, skipping deleted and pending-deletion ones, clamped to [0, int.MaxValue].
+        /// </summary>
+        internal static int SumAugCount(IEnumerable<IPlayer> characters, PropertyInt prop)
+        {
             var total = 0L;
 
-            foreach (var character in PlayerManager.GetAccountPlayersSnapshot(accountId))
+            foreach (var character in characters)
             {
                 if (character.IsDeleted || character.IsPendingDeletion)
                     continue;
@@ -157,6 +167,26 @@ namespace ACE.Server.Entity
                 return int.MaxValue;
 
             return (int)total;
+        }
+
+        /// <summary>
+        /// What the CLIENT is told for the account-wide AugmentationMuleSpace (9062): the account sum, not
+        /// the per-character stored value, because the benefit and the price index are account-wide.
+        /// Reads PlayerManager's in-memory index only (no database), under its brief read lock, so it is
+        /// safe on the login and gem-use paths as long as the caller holds no other subsystem's lock.
+        /// </summary>
+        public static int MuleSpaceClientValue(uint accountId) => AccountAugCount(accountId, PropertyInt.AugmentationMuleSpace);
+
+        /// <summary>
+        /// Puts the account-wide mule space sum into a login int table: set when positive, removed when
+        /// zero so an absent int stays absent, as every other zero int is.
+        /// </summary>
+        internal static void ApplyMuleSpaceToLoginInts(IDictionary<PropertyInt, int> ints, int accountSum)
+        {
+            if (accountSum > 0)
+                ints[PropertyInt.AugmentationMuleSpace] = accountSum;
+            else
+                ints.Remove(PropertyInt.AugmentationMuleSpace);
         }
 
         // ---------------- the trade decision ----------------

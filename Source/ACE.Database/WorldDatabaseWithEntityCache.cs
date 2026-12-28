@@ -192,6 +192,17 @@ namespace ACE.Database
         }
 
         /// <summary>
+        /// The cached weenie for <paramref name="weenieClassId"/>, or null when it is not cached. NEVER loads: a miss is not a database read,
+        /// does not count as a cache miss and is not attributed, so a caller on a game thread can ask for a name without any cost risk.
+        /// </summary>
+        public ACE.Entity.Models.Weenie TryGetCachedWeenieNoLoad(uint weenieClassId)
+        {
+            weenieCache.TryGetValue(weenieClassId, out var value);
+
+            return value;
+        }
+
+        /// <summary>
         /// Weenies will have all their collections populated except the following: LandblockInstances, PointsOfInterest
         /// </summary>
         public ACE.Entity.Models.Weenie GetCachedWeenie(uint weenieClassId)
@@ -1542,6 +1553,12 @@ namespace ACE.Database
         {
             cachedQuest[quest.Name] = quest;
         }
+
+        /// <summary>
+        /// The cached row for this name, without ever querying: true with a null quest means "known to be absent".
+        /// For callers that must not block on the database (the quest-status feed on the player tick).
+        /// </summary>
+        public bool TryGetCachedQuest(string questName, out Quest quest) => cachedQuest.TryGetValue(questName, out quest);
 
         public Quest GetCachedQuest(string questName)
         {

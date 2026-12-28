@@ -238,6 +238,44 @@ namespace ACE.Server.Physics.Common
         }
 
         /// <summary>
+        /// For a DESTROYED object's own maint: the candidate players whose KnownObjects still hold it although this object does not list
+        /// them in KnownPlayers. The destroy broadcast (a delete sent to KnownPlayers) misses exactly these, and <see cref="DestroyObject"/>
+        /// purges only KnownPlayers, so their client keeps a ghost and their known list keeps a dead entry. Call before DestroyObject.
+        /// </summary>
+        public List<PhysicsObj> FindHoldersMissedByBroadcast(IEnumerable<PhysicsObj> candidates)
+        {
+            var missed = new List<PhysicsObj>();
+
+            if (candidates == null)
+                return missed;
+
+            foreach (var candidate in candidates)
+            {
+                if (IsHolderMissedByBroadcast(candidate))
+                    missed.Add(candidate);
+            }
+
+            return missed;
+        }
+
+        /// <summary>One candidate of <see cref="FindHoldersMissedByBroadcast"/>: a player that holds this object but is not on its broadcast list.</summary>
+        public bool IsHolderMissedByBroadcast(PhysicsObj candidate)
+        {
+            if (candidate == null || PhysicsObj == null || !candidate.IsPlayer || candidate.ObjMaint == null)
+                return false;
+
+            rwLock.EnterReadLock();
+            try
+            {
+                return !KnownPlayers.ContainsKey(candidate.ID) && candidate.ObjMaint.KnownObjectsContainsKey(PhysicsObj.ID);
+            }
+            finally
+            {
+                rwLock.ExitReadLock();
+            }
+        }
+
+        /// <summary>
         /// Adds a list of objects to the known objects list
         /// only maintained for players
         /// </summary>
@@ -1291,6 +1329,11 @@ namespace ACE.Server.Physics.Common
             {
                 // never retaliate against a target in another landblock instance (see DifferentInstance)
                 if (DifferentInstance(obj))
+                    return;
+
+                // a combat pet tracks monsters only, the rule AddVisibleTarget applies. This list feeds VisibleTargets below, so
+                // without the check a pet's owner (same society, casting a buff on it) or another pet became a target it could pick.
+                if (PhysicsObj.WeenieObj.IsCombatPet && !obj.WeenieObj.IsMonster)
                     return;
 
                 if (RetaliateTargets.ContainsKey(obj.ID))

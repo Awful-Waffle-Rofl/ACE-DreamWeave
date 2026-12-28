@@ -27,7 +27,7 @@ namespace ACE.Server.Tests
             { 44, 53 }, { 45, 1024 }, { 46, 1 }, { 47, 1 }, { 48, 45 }, { 49, 20 }, { 51, 1 },
             { 93, 1044 }, { 105, 10 }, { 106, 350 }, { 107, 2000 }, { 108, 2000 }, { 109, 250 },
             { 151, 2 }, { 158, 2 }, { 159, 45 }, { 160, 430 }, { 179, 2 }, { 263, 1024 }, { 353, 1 },
-            { 9095, 3 },
+            { 9095, 11 },
         };
 
         private static readonly Dictionary<int, double> ExpectedFloats = new Dictionary<int, double>
@@ -99,11 +99,11 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void VoidClaw_ModSalvageAllowMaskIsThree()
+        public void VoidClaw_ModSalvageAllowMaskIsEleven()
         {
             var ints = ParseNumeric(GetFile(), "weenie_properties_int");
             Assert.IsTrue(ints.TryGetValue(9095, out var mask), "int 9095 ModSalvageAllowMask missing.");
-            Assert.AreEqual(3, (int)mask, "Tourmaline (1) | Amethyst (2).");
+            Assert.AreEqual(11, (int)mask, "Tourmaline (1) | Amethyst (2) | Tailoring (8).");
         }
 
         [TestMethod]

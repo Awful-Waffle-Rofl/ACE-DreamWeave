@@ -33,7 +33,8 @@ namespace ACE.Server.WorldEvents
 
     /// <summary>
     /// Maps a world position to the nearest town a player already knows how to reach, so an announcement can
-    /// say "Holtburg (43.2N, 34.0E)" instead of bare coordinates. Players do not navigate to
+    /// say "Holtburg (43.2N, 34.0E)", or "a spot 18 clicks from Holtburg (...)" for a place well outside it, instead of
+    /// bare coordinates. Players do not navigate to
     /// coordinates; they navigate to Town Network portals - so the town list IS the Town Network:
     /// every Portal placed in landblock 0x0007, named from its portal name, positioned at its destination.
     ///
@@ -48,6 +49,15 @@ namespace ACE.Server.WorldEvents
 
         /// <summary>The Town Network dungeon landblock.</summary>
         public const ushort TownNetworkLandblock = 0x0007;
+
+        /// <summary>One map coordinate unit in metres, which players call a click (PositionExtensions.GetMapCoords).</summary>
+        public const float MetresPerClick = 240f;
+
+        /// <summary>
+        /// From this far from the town drop (metres) the announcement gives the distance; closer, the town's name alone. One
+        /// click, so a distance always rounds to 1 or more.
+        /// </summary>
+        public const float DistanceFromTownMetres = MetresPerClick;
 
         private static readonly object sync = new object();
 
@@ -186,11 +196,14 @@ namespace ACE.Server.WorldEvents
 
         /// <summary>
         /// Player-facing place text against the LIVE town list: the nearest town, then the exact map
-        /// coordinates of the event centre in brackets. Spliced after "at" and "near" by the announcement
-        /// composers.
-        ///   "Holtburg (43.2N, 34.0E)"     - nearest town + the event's own coordinates
-        ///   "43.2N, 34.0E"                - no towns loaded
-        ///   "an underground location"     - indoors, no map coordinates
+        /// coordinates of the event centre in brackets, with the distance from the town's drop when it is at least
+        /// <see cref="DistanceFromTownMetres"/> (owner ruling 2026-12-27: "Better to list the distance from the town"; it
+        /// replaces the 2026-08-16 ruling of name and coordinates only). Spliced after "at", "near", "from", "over" and
+        /// "around" by the announcement composers, so both town forms are noun phrases.
+        ///   "Holtburg (43.2N, 34.0E)"                        - at the town, the event's own coordinates
+        ///   "a spot 18 clicks from Holtburg (43.2N, 34.0E)"  - away from the town
+        ///   "43.2N, 34.0E"                                   - no towns loaded
+        ///   "an underground location"                        - indoors, no map coordinates
         /// </summary>
         public static string Describe(Position position) => Describe(position, Towns);
 
@@ -207,25 +220,54 @@ namespace ACE.Server.WorldEvents
             if (nearest == null)
                 return coords;
 
-            return $"{nearest.Value.Town.Name} ({coords})";
+            return Place(nearest.Value.Town.Name, nearest.Value.Distance, coords);
+        }
+
+        /// <summary>The town form of the place text for a point <paramref name="metres"/> from <paramref name="name"/> (pure).</summary>
+        private static string Place(string name, float metres, string coords)
+        {
+            if (metres < DistanceFromTownMetres)
+                return $"{name} ({coords})";
+
+            var clicks = (int)Math.Round(metres / MetresPerClick, MidpointRounding.AwayFromZero);
+
+            return $"a spot {clicks} {(clicks == 1 ? "click" : "clicks")} from {name} ({coords})";
         }
 
         /// <summary>
         /// The <see cref="Describe(Position, IReadOnlyList{WorldEventTown})"/> format with a caller-chosen
         /// place name in the town's slot, for a start whose location was picked from a named list (the web
-        /// Admin panel's town spots) rather than read off a player: "Zaikhal (13.6N, 0.8E)". Owner ruling
-        /// 2026-08-16 holds - place name plus the event centre's coordinates, never a distance or bearing.
-        /// A blank label falls back to the live nearest-town form, and an indoor position (no map
-        /// coordinates) yields the label alone.
+        /// Admin panel's town spots) rather than read off a player: "Zaikhal (13.6N, 0.8E)". A label that is a
+        /// loaded town's name gets that town's distance, as <see cref="Describe(Position)"/> does; any other label
+        /// has no town to measure from and keeps name and coordinates. A blank label falls back to the live
+        /// nearest-town form, and an indoor position (no map coordinates) yields the label alone.
         /// </summary>
-        public static string DescribeLabeled(string label, Position position)
+        public static string DescribeLabeled(string label, Position position) => DescribeLabeled(label, position, Towns);
+
+        /// <summary>Pure form of <see cref="DescribeLabeled(string, Position)"/> against an explicit town list.</summary>
+        public static string DescribeLabeled(string label, Position position, IReadOnlyList<WorldEventTown> list)
         {
             if (string.IsNullOrWhiteSpace(label))
-                return Describe(position);
+                return Describe(position, list);
 
+            var name = label.Trim();
             var coords = position?.GetMapCoordStr();
 
-            return coords == null ? label.Trim() : $"{label.Trim()} ({coords})";
+            if (coords == null)
+                return name;
+
+            foreach (var town in list ?? Array.Empty<WorldEventTown>())
+            {
+                if (!string.Equals(town.Name, name, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var distance = Nearest(position, new[] { town });
+
+                if (distance != null)
+                    return Place(name, distance.Value.Distance, coords);
+            }
+
+            return $"{name} ({coords})";
         }
     }
 }

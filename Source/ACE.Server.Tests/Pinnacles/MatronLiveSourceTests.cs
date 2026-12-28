@@ -80,8 +80,18 @@ namespace ACE.Server.Tests.Pinnacles
             Assert.IsTrue(System.Text.RegularExpressions.Regex.IsMatch(sealedBlock, @"return;\s*}$"), "the SealedShut block ends in its own return");
 
             var source = DoorSource();
-            Assert.AreEqual(1, CountOf(source, "Reset(useTimestamp)"), "Reset is scheduled from exactly one place");
-            Assert.AreEqual(1, CountOf(source, "Reset(") - CountOf(source, "private void Reset("), "no other caller of Reset");
+            // two places schedule it: ActOnUse (above) and the scripted exit, OpenAndRestartTimer, which refuses a sealed door too
+            Assert.AreEqual(2, CountOf(source, "Reset(useTimestamp)"), "Reset is scheduled from exactly two places");
+            Assert.AreEqual(2, CountOf(source, "Reset(") - CountOf(source, "private void Reset("), "no other caller of Reset");
+
+            var scripted = PooledLootSourceText.MethodBody(source, "public void OpenAndRestartTimer()");
+            var scriptedSealed = scripted.IndexOf("if (SealedShut)", StringComparison.Ordinal);
+            var scriptedReset = scripted.IndexOf("Reset(useTimestamp)", StringComparison.Ordinal);
+
+            Assert.IsTrue(scriptedSealed > 0 && scriptedReset > scriptedSealed && scripted.IndexOf("Open();", StringComparison.Ordinal) > scriptedSealed,
+                $"sealed={scriptedSealed} reset={scriptedReset}");
+            Assert.IsTrue(System.Text.RegularExpressions.Regex.IsMatch(PooledLootSourceText.MethodBody(scripted.Substring(scriptedSealed), "if (SealedShut)"), @"return;\s*}$"),
+                "the scripted exit's SealedShut block ends in its own return");
         }
 
         [TestMethod]

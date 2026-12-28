@@ -107,8 +107,8 @@ namespace ACE.Server.Tests.ThreadDungeons
 
             var expected = new Dictionary<string, int>
             {
-                { "pattern", 320 }, { "mantle_gem", 240 }, { "amplifier_gem", 240 }, { "aspect_gem", 240 }, { "fiber", 120 },
-                { "diamond_scarab", 70 }, { "promissory_note", 60 }, { "trade_note_250k", 50 }, { "salvage_bags", 50 },
+                { "pattern", 320 }, { "mantle_gem", 240 }, { "amplifier_gem", 240 }, { "aspect_gem", 240 }, { "mule_xp_gem", 240 }, { "fiber", 120 },
+                { "promissory_note", 60 }, { "trade_note_250k", 50 }, { "salvage_bags", 50 },
             };
 
             // Foolproof salvage: one single-wcid entry per pool bag, 160 each, none cheap.
@@ -125,10 +125,10 @@ namespace ACE.Server.Tests.ThreadDungeons
         {
             var config = ShippedConfig(out _);
 
-            var expected = new List<string> { "pattern", "fiber", "mantle_gem", "amplifier_gem", "aspect_gem" };
+            var expected = new List<string> { "pattern", "fiber", "mantle_gem", "amplifier_gem", "aspect_gem", "mule_xp_gem" };
             expected.AddRange(ACE.Server.ThreadDungeons.FoolproofSalvage.Wcids.Select(w => "foolproof_" + w));
 
-            Assert.AreEqual(19, expected.Count, "sanity: five plus the 14 foolproof bags");
+            Assert.AreEqual(20, expected.Count, "sanity: six plus the 14 foolproof bags");
             CollectionAssert.AreEquivalent(expected, config.OnePerPlayer.ToList());
             Assert.IsTrue(config.OnePerPlayer.All(config.Prices.ContainsKey), "every capped id is priced");
             Assert.IsFalse(config.OnePerPlayer.Overlaps(config.Cheap), "no cheap entry is capped");
@@ -169,8 +169,8 @@ namespace ACE.Server.Tests.ThreadDungeons
 
             var expected = new Dictionary<string, double>
             {
-                { "pattern", 80 }, { "mantle_gem", 80 }, { "amplifier_gem", 80 }, { "aspect_gem", 80 }, { "fiber", 15 },
-                { "diamond_scarab", 8.75 }, { "promissory_note", 7.5 }, { "trade_note_250k", 6.25 }, { "salvage_bags", 6.25 },
+                { "pattern", 80 }, { "mantle_gem", 80 }, { "amplifier_gem", 80 }, { "aspect_gem", 80 }, { "mule_xp_gem", 80 }, { "fiber", 15 },
+                { "promissory_note", 7.5 }, { "trade_note_250k", 6.25 }, { "salvage_bags", 6.25 },
             };
 
             foreach (var wcid in ACE.Server.ThreadDungeons.FoolproofSalvage.Wcids)
@@ -220,12 +220,17 @@ namespace ACE.Server.Tests.ThreadDungeons
         public void FlatPricing_IsUnchanged_GoldenValues()
         {
             var shipped = ShippedConfig(out var prize);
+
+            // the goldens predate the mule XP gem entry, so they are drawn from the table as it was: without it
+            var entries = prize.Entries.Where(e => e.Id != "mule_xp_gem").ToList();
+            Assert.AreEqual(prize.Entries.Count - 1, entries.Count, "fixture: exactly the one later entry left out");
+
             var golden = new (int Seed, double Mult, string Stall)[]
             {
-                (1, 0.9259498401665827, "aspect_gem=229 diamond_scarab=59 salvage_bags=44"),
+                (1, 1.3431391703398616, "amplifier_gem=318 promissory_note=78 fiber=175"),
                 (7, 1.357127081047337, "fiber=148 promissory_note=89 mantle_gem=348 trade_note_250k=73"),
-                (42, 1.3933062735448156, "aspect_gem=335 pattern=417 promissory_note=88 trade_note_250k=66 diamond_scarab=93"),
-                (2026, 1.5371064391159948, "trade_note_250k=70 fiber=191 foolproof_36626=263"),
+                (42, 1.0429910484203095, "aspect_gem=251 amplifier_gem=241 promissory_note=61 trade_note_250k=50 salvage_bags=52"),
+                (2026, 1.5371064391159948, "trade_note_250k=70 fiber=191 foolproof_36628=263"),
             };
 
             var flatOnly = Parse(ShippedConfigWith(d => { d.Remove("pricePercent"); return d; }), out var error);
@@ -236,7 +241,7 @@ namespace ACE.Server.Tests.ThreadDungeons
             {
                 foreach (var (seed, mult, expected) in golden)
                 {
-                    var stock = PeddlerEncounterType.BuildStock(config, prize.Entries, _ => true, new Random(seed), 120, Pool, out var m);
+                    var stock = PeddlerEncounterType.BuildStock(config, entries, _ => true, new Random(seed), 120, Pool, out var m);
                     Assert.AreEqual(mult, m, $"seed {seed}: the spawn multiplier");
                     Assert.AreEqual(expected, string.Join(" ", stock.Select(o => $"{o.EntryId}={o.Price}")), $"seed {seed}: the flat stall");
 
@@ -245,7 +250,7 @@ namespace ACE.Server.Tests.ThreadDungeons
                 }
             }
 
-            var flatPlan = new PeddlerPlan(null, flatOnly, PeddlerEncounterType.BuildStock(flatOnly, prize.Entries, _ => true, new Random(42), 120, Pool, out var fm), fm);
+            var flatPlan = new PeddlerPlan(null, flatOnly, PeddlerEncounterType.BuildStock(flatOnly, entries, _ => true, new Random(42), 120, Pool, out var fm), fm);
             Assert.IsFalse(flatPlan.HasPercentPricing);
 
             foreach (var o in flatPlan.Offers)
@@ -331,7 +336,9 @@ namespace ACE.Server.Tests.ThreadDungeons
         {
             using var doc = ShippedFile();
             var types = doc.RootElement.GetProperty("types").EnumerateArray().ToList();
-            var defense = types.Single(r => r.GetProperty("kind").GetString() == "defense").GetProperty("placement").GetRawText();
+            // The plain Defense row: defense_taut shares the kind and is excluded by its taut flag.
+            var defense = types.Single(r => r.GetProperty("kind").GetString() == "defense"
+                && !(r.TryGetProperty("taut", out var t) && t.ValueKind == JsonValueKind.True)).GetProperty("placement").GetRawText();
             var peddler = types.Single(r => r.GetProperty("kind").GetString() == "peddler").GetProperty("placement").GetRawText();
 
             Assert.AreEqual(Normalize(defense), Normalize(peddler));
@@ -532,7 +539,7 @@ namespace ACE.Server.Tests.ThreadDungeons
         public void Stock_StopsEarly_WhenFewerEntriesAreAvailable_AndIsEmptyWhenNone()
         {
             var config = ShippedConfig(out var prize);
-            var onlyTwo = new HashSet<uint> { 20630, 7299 };
+            var onlyTwo = new HashSet<uint> { 20630, 43901 };
 
             var stock = PeddlerEncounterType.BuildStock(config, prize.Entries, w => onlyTwo.Contains(w), new Random(3), null, null, out _);
             Assert.AreEqual(2, stock.Count, "only two entries have weenies");
@@ -559,7 +566,6 @@ namespace ACE.Server.Tests.ThreadDungeons
             ThreadEncounterPrizeEntry Entry(string id) => prize.Entries.Single(e => e.Id == id);
 
             Assert.AreEqual("Trade Note (250,000) x5", PeddlerEncounterType.BundleName(Entry("trade_note_250k"), "Trade Note (250,000)"));
-            Assert.AreEqual("Diamond Scarab x5", PeddlerEncounterType.BundleName(Entry("diamond_scarab"), "Diamond Scarab"));
             Assert.AreEqual("Promissory Note x5", PeddlerEncounterType.BundleName(Entry("promissory_note"), "Promissory Note"));
             Assert.AreEqual("Salvage Bundle (2-4 bags)", PeddlerEncounterType.BundleName(Entry("salvage_bags"), "Salvaged Amethyst"));
             Assert.AreEqual("Sold by the Wandering Peddler. Goes straight into your pack when you buy it.", PeddlerEncounterType.BundleDescription);

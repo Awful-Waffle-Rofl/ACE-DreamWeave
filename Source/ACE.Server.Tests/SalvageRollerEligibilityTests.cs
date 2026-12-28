@@ -392,8 +392,8 @@ namespace ACE.Server.Tests
             Assert.AreEqual(SalvageRollerEligibility.NotFullMessage("Hammer of GreenJade"), Refusal(Basket(ring, Hammer(MaterialType.GreenJade, structure: 4))));
             Assert.IsNull(Refusal(Basket(ring, Hammer(MaterialType.GreenJade))));
 
-            // the other jewelry material is not Green Jade
-            Assert.AreEqual(SalvageRollerEligibility.UnsupportedMaterialMessage, Refusal(Basket(ring, Hammer(MaterialType.Granite))));
+            // a material outside SalvageForge.MaterialTable is not Green Jade
+            Assert.AreEqual(SalvageRollerEligibility.UnsupportedMaterialMessage, Refusal(Basket(ring, Hammer(MaterialType.Pine))));
         }
 
         [TestMethod]
@@ -500,6 +500,9 @@ namespace ACE.Server.Tests
             var sword = Weapon();
 
             Assert.AreEqual("The Salvage Roller does not work tiger eye.", Refusal(Basket(sword, Hammer(MaterialType.TigerEye))));
+            Assert.AreEqual(SalvageRollerEligibility.UnsupportedMaterialMessage, Refusal(Basket(sword, Hammer(MaterialType.Pine))));
+
+            // a retail tinker Hammer (Granite, 1008852) is a real Hammer but not roller fuel: it runs the retail recipe path
             Assert.AreEqual(SalvageRollerEligibility.UnsupportedMaterialMessage, Refusal(Basket(sword, Hammer(MaterialType.Granite))));
 
             // the alpha maximizer carries no MaterialType, so it fails every material match
@@ -555,6 +558,38 @@ namespace ACE.Server.Tests
             var body = PooledLootSourceText.Read("Source/ACE.Server/SalvageRoller/SalvageRollerEligibility.cs");
 
             StringAssert.Contains(body, "TinkerLock.IsRefused(source, target) ? TinkerLock.RefusalMessage(source, target) : null");
+        }
+
+        /// <summary>
+        /// The roller's tinker-lock step with the PRODUCTION seam (TinkerLock.IsRefused / RefusalMessage), on a tinker-locked
+        /// Knot bracelet: a Green Jade Hammer gets no lock refusal and the whole verify passes, while a Steel Hammer is refused
+        /// by the lock with the Knot text. (Through the whole verify a Steel Hammer stops earlier, at the material switch, so
+        /// the lock half is asked of the seam directly.) Only the cook_book lookup is replaced: no world database here.
+        /// </summary>
+        [TestMethod]
+        public void TinkerLock_ProductionSeam_LockedBracelet_AdmitsGreenJadeHammer_RefusesSteelHammer()
+        {
+            var savedCookbook = TinkerLock.HasCookbookRow;
+            try
+            {
+                SalvageRollerEligibility.TinkerLockRefusal = savedTinkerLock;
+                TinkerLock.HasCookbookRow = (_, __) => false;
+
+                var bracelet = JewelryAspectApplicatorTests.Jewelry("Glass Turtle Bracelet", EquipMask.WristWear, 2, 2, 2);
+                bracelet.SetProperty(PropertyBool.TinkerLocked, true);
+                bracelet.SetProperty(PropertyFloat.KnotTraitShieldTrade, 0.5);
+                Assert.IsTrue(TinkerLock.IsKnotItem(bracelet), "harness: a Knot item");
+
+                var jade = Hammer(MaterialType.GreenJade);
+                Assert.IsNull(SalvageRollerEligibility.TinkerLockRefusal(jade, bracelet), "Green Jade Hammer: no lock refusal");
+                Assert.IsNull(Refusal(Basket(bracelet, jade)), "Green Jade Hammer: the whole roller verify passes");
+
+                Assert.AreEqual(TinkerLock.KnotRefusalText, SalvageRollerEligibility.TinkerLockRefusal(Hammer(MaterialType.Steel), bracelet), "Steel Hammer");
+            }
+            finally
+            {
+                TinkerLock.HasCookbookRow = savedCookbook;
+            }
         }
 
         [TestMethod]

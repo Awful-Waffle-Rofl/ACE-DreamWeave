@@ -140,7 +140,13 @@ namespace ACE.Server.WorldObjects.Entity
         public uint Current
         {
             get => propertiesAttribute2nd.CurrentLevel;
-            set => propertiesAttribute2nd.CurrentLevel = value;
+            set
+            {
+                propertiesAttribute2nd.CurrentLevel = value;
+
+                if (Vital == PropertyAttribute2nd.MaxHealth)
+                    creature.MarkHealthFeedDirty();
+            }
         }
 
         public uint MaxValue => GetMaxValue(true);

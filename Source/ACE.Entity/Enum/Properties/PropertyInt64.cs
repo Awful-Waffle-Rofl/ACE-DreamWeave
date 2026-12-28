@@ -56,6 +56,11 @@ namespace ACE.Entity.Enum.Properties
         [Ephemeral]
         AccountQuestStampCount = 9019,
 
+        /* Quest stamp milestones (WaffleACE): the highest account quest stamp total ever seen, persisted per
+           character as max(stored, live 9019 total) at login and on every stamp increment. The account's
+           milestone level is the max of this over its characters, so effects never shrink. */
+        AccountQuestStampHighWater = 9031,
+
         /* Survival challenge (WaffleACE): a player's best seconds-survived in the instanced survival arena run */
         BestSurvivalScore     = 9020,
 
@@ -117,5 +122,13 @@ namespace ACE.Entity.Enum.Properties
            transfers, admin adds and spends do not change it - they are not earnings. */
         [Ephemeral]
         LuminanceEarnedThisSession = 9102,
+
+        /* Fighting Mules (Docs/MuleVendor/2026-12-17-fighting-mules-design.md): on a player, unix time (seconds, UTC)
+           until which the player may not summon a mule again after a mule combat death (a dismissal, leash, owner death or portal never blocks). Never SendOnLogin. */
+        MuleCombatBlockedUntil = 9103,
+
+        /* Mule's Gem of Knowledge: on a Gem, the XP it grants the player's live summoned fighting mule. Its presence marks
+           the gem (Gem.UseGem routes on it, never on a wcid), so the amount is content. */
+        MuleXpGemAmount = 9104,
     }
 }

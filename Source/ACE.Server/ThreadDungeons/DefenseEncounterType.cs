@@ -48,6 +48,9 @@ namespace ACE.Server.ThreadDungeons
         /// <summary>The Sky Rift portal recipe's scale outdoors.</summary>
         public double PortalScaleOutdoor { get; init; } = 0.6;
 
+        /// <summary>Prize rolls per winner (config "prizeRolls", 1 to 4); a Taut row pays 2.</summary>
+        public int PrizeRolls { get; init; } = 1;
+
         public const int MaxPortals = 6;
         public const int MaxPerPortal = 12;
         public const double MaxStaggerSeconds = 30.0;
@@ -226,6 +229,12 @@ namespace ACE.Server.ThreadDungeons
             public readonly List<WorldObject> PortalObjects = new List<WorldObject>();
         }
 
+        /// <summary>Test seam: the online roster members inside the run. Production is ThreadRunPresence.OnlineMembersInside.</summary>
+        internal static Func<ThreadDungeonRun, List<Player>> MembersInside = run => ThreadRunPresence.OnlineMembersInside(run);
+
+        /// <summary>Test seam: the prize grant. Production is ThreadEncounterPrize.Grant.</summary>
+        internal static Func<ThreadDungeonRun, Player, string, bool> GrantPrize = ThreadEncounterPrize.Grant;
+
         // ---- config ------------------------------------------------------------------------------------------------
 
         /// <summary>
@@ -322,8 +331,12 @@ namespace ACE.Server.ThreadDungeons
                 }
             }
 
+            if (!ThreadEncounterPrize.TryReadPrizeRolls(config, 1, 1, out var prizeRolls, out error))
+                return null;
+
             return new DefenseConfig
             {
+                PrizeRolls = prizeRolls,
                 Wcids = wcids,
                 PortalsMin = portalsMin,
                 PortalsMax = portalsMax,
@@ -998,8 +1011,8 @@ namespace ACE.Server.ThreadDungeons
         /// <summary>
         /// THE reward hook. Called once, on the pillar's landblock queue, when a defense ends with the pillar standing
         /// (<paramref name="outcome"/> Success or Timeout). Every online member inside the run at this moment
-        /// (ThreadRunPresence.OnlineMembersInside) gets one shared encounter prize (ThreadEncounterPrize.Grant, owner
-        /// ruling 2026-11-09), which delivers on each winner's own landblock thread.
+        /// (ThreadRunPresence.OnlineMembersInside) gets the row's prizeRolls encounter prize rolls (default 1;
+        /// ThreadEncounterPrize.GrantRolls, owner ruling 2026-11-09), each delivering on the winner's own landblock thread.
         /// </summary>
         internal static void OnDefenseSucceeded(ThreadEncounterInstance instance, DefenseOutcome outcome)
         {
@@ -1008,13 +1021,8 @@ namespace ACE.Server.ThreadDungeons
             if (run == null)
                 return;
 
-            var granted = 0;
-
-            foreach (var winner in ThreadRunPresence.OnlineMembersInside(run))
-            {
-                if (ThreadEncounterPrize.Grant(run, winner, KindName))
-                    granted++;
-            }
+            var rolls = (instance.State as DefenseState)?.Config?.PrizeRolls ?? 1;
+            var granted = ThreadEncounterPrize.GrantRolls(instance, MembersInside(run), rolls, winner => GrantPrize(run, winner, KindName));
 
             run.RecordEncounterOutcome($"{instance}: reward hook ({outcome}); {granted} prize(s) granted");
             log.Info($"[DYNDUNGEON] {run} {instance} defense succeeded ({outcome}); {granted} prize(s) granted");

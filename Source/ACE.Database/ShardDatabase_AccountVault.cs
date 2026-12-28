@@ -819,10 +819,11 @@ namespace ACE.Database
         }
 
         /// <summary>
-        /// Every grant naming this character as the grantee, across every owner account, ordered by
-        /// owner account. The /mule search all read: "which mules are shared with me".
+        /// Every grant naming any of these characters as the grantee, across every owner account, ordered
+        /// by owner account then id. The "which mules are shared with me" read: a grant covers the whole
+        /// account of the character it names, so the caller passes every character on the asking account.
         ///
-        /// Returns NULL if the read failed; an empty list means nothing is shared with this character.
+        /// Returns NULL if the read failed; an empty list means nothing is shared with these characters.
         /// See the read failure contract on the class doc - the caller reports a failed read as
         /// "shared mules unavailable", never as "nothing is shared with you".
         ///
@@ -830,22 +831,33 @@ namespace ACE.Database
         /// (Database/Updates/Shard/2026-09-22-00-Account-Vault-Grant-Grantee-Index.sql); without it
         /// this is a full scan, because the unique key leads with owner_Account_Id.
         /// </summary>
-        public List<AccountVaultGrant> GetAccountVaultGrantsForGrantee(uint granteeCharacterGuid)
+        public List<AccountVaultGrant> GetAccountVaultGrantsForGrantees(IReadOnlyCollection<uint> granteeCharacterGuids)
         {
             try
             {
+                // A List, not an array: an array's Contains binds to the span overload, which EF cannot translate.
+                var guids = granteeCharacterGuids.ToList();
+
+                if (guids.Count == 0)
+                    return new List<AccountVaultGrant>();
+
                 using (var context = new ShardDbContext())
                 {
                     context.ChangeTracker.QueryTrackingBehavior = QueryTrackingBehavior.NoTracking;
 
-                    return context.AccountVaultGrant.Where(g => g.GranteeCharacterGuid == granteeCharacterGuid).OrderBy(g => g.OwnerAccountId).ToList();
+                    return AccountVaultGrantsForGranteesQuery(context, guids).ToList();
                 }
             }
             catch (Exception ex)
             {
-                log.Error($"[VAULT] GetAccountVaultGrantsForGrantee failed for grantee 0x{granteeCharacterGuid:X8}: {ex.GetFullMessage()}");
+                log.Error($"[VAULT] GetAccountVaultGrantsForGrantees failed for {granteeCharacterGuids?.Count ?? 0} grantee characters: {ex.GetFullMessage()}");
                 return null;
             }
+        }
+
+        internal static IQueryable<AccountVaultGrant> AccountVaultGrantsForGranteesQuery(ShardDbContext context, List<uint> guids)
+        {
+            return context.AccountVaultGrant.Where(g => guids.Contains(g.GranteeCharacterGuid)).OrderBy(g => g.OwnerAccountId).ThenBy(g => g.Id);
         }
 
         /// <summary>
@@ -858,44 +870,54 @@ namespace ACE.Database
         /// default, EF omits the column from the INSERT while the property holds the CLR default, and
         /// the resulting value is the DATABASE SERVER'S LOCAL time while every consumer reads it as UTC.
         /// </summary>
-        public bool UpsertAccountVaultGrant(AccountVaultGrant row)
+        public bool UpsertAccountVaultGrants(IReadOnlyList<AccountVaultGrant> rows)
         {
-            if (row == null)
+            if (rows == null || rows.Count == 0 || rows.Any(r => r == null || r.OwnerAccountId != rows[0].OwnerAccountId))
             {
-                log.Error("[VAULT] UpsertAccountVaultGrant called with a null row.");
+                log.Error("[VAULT] UpsertAccountVaultGrants called with no rows, a null row or rows of more than one owner.");
                 return false;
             }
 
-            if (row.GrantedAt == default)
-                row.GrantedAt = DateTime.UtcNow;
+            var ownerAccountId = rows[0].OwnerAccountId;
 
             try
             {
+                // A List, not an array: an array's Contains binds to the span overload, which EF cannot translate.
+                var guids = rows.Select(r => r.GranteeCharacterGuid).ToList();
+
                 using (var context = new ShardDbContext())
                 {
-                    var existing = context.AccountVaultGrant.FirstOrDefault(g =>
-                        g.OwnerAccountId == row.OwnerAccountId && g.GranteeCharacterGuid == row.GranteeCharacterGuid);
+                    var stored = AccountVaultGrantRowsQuery(context, ownerAccountId, guids).ToList();
 
-                    if (existing == null)
+                    foreach (var row in rows)
                     {
-                        context.AccountVaultGrant.Add(row);
-                    }
-                    else
-                    {
-                        existing.CanWithdraw = row.CanWithdraw;
-                        existing.GranteeCharacterName = row.GranteeCharacterName;
-                        existing.GrantedAt = row.GrantedAt;
+                        if (row.GrantedAt == default)
+                            row.GrantedAt = DateTime.UtcNow;
 
-                        // A re-grant from a different character on the owner account re-labels the
-                        // shared mule after that character. A caller that knows no granter (null)
-                        // leaves the stored one alone rather than erasing it.
-                        if (row.GrantedByCharacterGuid != null)
+                        var existing = stored.FirstOrDefault(g => g.GranteeCharacterGuid == row.GranteeCharacterGuid);
+
+                        if (existing == null)
                         {
-                            existing.GrantedByCharacterGuid = row.GrantedByCharacterGuid;
-                            existing.GrantedByCharacterName = row.GrantedByCharacterName;
+                            context.AccountVaultGrant.Add(row);
+                        }
+                        else
+                        {
+                            existing.CanWithdraw = row.CanWithdraw;
+                            existing.GranteeCharacterName = row.GranteeCharacterName;
+                            existing.GrantedAt = row.GrantedAt;
+
+                            // A re-grant from a different character on the owner account re-labels the
+                            // shared mule after that character. A caller that knows no granter (null)
+                            // leaves the stored one alone rather than erasing it.
+                            if (row.GrantedByCharacterGuid != null)
+                            {
+                                existing.GrantedByCharacterGuid = row.GrantedByCharacterGuid;
+                                existing.GrantedByCharacterName = row.GrantedByCharacterName;
+                            }
                         }
                     }
 
+                    // ONE SaveChanges, which is its own transaction: every row changes or none does.
                     context.SaveChanges();
                 }
 
@@ -903,27 +925,39 @@ namespace ACE.Database
             }
             catch (Exception ex)
             {
-                log.Error($"[VAULT] UpsertAccountVaultGrant failed for owner {row.OwnerAccountId}, grantee 0x{row.GranteeCharacterGuid:X8}: {ex.GetFullMessage()}");
+                log.Error($"[VAULT] UpsertAccountVaultGrants failed for owner {ownerAccountId}, {rows.Count} row(s): {ex.GetFullMessage()}");
                 return false;
             }
         }
 
-        public int DeleteAccountVaultGrant(uint ownerAccountId, uint granteeCharacterGuid)
+        /// <summary>
+        /// Deletes this owner's rows for these grantees in ONE statement, so a revoke never half happens.
+        /// Returns the rows deleted, 0 when nothing matched or the statement failed.
+        /// </summary>
+        public int DeleteAccountVaultGrants(uint ownerAccountId, IReadOnlyCollection<uint> granteeCharacterGuids)
         {
             try
             {
+                var guids = granteeCharacterGuids.ToList();
+
+                if (guids.Count == 0)
+                    return 0;
+
                 using (var context = new ShardDbContext())
                 {
-                    return context.AccountVaultGrant
-                        .Where(g => g.OwnerAccountId == ownerAccountId && g.GranteeCharacterGuid == granteeCharacterGuid)
-                        .ExecuteDelete();
+                    return AccountVaultGrantRowsQuery(context, ownerAccountId, guids).ExecuteDelete();
                 }
             }
             catch (Exception ex)
             {
-                log.Error($"[VAULT] DeleteAccountVaultGrant failed for owner {ownerAccountId}, grantee 0x{granteeCharacterGuid:X8}: {ex.GetFullMessage()}");
+                log.Error($"[VAULT] DeleteAccountVaultGrants failed for owner {ownerAccountId}, {granteeCharacterGuids?.Count ?? 0} grantee(s): {ex.GetFullMessage()}");
                 return 0;
             }
+        }
+
+        internal static IQueryable<AccountVaultGrant> AccountVaultGrantRowsQuery(ShardDbContext context, uint ownerAccountId, List<uint> guids)
+        {
+            return context.AccountVaultGrant.Where(g => g.OwnerAccountId == ownerAccountId && guids.Contains(g.GranteeCharacterGuid));
         }
 
         /// <summary>

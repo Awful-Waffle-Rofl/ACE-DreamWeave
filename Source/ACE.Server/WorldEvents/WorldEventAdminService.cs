@@ -9,6 +9,7 @@ using ACE.Entity;
 using ACE.Server.Entity.Actions;
 using ACE.Server.Managers;
 using ACE.Server.Managers.Market;
+using ACE.Server.WorldEvents.Battle;
 using ACE.Server.WorldEvents.Defs;
 
 using log4net;
@@ -78,6 +79,12 @@ namespace ACE.Server.WorldEvents
 
         /// <summary>Absent/null = the source default; else random | none | wisps | balls | rain (case-insensitive).</summary>
         public string Hazard { get; set; }
+
+        /// <summary>Absent/null = the source's own roll; else fire | acid | frost | lightning | earth (case-insensitive), pinning the run's element.</summary>
+        public string Element { get; set; }
+
+        /// <summary>Absent/null = the random draw; else exactly two named-boss ids, side A first, pinning a Battle's warlords (any other goal refuses).</summary>
+        public List<string> Warlords { get; set; }
 
         public WorldEventLocationBody Location { get; set; }
     }
@@ -362,7 +369,7 @@ namespace ACE.Server.WorldEvents
             var namedGoal = body.GoalId?.Trim().ToLowerInvariant();
 
             if (namedGoal != null && store != null && store.Goals.TryGetValue(namedGoal, out var goalDef))
-                goalMax = goalDef.MaxDurationSeconds;
+                goalMax = WorldEvent.GoalMaxSeconds(goalDef);
 
             var effectiveMax = WorldEvent.ResolveMaxDuration(null, goalMax);
 
@@ -372,6 +379,14 @@ namespace ACE.Server.WorldEvents
 
             if (!WorldEventHazards.TryNormalizeRequest(body.Hazard, out var hazard, out var hazardError))
                 return WorldEventAdminOutcome.Fail(MarketError.WorldEventRefused, reason: hazardError);
+
+            if (!WorldEventElementPin.TryNormalize(body.Element, out var element, out var elementError))
+                return WorldEventAdminOutcome.Fail(MarketError.WorldEventRefused, reason: elementError);
+
+            var warlordsRefusal = CheckWarlords(body, store, out var warlordIds);
+
+            if (warlordsRefusal != null)
+                return WorldEventAdminOutcome.Fail(MarketError.WorldEventRefused, reason: warlordsRefusal);
 
             var random = body.Random == true;
 
@@ -423,10 +438,49 @@ namespace ACE.Server.WorldEvents
                 AllowedSourceIds = allowed,
                 Invoker = invoker,
                 Hazard = hazard,
+                Element = element,
+                WarlordIds = warlordIds,
                 TeaserLeadSeconds = teaser,
                 MinDurationSeconds = minDuration
             };
 
+            return null;
+        }
+
+        /// <summary>
+        /// The "warlords" field (the web form of --warlords): null with <paramref name="ids"/> null when absent; else the refusal for a
+        /// count other than two, a duplicate, an id that is not a named boss (the reason lists the valid ids), or a pinned goal that is
+        /// not a Battle. A random start without a goal is left to the composer, which narrows its roll to the Battle goals.
+        /// </summary>
+        internal static string CheckWarlords(WorldEventStartBody body, WorldEventAxisStore store, out List<string> ids)
+        {
+            ids = null;
+
+            if (body.Warlords == null)
+                return null;
+
+            if (body.Warlords.Count != 2 || body.Warlords.Any(string.IsNullOrWhiteSpace))
+                return "warlords needs exactly two boss ids (side A first)";
+
+            var normalized = body.Warlords.Select(w => w.Trim().ToLowerInvariant()).ToList();
+
+            if (normalized[0] == normalized[1])
+                return $"warlords needs two different bosses, got '{normalized[0]}' twice";
+
+            var goalId = string.IsNullOrWhiteSpace(body.GoalId) ? null : body.GoalId.Trim().ToLowerInvariant();
+
+            if (goalId != null && store != null && store.Goals.TryGetValue(goalId, out var goal) && goal.TypeKind != GoalType.Battle)
+                return $"warlords pins a Battle's two warlords; goal '{goalId}' is not a Battle";
+
+            if (store != null)
+            {
+                WorldEventWarlordPin.Resolve(store.Bosses, normalized, out var resolveError);
+
+                if (resolveError != null)
+                    return resolveError.Replace("--warlords", "warlords");
+            }
+
+            ids = normalized;
             return null;
         }
 
@@ -445,7 +499,12 @@ namespace ACE.Server.WorldEvents
             if (!random && string.IsNullOrWhiteSpace(body.GoalId))
                 return "goal_id is required unless random is true";
 
-            if (!random && families.Count == 0)
+            // A named boss that brings its own minion families (BossDef.MinionFamilyIds) stands in for family_ids.
+            var bossBringsFamilies = store != null && !string.IsNullOrWhiteSpace(body.BossId)
+                && store.Bosses.TryGetValue(body.BossId.Trim().ToLowerInvariant(), out var pinnedBoss)
+                && pinnedBoss.Kind == BossKind.Named && pinnedBoss.MinionFamilyIds != null && pinnedBoss.MinionFamilyIds.Count > 0;
+
+            if (!random && families.Count == 0 && !bossBringsFamilies)
                 return "family_ids needs at least one family unless random is true";
 
             if (families.Any(string.IsNullOrWhiteSpace))
@@ -454,7 +513,12 @@ namespace ACE.Server.WorldEvents
             if (families.Count > WorldEventComposer.MaxComposedFamilies)
                 return $"family_ids names {families.Count} families; at most {WorldEventComposer.MaxComposedFamilies} are allowed";
 
-            if (string.IsNullOrWhiteSpace(body.RewardId) && store != null && !store.Rewards.ContainsKey(WorldEventComposer.DefaultRewardId))
+            // A named boss that brings its own rewardId stands in for reward_id, as it does for family_ids.
+            var bossBringsReward = store != null && !string.IsNullOrWhiteSpace(body.BossId)
+                && store.Bosses.TryGetValue(body.BossId.Trim().ToLowerInvariant(), out var rewardBoss)
+                && rewardBoss.Kind == BossKind.Named && !string.IsNullOrWhiteSpace(rewardBoss.RewardId);
+
+            if (string.IsNullOrWhiteSpace(body.RewardId) && !bossBringsReward && store != null && !store.Rewards.ContainsKey(WorldEventComposer.DefaultRewardId))
                 return $"reward_id is required: this server has no default '{WorldEventComposer.DefaultRewardId}' reward";
 
             // kill_boss with no boss: on a random request a blank boss is rolled (auto for kill_boss), so
@@ -481,6 +545,20 @@ namespace ACE.Server.WorldEvents
 
                 if (bossId != null && !(store.Bosses.TryGetValue(bossId, out var boss) && boss.Kind == BossKind.None))
                     return $"goal '{goalId}' brings its own finale boss; leave boss_id as {WorldEventComposer.DefaultBossId}";
+            }
+
+            // A Battle is two armies, one per family, and brings its own warlords. A pinned (non-random) start must name exactly two
+            // families and no boss; the composer's own refusals for these name the in-game flags (--family, --boss). A RANDOM request
+            // with a boss_id is not refused here: the composer skips the Battle for it (a boss pin is incompatible with a Battle).
+            if (goalId != null && store != null && store.Goals.TryGetValue(goalId, out var battleGoal) && battleGoal.TypeKind == GoalType.Battle && !random)
+            {
+                if (families.Count != 2)
+                    return $"goal '{goalId}' is two armies; family_ids needs exactly two families (side A first), not {families.Count}";
+
+                var bossId = string.IsNullOrWhiteSpace(body.BossId) ? null : body.BossId.Trim().ToLowerInvariant();
+
+                if (bossId != null && !(store.Bosses.TryGetValue(bossId, out var battleBoss) && battleBoss.Kind == BossKind.None))
+                    return $"goal '{goalId}' brings its own warlords; leave boss_id as {WorldEventComposer.DefaultBossId}";
             }
 
             return null;
@@ -558,6 +636,9 @@ namespace ACE.Server.WorldEvents
                     display_name = b.DisplayName ?? b.Id,
                     kind = Snake(b.Kind.ToString()),
                     family_id = string.IsNullOrEmpty(b.FamilyId) ? null : b.FamilyId,
+                    manual_only = b.ManualOnly,
+                    minion_family_ids = b.MinionFamilyIds ?? new List<string>(),
+                    reward_id = string.IsNullOrEmpty(b.RewardId) ? null : b.RewardId,
                 })
                 .ToList();
 
@@ -567,6 +648,9 @@ namespace ACE.Server.WorldEvents
                 display_name = "Auto (a named boss for the families)",
                 kind = WorldEventComposer.AutoBossId,
                 family_id = (string)null,
+                manual_only = false,
+                minion_family_ids = new List<string>(),
+                reward_id = (string)null,
             });
 
             var rewards = store.Rewards.Values
@@ -698,7 +782,7 @@ namespace ACE.Server.WorldEvents
                 return WorldEventAdminOutcome.Fail(MarketError.WorldEventRefused, reason: composeError);
 
             if (!WorldEvent.ValidateDurations(request.MinDurationSeconds,
-                    WorldEvent.ResolveMaxDuration(request.MaxDurationSeconds, composition.Goal?.MaxDurationSeconds ?? 0), out var durationError))
+                    WorldEvent.ResolveMaxDuration(request.MaxDurationSeconds, WorldEvent.GoalMaxSeconds(composition.Goal)), out var durationError))
                 return WorldEventAdminOutcome.Fail(MarketError.WorldEventRefused, reason: durationError);
 
             var radius = composition.Source?.RewardRadius ?? 0f;

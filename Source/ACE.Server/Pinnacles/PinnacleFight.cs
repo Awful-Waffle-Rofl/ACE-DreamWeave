@@ -27,8 +27,8 @@ namespace ACE.Server.Pinnacles
     ///     is seen alive OUTSIDE the copy without having died or logged out since they were last in it (they walked
     ///     out), or at hold expiry (measured from the delivery). Either way the end is Won and ReportBossKilled runs once.
     ///
-    /// THREADING. Every member runs on the fight's landblock thread EXCEPT <see cref="ArmResume"/> (any thread; a
-    /// Volatile flag) and the read-only status getters (<see cref="State"/>, <see cref="AwaitingDelivery"/>,
+    /// THREADING. Every member runs on the fight's landblock thread EXCEPT <see cref="ArmResume"/> and
+    /// <see cref="TryClaimReturn"/> (any thread; Volatile / compare-and-swap flags) and the read-only status getters (<see cref="State"/>, <see cref="AwaitingDelivery"/>,
     /// <see cref="Collecting"/>, <see cref="IsEnded"/>, <see cref="UnloadIntervalOverride"/>), which other threads may
     /// read for routing. No lock is taken: the live adapter marshals OnHazardEnded, OwnerDied and Forfeit onto the
     /// landblock before calling in. Hold writes the armed flag BEFORE publishing State = Held, so an ArmResume made by
@@ -67,6 +67,15 @@ namespace ACE.Server.Pinnacles
         private volatile bool collecting;
         private volatile bool isEnded;
         private int armed;
+        // A return through the Knot and /knot lower giving a held attempt up exclude each other: ONE state moved only by
+        // compare-and-swap. The return claims it on the owner's thread BEFORE the teleport (armed is only set after it), the
+        // give-up takes it on the fight's thread. GivenUp is final. A claim is the positive serial of its return, so the
+        // release of an abandoned one can never release a newer one.
+        private const int ClaimNone = 0, ClaimGivenUp = -1;
+        private int returnClaim;
+        private int returnSerial;
+        private int awayClaim;       // Held: the claim whose owner is being timed as away
+        private double? awaySince;   // Held: neither in the copy nor in portal space since
 
         // ---- won ----
         private bool cacheDelivered;
@@ -78,6 +87,13 @@ namespace ACE.Server.Pinnacles
         private double tickNow;        // monotonic now of the latest Tick / entry point
         private double heldAt;         // Held: when the hold began; Won-awaiting: when the fight was won; collecting: when the cache was placed
         private double? presentSince;  // Held: armed and owner present since
+        private PinnacleShelterSample shelter; // the World Event shelter as sampled at the top of this tick (see SampleShelterSafe)
+        private long shelterExtraMs;   // Held / Won: ms from heldAt to the tick that last saw a shelter shift the hold, for UnloadIntervalOverride
+        // The free sheltered return (see ShelteredHold), ONE state moved only by compare-and-swap: a player thread consumes it, the world
+        // thread's Held tick grants and withdraws it, and no pair of steps can leave a window where it is both used and available.
+        private const int PassNone = 0, PassAvailable = 1, PassUsed = 2;
+        private int shelterPass;
+        private volatile bool heldByAbsence; // this Held was begun by the owner walking out of the copy (not a death): the only hold the shelter can make free
         private double begunAt;        // monotonic now the fight began (wall-clock origin of a recorded clear)
         private double winWallSeconds; // wall seconds from Begin to the win (deaths and run-backs count)
         private double winFightSeconds; // Running-only fight-clock seconds at the win
@@ -159,6 +175,34 @@ namespace ACE.Server.Pinnacles
 
         public bool IsEnded => isEnded;
 
+        /// <summary>
+        /// Set when this fight is Held because the OWNER LEFT the copy (never because they died) while a World Event shelter that covers
+        /// them is open, also for such a hold already standing when the shelter opens. While set, returning to the Held fight spends no
+        /// Knot entry (PinnacleFightManager.ResumeKind answers Free): the owner left to join the event, not to abandon the trial.
+        /// ONE-SHOT: <see cref="ConsumeShelteredHold"/> takes it when the return is admitted, and it is also cleared when the sampled
+        /// shelter window is no longer open and when the fight resumes. A later return to the same hold is paid.
+        /// </summary>
+        public bool ShelteredHold => Volatile.Read(ref shelterPass) == PassAvailable;
+
+        /// <summary>
+        /// True while this Held fight is one the shelter can still make free for its owner: the owner walked out (not a death) and the
+        /// pass has not been used. The pass itself is granted on the next tick, so this is what the shelter's opening notice asks.
+        /// </summary>
+        public bool CanBeSpared => State == PinnacleFightState.Held && heldByAbsence && Volatile.Read(ref shelterPass) != PassUsed;
+
+        /// <summary>
+        /// Takes the free sheltered return, once. True when this call took it (the caller then spends no Knot entry); false when
+        /// there was none to take. Any thread. A taken pass is not offered again for the same hold.
+        /// </summary>
+        public bool ConsumeShelteredHold()
+            => Interlocked.CompareExchange(ref shelterPass, PassUsed, PassAvailable) == PassAvailable;
+
+        /// <summary>
+        /// Gives back a pass <see cref="ConsumeShelteredHold"/> took when the return it was taken for then failed (the teleport was
+        /// refused), so the owner does not lose it. Only Used goes back to Available.
+        /// </summary>
+        public void RestoreShelteredHold() => Interlocked.CompareExchange(ref shelterPass, PassAvailable, PassUsed);
+
         public uint OwnerGuid { get; }
 
         public uint KnotGuid { get; }
@@ -186,7 +230,7 @@ namespace ACE.Server.Pinnacles
                     return null;
 
                 var s = State;
-                return PinnacleFightRules.UnloadOverride(s, awaitingDelivery || collecting, cfg.HoldSeconds);
+                return PinnacleFightRules.UnloadOverride(s, awaitingDelivery || collecting, cfg.HoldSeconds, Volatile.Read(ref shelterExtraMs) / 1000.0);
             }
         }
 
@@ -231,6 +275,96 @@ namespace ACE.Server.Pinnacles
         /// back, so their absence until they arrive does not end the collecting.
         /// </summary>
         public void ArmResume() => Volatile.Write(ref armed, 1);
+
+        /// <summary>
+        /// Any thread. A return through the Knot is about to be issued. False when the attempt has been given up
+        /// (<see cref="TryGiveUpHeld"/>): the caller then teleports nobody and spends no entry. True otherwise, and the
+        /// attempt cannot be given up until the fight resumes or sees this return abandoned
+        /// (PinnacleTunables.ReturnAbandonedSeconds).
+        /// </summary>
+        public bool TryClaimReturn()
+        {
+            var serial = Interlocked.Increment(ref returnSerial);
+            int seen;
+
+            do
+            {
+                seen = Volatile.Read(ref returnClaim);
+
+                if (seen == ClaimGivenUp)
+                    return false;
+            }
+            while (Interlocked.CompareExchange(ref returnClaim, serial, seen) != seen);
+
+            return true;
+        }
+
+        /// <summary>
+        /// A return to this fight has been issued and is neither spent nor abandoned. Any thread. The armed flag is not
+        /// part of it: that stays set after an abandoned return, so a late arrival still resumes the fight.
+        /// </summary>
+        public bool ReturnInProgress => Volatile.Read(ref returnClaim) > ClaimNone;
+
+        private void ReleaseReturnClaim()
+        {
+            var seen = Volatile.Read(ref returnClaim);
+
+            if (seen > ClaimNone)
+                Interlocked.CompareExchange(ref returnClaim, ClaimNone, seen);
+        }
+
+        /// <summary>
+        /// Held, every tick: releases the claim, and only the claim, of a return whose owner has been neither in the copy
+        /// nor in portal space for ReturnAbandonedSeconds in a row. A newer return starts the count again.
+        /// </summary>
+        private void ReleaseAbandonedReturn(double now)
+        {
+            var claim = Volatile.Read(ref returnClaim);
+
+            if (claim <= ClaimNone || world.OwnerPresent || (world.OwnerOnline && world.OwnerInPortalSpace))
+            {
+                awaySince = null;
+                return;
+            }
+
+            if (awaySince == null || awayClaim != claim)
+            {
+                awayClaim = claim;
+                awaySince = now;
+                return;
+            }
+
+            if (now - awaySince.Value >= PinnacleTunables.ReturnAbandonedSeconds)
+            {
+                Interlocked.CompareExchange(ref returnClaim, ClaimNone, claim);
+                awaySince = null;
+            }
+        }
+
+        /// <summary>
+        /// /knot lower on the Knot of a HELD attempt (owner decision 2026-12-27): ends it Lost through the normal cleanup,
+        /// exactly as the hold running out would (no refund, no further charge, the loss reported to the Knot). True only
+        /// when this call ended it: still Held, no return claimed and the owner not in the copy. Fight thread.
+        /// </summary>
+        public bool TryGiveUpHeld(uint knotGuid)
+        {
+            var gaveUp = false;
+
+            Guard("give up", () =>
+            {
+                if (isEnded || KnotGuid != knotGuid || State != PinnacleFightState.Held || !world.IsLive || world.OwnerPresent)
+                    return;
+
+                if (Interlocked.CompareExchange(ref returnClaim, ClaimGivenUp, ClaimNone) != ClaimNone)
+                    return;
+
+                // the "hold expired" prefix keeps this attempt's telemetry result the same as a hold that ran out
+                End(PinnacleFightState.Lost, "hold expired: given up to lower the Knot");
+                gaveUp = true;
+            });
+
+            return gaveUp;
+        }
 
         /// <summary>
         /// The owner could not pay to return (their Knot had no entries left): a Running or Held attempt ends Lost through
@@ -598,6 +732,13 @@ namespace ACE.Server.Pinnacles
 
         public void Say(string line) => world.Tell(line);
 
+        /// <summary><see cref="Say"/> only while the owner is standing in the copy. Fight thread.</summary>
+        internal void SayIfOwnerPresent(string line)
+        {
+            if (world.OwnerPresent)
+                world.Tell(line);
+        }
+
         public void AdvancePhase() => advanceRequested = true;
 
         public void Win() => winRequested = true;
@@ -639,6 +780,11 @@ namespace ACE.Server.Pinnacles
             // before the state machine, in every state (a held fight's returning owner is the 2026-10-22 case)
             LiftPlayersUnderPlateFloor(now);
 
+            // The World Event shelter, sampled ONCE per tick: every expiry below reads this one sample, so the close is converted to the
+            // fight's monotonic clock once and the UTC and monotonic clocks are never compared directly.
+            shelter = SampleShelterSafe();
+            PublishShelterWindow(now);
+
             switch (State)
             {
                 case PinnacleFightState.NotStarted:
@@ -649,12 +795,13 @@ namespace ACE.Server.Pinnacles
                     if (!world.OwnerPresent)
                     {
                         // keeps an arm: the owner may already be on their way back through the Knot (see Hold)
-                        Hold(now, "owner absent", keepArm: true);
+                        Hold(now, "owner absent", keepArm: true, leftForEvent: true);
                         return;
                     }
 
                     // the owner is here: an arm made while they were away and back before any hold is spent
                     Volatile.Write(ref armed, 0);
+                    ReleaseReturnClaim();
 
                     AdvanceClock(now);
                     PollHandles();
@@ -667,11 +814,21 @@ namespace ACE.Server.Pinnacles
                     ClampHealths();
                     PollHandles();
 
-                    if (PinnacleFightRules.HoldExpired(heldAt, now, cfg.HoldSeconds))
+                    // A hold the owner walked out into (not a death) that is standing when the shelter opens is sheltered from that tick
+                    // on. The free return does not outlive the sampled window: once it is closed (or does not cover the owner) it is gone.
+                    // Every move is a compare-and-swap from a named state; Used is never left except by RestoreShelteredHold.
+                    if (!(shelter.Sheltered && shelter.Open))
+                        Interlocked.CompareExchange(ref shelterPass, PassNone, PassAvailable);
+                    else if (heldByAbsence)
+                        Interlocked.CompareExchange(ref shelterPass, PassAvailable, PassNone);
+
+                    if (PinnacleFightRules.HoldExpired(heldAt, now, cfg.HoldSeconds, shelter))
                     {
                         End(PinnacleFightState.Lost, "hold expired");
                         return;
                     }
+
+                    ReleaseAbandonedReturn(now);
 
                     var isArmed = Volatile.Read(ref armed) != 0;
 
@@ -689,6 +846,41 @@ namespace ACE.Server.Pinnacles
             // a Win applied during this tick tries its delivery at once; a delivered one watches for the owner leaving
             if (!isEnded && State == PinnacleFightState.Won)
                 TryFinishWin(now);
+        }
+
+        /// <summary>The world's shelter sample. A throw is logged and reads as no shelter: it must not end the attempt.</summary>
+        private PinnacleShelterSample SampleShelterSafe()
+        {
+            try
+            {
+                return world.SampleShelter();
+            }
+            catch (Exception ex)
+            {
+                SafeLog($"pinnacle: shelter sample threw {ex}");
+                return PinnacleShelterSample.None;
+            }
+        }
+
+        /// <summary>
+        /// Stores, for the landblock heartbeat (<see cref="UnloadIntervalOverride"/>), how long the owner has been away on a hold the shelter
+        /// pushed back. The landblock's idle clock stopped when the owner left, so the copy's window must cover that whole time plus the
+        /// hold, or it would unload when the shelter closes and take the fight with it. Zero when the shelter has not moved the hold.
+        /// </summary>
+        private void PublishShelterWindow(double now)
+        {
+            var extra = 0.0;
+            var s = State;
+
+            if (s == PinnacleFightState.Held || (s == PinnacleFightState.Won && (awaitingDelivery || collecting)))
+            {
+                PinnacleFightRules.EffectiveHeldAt(heldAt, now, shelter, out var shifted);
+
+                if (shifted)
+                    extra = Math.Max(0.0, now - heldAt);
+            }
+
+            Volatile.Write(ref shelterExtraMs, (long)(extra * 1000.0));
         }
 
         /// <summary>The plate-floor lift (IPinnacleWorld.LiftPlayersUnderPlateFloor). A throw is logged, never a fault: it must not end the attempt.</summary>
@@ -758,6 +950,7 @@ namespace ACE.Server.Pinnacles
                     adminJumped = true;
                     SetState(PinnacleFightState.Running);
                     Volatile.Write(ref armed, 0);
+                    ReleaseReturnClaim();
                     presentSince = null;
                     heldHealth.Clear();
                     lastClockNow = now;
@@ -861,13 +1054,23 @@ namespace ACE.Server.Pinnacles
         /// were outside (a Running tick with the owner present clears every older arm), so it is kept and their arrival
         /// resumes the fight. A death hold clears it: whatever was armed before the death is stale.
         /// </param>
-        private void Hold(double now, string why, bool keepArm = false)
+        /// <param name="leftForEvent">
+        /// The owner walked out of the copy (the "owner absent" hold). Only such a hold can be made free by a World Event shelter; an
+        /// owner death is held (and the shelter still stops its clock) but a retry after dying is paid like any other.
+        /// </param>
+        private void Hold(double now, string why, bool keepArm = false, bool leftForEvent = false)
         {
+            // sampled fresh: an owner death reaches here between ticks. Set only while the shelter is open; Resume clears it.
+            var sheltered = SampleShelterSafe();
+            heldByAbsence = leftForEvent;
+            Volatile.Write(ref shelterPass, leftForEvent && sheltered.Sheltered && sheltered.Open ? PassAvailable : PassNone);
+
             // armed is cleared BEFORE State = Held is published (see the class comment)
             if (!keepArm)
                 Volatile.Write(ref armed, 0);
 
             presentSince = null;
+            awaySince = null;
             heldAt = now;
 
             StopAllHazards();
@@ -902,8 +1105,11 @@ namespace ACE.Server.Pinnacles
 
         private void Resume(double now)
         {
+            Volatile.Write(ref shelterPass, PassNone);
+            heldByAbsence = false;
             SetState(PinnacleFightState.Running);
             Volatile.Write(ref armed, 0);
+            ReleaseReturnClaim();
             presentSince = null;
             heldHealth.Clear();
             lastClockNow = now;
@@ -1003,7 +1209,7 @@ namespace ACE.Server.Pinnacles
                     return;
                 }
 
-                if (PinnacleFightRules.HoldExpired(heldAt, now, cfg.HoldSeconds))
+                if (PinnacleFightRules.HoldExpired(heldAt, now, cfg.HoldSeconds, shelter))
                     End(PinnacleFightState.Lost, "reward never collected", refund: true);
 
                 return;
@@ -1028,7 +1234,7 @@ namespace ACE.Server.Pinnacles
                 return;
             }
 
-            if (PinnacleFightRules.HoldExpired(heldAt, now, cfg.HoldSeconds))
+            if (PinnacleFightRules.HoldExpired(heldAt, now, cfg.HoldSeconds, shelter))
                 End(PinnacleFightState.Won, "collecting closed at hold expiry");
         }
 

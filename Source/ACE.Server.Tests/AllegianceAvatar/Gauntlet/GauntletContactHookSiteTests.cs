@@ -22,7 +22,8 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
 
         private const string DamageSig = "public static void OnDamageRecorded(Creature victim, WorldObject attacker, uint amount)";
         private const string ContactSig = "public static void OnCombatContact(Creature victim, WorldObject attacker)";
-        private const string GauntletCall = "ACE.Server.Avatars.Gauntlet.GauntletHooks.OnContact(victim, attacker);";
+        private const string DamageCall = "ACE.Server.Avatars.Gauntlet.GauntletHooks.OnContact(victim, attacker, amount);";
+        private const string ContactCall = "ACE.Server.Avatars.Gauntlet.GauntletHooks.OnContact(victim, attacker);";
         private const string DamageWe = "WorldEventCombatCreditHook.OnDamageRecorded(victim, attacker, amount);";
         private const string ContactWe = "WorldEventCombatCreditHook.OnCombatContact(victim, attacker);";
 
@@ -34,10 +35,15 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
 
         private static int Count(string text, string needle) => Regex.Matches(text, Regex.Escape(needle)).Count;
 
-        /// <summary>The body starts with the Gauntlet call, then the World Event call, and the Gauntlet call appears nowhere else in the file.</summary>
+        /// <summary>
+        /// The body starts with the Gauntlet call, then the World Event call, and the Gauntlet call appears nowhere else in the
+        /// file. The damage entry point passes its amount on; the contact one has none to pass.
+        /// </summary>
         internal static string EntryFault(string source, string signature, string weCall)
         {
-            if (Count(source, GauntletCall) != 2)
+            var gauntletCall = signature == DamageSig ? DamageCall : ContactCall;
+
+            if (Count(source, "GauntletHooks.OnContact(") != 2)
                 return "GauntletHooks.OnContact must be called exactly twice in WorldEventHooks.cs (once per entry point)";
 
             string body;
@@ -52,10 +58,10 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
 
             var trimmed = body.Trim().TrimStart('{').TrimStart();
 
-            if (!trimmed.StartsWith(GauntletCall + "\n", StringComparison.Ordinal))
+            if (!trimmed.StartsWith(gauntletCall + "\n", StringComparison.Ordinal))
                 return signature + ": the first statement is not the Gauntlet call";
 
-            var rest = trimmed.Substring(GauntletCall.Length).TrimStart();
+            var rest = trimmed.Substring(gauntletCall.Length).TrimStart();
 
             if (!rest.StartsWith(weCall, StringComparison.Ordinal))
                 return signature + ": the World Event call does not follow the Gauntlet call";
@@ -95,22 +101,28 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             var src = Hooks();
 
             // the call removed from one entry point
-            var noDamage = src.Replace("            " + GauntletCall + "\n            " + DamageWe, "            " + DamageWe);
+            var noDamage = src.Replace("            " + DamageCall + "\n            " + DamageWe, "            " + DamageWe);
             Assert.AreNotEqual(src, noDamage, "mutation did not apply");
             Assert.IsNotNull(EntryFault(noDamage, DamageSig, DamageWe));
 
-            var noContact = src.Replace("            " + GauntletCall + "\n            " + ContactWe, "            " + ContactWe);
+            var noContact = src.Replace("            " + ContactCall + "\n            " + ContactWe, "            " + ContactWe);
             Assert.AreNotEqual(src, noContact, "mutation did not apply");
             Assert.IsNotNull(EntryFault(noContact, ContactSig, ContactWe));
 
             // the call moved after the World Event call
-            var swapped = src.Replace("            " + GauntletCall + "\n            " + DamageWe, "            " + DamageWe + "\n            " + GauntletCall);
+            var swapped = src.Replace("            " + DamageCall + "\n            " + DamageWe, "            " + DamageWe + "\n            " + DamageCall);
             Assert.AreNotEqual(src, swapped, "mutation did not apply");
             Assert.IsNotNull(EntryFault(swapped, DamageSig, DamageWe));
 
             // a different argument list
-            var wrongArgs = src.Replace(GauntletCall, "ACE.Server.Avatars.Gauntlet.GauntletHooks.OnContact(victim, null);");
+            var wrongArgs = src.Replace(DamageCall, "ACE.Server.Avatars.Gauntlet.GauntletHooks.OnContact(victim, null, amount);");
+            Assert.AreNotEqual(src, wrongArgs, "mutation did not apply");
             Assert.IsNotNull(EntryFault(wrongArgs, DamageSig, DamageWe));
+
+            // the amount not passed on
+            var noAmount = src.Replace(DamageCall, ContactCall);
+            Assert.AreNotEqual(src, noAmount, "mutation did not apply");
+            Assert.IsNotNull(EntryFault(noAmount, DamageSig, DamageWe));
         }
 
         [TestMethod]

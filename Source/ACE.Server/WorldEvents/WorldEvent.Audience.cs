@@ -72,6 +72,20 @@ namespace ACE.Server.WorldEvents
         }
 
         /// <summary>
+        /// An announced Avatar event's start, active and outcome lines name the allegiance that called it. A quiet event is
+        /// heard by that allegiance only and an ordinary run has no caller, so both keep the line as it is.
+        /// </summary>
+        internal string NameCaller(string msg)
+        {
+            var caller = Request?.AvatarCallerLabel;
+
+            if (AvatarId == null || IsQuietPrivate || string.IsNullOrWhiteSpace(caller))
+                return msg;
+
+            return $"{msg} Called by {caller}.";
+        }
+
+        /// <summary>
         /// Send point for an IN-RUN line that is world-wide for a public run (boss arrived, boss health, objective lines): a
         /// public run broadcasts it as before; a private run sends it to the allegiance plus, when it was bought announced, the
         /// radius-local players (<see cref="AnnounceToAllegianceAndLocal"/>). World thread.
@@ -180,6 +194,29 @@ namespace ACE.Server.WorldEvents
 
             rewardMembers = members;
             log.Info($"[WORLDEVENT] Run {RunId}: quiet private event reward members frozen: {members.Count}");
+        }
+
+        /// <summary>
+        /// Who the shelter covers for this run (<see cref="WorldEventShelter"/>), taken when the shelter opens: null for a public run
+        /// (everyone), and for a private Avatar event the characters of the Avatar's allegiance, offline members included (the roster
+        /// is the allegiance tree, which holds every sworn character online or not). A private run whose monarch cannot be resolved
+        /// covers nobody. World thread (it remembers the monarch it resolves).
+        /// </summary>
+        internal HashSet<uint> ShelterAudience()
+        {
+            if (AvatarId == null)
+                return null;
+
+            try
+            {
+                var monarch = ResolveAvatarMonarch();
+                return monarch != null ? MembersOf(monarch.Value) : new HashSet<uint>();
+            }
+            catch (Exception ex)
+            {
+                log.Error($"[WORLDEVENT] Run {RunId}: resolving the shelter audience threw; it covers nobody", ex);
+                return new HashSet<uint>();
+            }
         }
 
         /// <summary>The characters, among the monarch's roster, the monarch and every participant, that <see cref="WorldEventHooks.CharacterMonarchSource"/> places under <paramref name="monarch"/>.</summary>

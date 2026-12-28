@@ -139,12 +139,14 @@ namespace ACE.Server.Entity
         /// object in one session - created into a pack, then equipped, then unequipped and re-equipped -
         /// and only the first should reach the client. Forget() reopens it when the client is told to
         /// destroy the object or rebuilds it with a fresh create, which are the only things that actually
-        /// clear a handle-0 emitter (see Forget).
+        /// clear a handle-0 emitter (see Forget). The 25s server cull reopens it too, through MarkCulled.
         /// </summary>
         /// <param name="rebuilt">
-        /// The caller re-sent this object's CreateObject WITHOUT a preceding delete (see /fi). The
-        /// client discards the emitters rebuilding the object either way, so here the re-emit restores
-        /// what the rebuild destroyed instead of doubling a live one, and the guard must be bypassed.
+        /// The caller is re-sending this object (/fi, the facet resync), so the guard is bypassed and the effect is
+        /// restored on a client that had dropped it. Retail updates a held object in place when its instance sequence is
+        /// unchanged (SmartBox::HandleCreateObject @ 00454c80) and keeps the emitters, so a re-emit with no delete before
+        /// it adds a second copy there. /fi deletes effect bearers first (Player.RebuildOnClient); the facet resync does
+        /// not.
         /// </param>
         public static void SendTo(Session session, WorldObject wo, bool rebuilt = false)
         {
@@ -181,7 +183,10 @@ namespace ACE.Server.Entity
                 return;
 
             lock (player.VisualEffectsSent)
+            {
                 player.VisualEffectsSent.Remove(wo.Guid.Full);
+                player.VisualEffectsCulled.Remove(wo.Guid.Full);
+            }
         }
 
         /// <summary>
@@ -195,7 +200,56 @@ namespace ACE.Server.Entity
                 return;
 
             lock (player.VisualEffectsSent)
+            {
                 player.VisualEffectsSent.Remove(objectGuid);
+                player.VisualEffectsCulled.Remove(objectGuid);
+            }
+        }
+
+        /// <summary>
+        /// The server culled this object after 25s out of view. Like <see cref="Forget(Session, WorldObject)"/> the next
+        /// create sends its scripts again, but the client may still hold it, so a guid that had scripts sent is also
+        /// remembered for Player.RebuildOnClient to clear that copy first. Recorded even when the object is later
+        /// destroyed: its guid can be reused, and the new object must not inherit the record.
+        /// </summary>
+        public static void MarkCulled(Session session, WorldObject wo)
+        {
+            var player = session?.Player;
+            if (player == null || wo == null)
+                return;
+
+            var hasScripts = ScriptsToEmit(wo).Count > 0;
+
+            lock (player.VisualEffectsSent)
+            {
+                if (player.VisualEffectsSent.Remove(wo.Guid.Full) && hasScripts)
+                    player.VisualEffectsCulled.Add(wo.Guid.Full);
+            }
+        }
+
+        /// <summary>
+        /// True when this client was sent <paramref name="wo"/>'s effects, has not been told to destroy it since, and the
+        /// object still has effects to send: a re-send with no delete would double them on a client that still holds it.
+        /// </summary>
+        public static bool HasSentScripts(Session session, WorldObject wo)
+        {
+            var player = session?.Player;
+            if (player == null || wo == null || ScriptsToEmit(wo).Count == 0)
+                return false;
+
+            lock (player.VisualEffectsSent)
+                return player.VisualEffectsSent.Contains(wo.Guid.Full);
+        }
+
+        /// <summary>True, once, when <paramref name="wo"/> was culled after its scripts had been sent to this client.</summary>
+        public static bool TakeCulled(Session session, WorldObject wo)
+        {
+            var player = session?.Player;
+            if (player == null || wo == null)
+                return false;
+
+            lock (player.VisualEffectsSent)
+                return player.VisualEffectsCulled.Remove(wo.Guid.Full);
         }
     }
 }

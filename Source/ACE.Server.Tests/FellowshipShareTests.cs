@@ -331,7 +331,7 @@ namespace ACE.Server.Tests
 
     /// <summary>
     /// <see cref="Fellowship.GetDistanceScalar(Position, Position)"/> - the pure indoor/outdoor, same-instance,
-    /// same-indoor-landblock and distance-falloff rule shared by kill XP/luminance sharing and (as of the fix
+    /// same-indoor-landblock and distance-falloff rule (full share anywhere inside one ephemeral instance) shared by kill XP/luminance sharing and (as of the fix
     /// this covers) kill-task credit via <see cref="Fellowship.WithinRange(WorldObjects.Player, bool)"/>. Built
     /// directly against <see cref="Position"/> because PropertyManager reads throw under the test host, so a
     /// live Player cannot be constructed here.
@@ -451,6 +451,91 @@ namespace ACE.Server.Tests
             // Instance guard - InstancedLandblock already folds Instance into its comparison, so the pre-existing
             // "different indoor landblock" check already zeroed this case out. Kept as a confirming regression
             // test for the indoor side of the instance rule, not as proof the guard exists.
+            Assert.AreEqual(0.0, Fellowship.GetDistanceScalar(earner, fellow), 1e-9);
+        }
+
+        // An ephemeral instance (the 0x8000 bit of the instance's high word) is a private copy - a Thread run, indoor or
+        // outdoor, or another private copy - so everyone standing in the same one shares in full, wherever they stand in it.
+        private static readonly uint EphemeralA = Position.InstanceIDFromVars(0, 1, true);
+        private static readonly uint EphemeralB = Position.InstanceIDFromVars(0, 2, true);
+
+        [TestMethod]
+        public void SameEphemeralInstance_IndoorVsOutdoor_ReturnsFullShare()
+        {
+            // The player report: one fellow inside a building in a Town Thread, the other on the street outside it.
+            var earner = MakePosition(10, 10, OutdoorCell, 0f, 0f, instance: EphemeralA);
+            var fellow = MakePosition(10, 10, IndoorCell, 5f, 5f, instance: EphemeralA);
+
+            Assert.IsTrue(earner.IsEphemeralRealm && fellow.IsEphemeralRealm, "test setup: both positions must be ephemeral");
+            Assert.IsFalse(earner.Indoors);
+            Assert.IsTrue(fellow.Indoors);
+
+            Assert.AreEqual(1.0, Fellowship.GetDistanceScalar(earner, fellow), 1e-9);
+        }
+
+        [TestMethod]
+        public void SameEphemeralInstance_IndoorDifferentLandblocks_ReturnsFullShare()
+        {
+            // Two buildings on two footprint landblocks of one outdoor Thread run.
+            var earner = MakePosition(20, 20, IndoorCell, 0f, 0f, instance: EphemeralA);
+            var fellow = MakePosition(21, 20, IndoorCell, 0f, 0f, instance: EphemeralA);
+
+            Assert.AreNotEqual(earner.InstancedLandblock, fellow.InstancedLandblock);
+
+            Assert.AreEqual(1.0, Fellowship.GetDistanceScalar(earner, fellow), 1e-9);
+        }
+
+        [TestMethod]
+        public void SameEphemeralInstance_OutdoorBeyondFalloff_ReturnsFullShare()
+        {
+            // dx = (7 - 0) * 192 = 1344, past the 1200 cutoff that zeroes the share in the open world.
+            var earner = MakePosition(7, 0, OutdoorCell, 0f, 0f, instance: EphemeralA);
+            var fellow = MakePosition(0, 0, OutdoorCell, 0f, 0f, instance: EphemeralA);
+
+            Assert.AreEqual(1344.0, earner.Distance2D(fellow), 1e-3, "test setup: distance must be >= 1200");
+            Assert.AreEqual(1.0, Fellowship.GetDistanceScalar(earner, fellow), 1e-9);
+        }
+
+        [TestMethod]
+        public void DifferentEphemeralInstances_SameCoordinates_ReturnsZero()
+        {
+            var earner = MakePosition(10, 10, OutdoorCell, 0f, 0f, instance: EphemeralA);
+            var fellow = MakePosition(10, 10, OutdoorCell, 0f, 0f, instance: EphemeralB);
+
+            Assert.AreEqual(0.0, Fellowship.GetDistanceScalar(earner, fellow), 1e-9);
+        }
+
+        [TestMethod]
+        public void EphemeralVsShared_SameCoordinates_ReturnsZero()
+        {
+            // A fellow outside the run (the shared world, instance 0) gets nothing from a kill inside it, and vice versa.
+            var earner = MakePosition(10, 10, OutdoorCell, 0f, 0f, instance: EphemeralA);
+            var fellow = MakePosition(10, 10, OutdoorCell, 0f, 0f, instance: 0);
+
+            Assert.AreEqual(0.0, Fellowship.GetDistanceScalar(earner, fellow), 1e-9);
+            Assert.AreEqual(0.0, Fellowship.GetDistanceScalar(fellow, earner), 1e-9);
+        }
+
+        [TestMethod]
+        public void SameNonEphemeralRealmInstance_IndoorVsOutdoor_ReturnsZero()
+        {
+            // A persistent realm instance (realm 1, not ephemeral) keeps the open-world rules: the full-share rule is gated on
+            // the ephemeral bit, not on a non-zero instance or realm.
+            var instance = Position.InstanceIDFromVars(1, 0, false);
+            var earner = MakePosition(10, 10, OutdoorCell, 0f, 0f, instance: instance);
+            var fellow = MakePosition(10, 10, IndoorCell, 5f, 5f, instance: instance);
+
+            Assert.IsFalse(earner.IsEphemeralRealm);
+            Assert.AreEqual(0.0, Fellowship.GetDistanceScalar(earner, fellow), 1e-9);
+        }
+
+        [TestMethod]
+        public void SameNonEphemeralRealmInstance_OutdoorBeyondFalloff_ReturnsZero()
+        {
+            var instance = Position.InstanceIDFromVars(1, 0, false);
+            var earner = MakePosition(7, 0, OutdoorCell, 0f, 0f, instance: instance);
+            var fellow = MakePosition(0, 0, OutdoorCell, 0f, 0f, instance: instance);
+
             Assert.AreEqual(0.0, Fellowship.GetDistanceScalar(earner, fellow), 1e-9);
         }
 

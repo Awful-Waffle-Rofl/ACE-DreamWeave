@@ -15,6 +15,32 @@ namespace ACE.Server.Entity
     public static class PickupSpeed
     {
         /// <summary>
+        /// The pickup_animation_speed_max a character is held to once quest stamp milestones raise it: the configured max (non-finite
+        /// becomes 1.0, then clamped to [1.0, 10.0], exactly as <see cref="Compute(double,int,double,int,double,double)"/> treats it)
+        /// plus <paramref name="raise"/>, never above the hard 10.0 clamp. A raise that is zero, negative or non-finite returns
+        /// <paramref name="max"/> UNCHANGED, so a character with no milestone effect composes exactly as before.
+        /// </summary>
+        public static double RaiseMax(double max, double raise)
+        {
+            if (!double.IsFinite(raise) || raise <= 0)
+                return max;
+
+            if (!double.IsFinite(max))
+                max = 1.0;
+
+            return Math.Min(10.0, Math.Clamp(max, 1.0, 10.0) + raise);
+        }
+
+        /// <summary>The /pickupspeed line that explains a milestone-raised cap, or null when nothing raised it.</summary>
+        public static string FormatMilestoneCapLine(double max, double raise)
+        {
+            if (!double.IsFinite(raise) || raise <= 0)
+                return null;
+
+            return $"Quest stamp milestones raise your pick-up speed cap by {raise:0.00} (cap {RaiseMax(max, raise):0.00}x).";
+        }
+
+        /// <summary>
         /// Composes the final pick-up animation playback speed.
         ///
         /// - max: non-finite becomes 1.0, then clamped to [1.0, 10.0].

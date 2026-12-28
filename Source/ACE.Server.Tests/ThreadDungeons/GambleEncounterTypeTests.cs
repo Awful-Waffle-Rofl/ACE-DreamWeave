@@ -921,7 +921,7 @@ namespace ACE.Server.Tests.ThreadDungeons
             var src = PooledLootSourceText.Read(TypeSource);
             var pay = PooledLootSourceText.MethodBody(src, "internal static void PayAndClose(ThreadEncounterInstance instance, GambleState state, int wavesCleared, string how)");
 
-            StringAssert.Contains(pay, "var granted = GrantToAll(MembersInside(run), winner => GrantPrize(run, winner, KindName, wavesCleared));");
+            StringAssert.Contains(pay, "var granted = ThreadEncounterPrize.GrantRolls(instance, MembersInside(run), state.Config.PrizeRolls, winner => GrantPrize(run, winner, KindName, wavesCleared));");
             StringAssert.Contains(src, "internal static Func<ThreadDungeonRun, List<Player>> MembersInside = run => ThreadRunPresence.OnlineMembersInside(run);");
             StringAssert.Contains(src, "internal static Func<ThreadDungeonRun, Player, string, int, bool> GrantPrize = ThreadEncounterPrize.Grant;");
             Assert.AreEqual(1, CountOf(src, "GrantPrize("), "PayAndClose is the only grant");

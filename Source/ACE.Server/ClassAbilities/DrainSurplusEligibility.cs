@@ -71,8 +71,9 @@ namespace ACE.Server.ClassAbilities
         ///  - hasAvatarFighter: the Allegiance Avatar's fighter (a Gauntlet run's or a private event's) that accepts beneficial
         ///    spells stands in reach (GauntletAvatarFighter.TransfusionFighters). Same shape as hasHoldKnight; optional, false by default.
         ///
-        /// hasSummon must mean the CASTER'S OWN summons only. A fellow's pet is not a recipient - the call
-        /// site reads Player.CurrentActivePet / Player.SecondaryActivePet off the caster and nobody else.
+        /// hasSummon must mean the CASTER'S OWN summons only. A fellow's pet or mule is not a recipient - the call
+        /// site (WorldObject.HasOwnDrainSummon) reads Player.CurrentActivePet / Player.SecondaryActivePet /
+        /// Player.CombatMule off the caster and nobody else.
         /// </summary>
         public static bool CasterQualifies(bool casterIsPlayer, bool casterIsTransferDestination, bool targetIsEligibleVictim, int transfusionRank, bool hasFellowship, bool hasSummon, bool hasHoldKnight = false, bool hasAvatarFighter = false)
         {

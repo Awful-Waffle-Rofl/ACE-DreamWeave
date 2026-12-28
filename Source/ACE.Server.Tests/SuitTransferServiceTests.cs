@@ -130,7 +130,7 @@ namespace ACE.Server.Tests
             ownerBackend.Grants.Add(grant);
 
             // The production read: grantee-keyed, over the owner's grant rows.
-            world.GrantsForGrantee = guid => ownerBackend.GetAccountVaultGrantsForGrantee(guid);
+            world.GrantsForGrantee = guid => ownerBackend.GetAccountVaultGrantsForGrantees(world.GuidsOnAccountOf(guid));
         }
 
         // ---- fixtures ----
@@ -1329,16 +1329,35 @@ namespace ACE.Server.Tests
             Assert.AreEqual(0, world.WithdrawCalls);
         }
 
-        /// <summary>
-        /// A grant to ANOTHER character on the caller's account (an alt) does not cover this transfer's character.
-        /// The grant read here returns every row unfiltered, so it is Begin's own grantee check that refuses
-        /// (its wording names no mule), not the read's WHERE clause or the plan's access check behind it.
-        /// </summary>
+        /// <summary>A grant is account-wide: one naming the caller's alt covers this transfer's character.</summary>
         [TestMethod]
-        public void Shared_AGrantToADifferentCharacterOnTheSameAccount_IsRefused()
+        public void Shared_AGrantToADifferentCharacterOnTheSameAccount_IsAllowed()
         {
             SeedOwnerLedger(RingWcid, 5);
             grant.GranteeCharacterGuid = AltCharacter;
+            SeedGranteeAccount(AltCharacter, Account);
+            SeedGranteeAccount(Character, Account);
+
+            var line = SubmitAndRun("k", false, SharedLedger(RingWcid, 1)).Items.Single();
+
+            Assert.AreEqual(SuitTransferOutcome.Delivered, line.Outcome, line.Message);
+            Assert.AreEqual(4L, OwnerLedgerCount(RingWcid));
+            CollectionAssert.AreEqual(new[] { Account }, world.GranteeReadAccounts.ToArray(), "the read asks for the caller's account");
+        }
+
+        /// <summary>
+        /// A grant naming a character on another account is refused at Begin. The grant read here returns every row
+        /// unfiltered, so it is Begin's own grantee check that refuses (its wording names no mule), not the read's
+        /// WHERE clause or the plan's access check behind it.
+        /// </summary>
+        [TestMethod]
+        [DataRow(Account + 1, DisplayName = "another account")]
+        [DataRow(0u, DisplayName = "an account that cannot be resolved")]
+        public void Shared_AGrantToAnotherAccount_IsRefused(uint granteeAccount)
+        {
+            SeedOwnerLedger(RingWcid, 5);
+            grant.GranteeCharacterGuid = AltCharacter;
+            SeedGranteeAccount(AltCharacter, granteeAccount);
             world.GrantsForGrantee = _ => ownerBackend.Grants.ToList();
 
             var line = SubmitAndRun("k", false, SharedLedger(RingWcid, 1)).Items.Single();
@@ -1348,6 +1367,13 @@ namespace ACE.Server.Tests
             Assert.AreEqual(0, world.WithdrawCalls);
             Assert.AreEqual(5L, OwnerLedgerCount(RingWcid));
             Assert.IsFalse(world.GetStoreCalls.Contains(OwnerAccount) || world.ExistingStoreCalls.Contains(OwnerAccount), "the owner's store is never even looked up");
+        }
+
+        /// <summary>One character's account, as both the transfer world and the owner store's world would know it.</summary>
+        private void SeedGranteeAccount(uint guid, uint account)
+        {
+            world.CharacterAccounts[guid] = account;
+            ownerVaultWorld.Characters[$"Grantee{guid}"] = (guid, $"Grantee{guid}", account);
         }
 
         [TestMethod]
@@ -2456,9 +2482,30 @@ namespace ACE.Server.Tests
 
         public int GranteeGrantReads;
 
-        public List<AccountVaultGrant> GetGrantsForGrantee(uint granteeCharacterGuid)
+        /// <summary>Character guid to account id (PlayerManager's roster in production). Absent: not known, 0.</summary>
+        public readonly Dictionary<uint, uint> CharacterAccounts = new Dictionary<uint, uint>();
+
+        /// <summary>Every seeded character on the same account as <paramref name="guid"/>, itself included.</summary>
+        public List<uint> GuidsOnAccountOf(uint guid)
+        {
+            var account = ResolveCharacterAccountId(guid);
+            var guids = CharacterAccounts.Where(c => account != 0 && c.Value == account).Select(c => c.Key).ToList();
+
+            if (!guids.Contains(guid))
+                guids.Add(guid);
+
+            return guids;
+        }
+
+        public uint ResolveCharacterAccountId(uint characterGuid) => CharacterAccounts.TryGetValue(characterGuid, out var account) ? account : 0;
+
+        /// <summary>The account each grantee-keyed read asked for.</summary>
+        public readonly List<uint> GranteeReadAccounts = new List<uint>();
+
+        public List<AccountVaultGrant> GetGrantsForGrantee(uint accountId, uint granteeCharacterGuid)
         {
             GranteeGrantReads++;
+            GranteeReadAccounts.Add(accountId);
             return GrantsForGrantee(granteeCharacterGuid);
         }
 

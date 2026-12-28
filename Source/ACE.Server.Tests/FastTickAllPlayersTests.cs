@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using ACE.Server.Managers;
 using ACE.Server.WorldObjects;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -13,10 +14,19 @@ namespace ACE.Server.Tests
     public class FastTickAllPlayersTests
     {
         [TestMethod]
-        public void DefaultSeam_WithoutShardConfig_ReturnsFalseAndDoesNotThrow()
+        public void DefaultSeam_WithoutShardConfig_DoesNotThrow()
         {
-            // PropertyManager reads throw in this project; the seam must swallow that to false.
-            Assert.IsFalse(FastTickPolicy.AllPlayers());
+            // Result depends on whether an earlier class loaded the defaults (default is now true), so only
+            // the no-throw contract is pinned here.
+            FastTickPolicy.AllPlayers();
+        }
+
+        [TestMethod]
+        public void DefaultProperty_FastTickAllPlayers_DefaultsTrue()
+        {
+            // Reads the static defaults dictionary directly: LoadDefaultProperties would seed the shared
+            // PropertyManager cache and change what order-dependent classes (MuleSummonTests) see.
+            Assert.IsTrue(DefaultPropertyManager.DefaultBooleanProperties["fast_tick_all_players"].Item);
         }
 
         [TestMethod]
@@ -33,7 +43,7 @@ namespace ACE.Server.Tests
                 FastTickPolicy.AllPlayers = original;
             }
 
-            Assert.IsFalse(FastTickPolicy.AllPlayers());
+            Assert.AreSame(original, FastTickPolicy.AllPlayers);
         }
 
         [DataTestMethod]
@@ -90,8 +100,9 @@ namespace ACE.Server.Tests
         [TestMethod]
         public void Resolve_WithDefaultSeamAndNoShardConfig_DoesNotThrow()
         {
-            // optIn null reaches the real seam, which swallows the PropertyManager throw to false.
-            Assert.IsFalse(FastTickPolicy.Resolve(false, null, FastTickPolicy.AllPlayers));
+            // optIn null reaches the real seam; the expectation is whatever the seam itself reports (it swallows a
+            // PropertyManager throw, and otherwise reflects the loaded default).
+            Assert.AreEqual(FastTickPolicy.AllPlayers(), FastTickPolicy.Resolve(false, null, FastTickPolicy.AllPlayers));
             Assert.IsTrue(FastTickPolicy.Resolve(false, true, FastTickPolicy.AllPlayers));
         }
 

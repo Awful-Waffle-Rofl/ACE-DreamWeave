@@ -941,6 +941,8 @@ namespace ACE.Server.WorldObjects
             stack.StackSize += amount;
             stack.EncumbranceVal = (stack.StackUnitEncumbrance ?? 0) * (stack.StackSize ?? 1);
             stack.Value = (stack.StackUnitValue ?? 0) * (stack.StackSize ?? 1);
+            QuestStatus?.OnItemChanged(stack);
+            OnQuestTrackerItemChanged(stack);
 
             if (container != null)
             {
@@ -3995,6 +3997,20 @@ namespace ACE.Server.WorldObjects
                 return;
             }
 
+            // Drift Tiers (WaffleACE): a give of one of an enabled tier's tomes to that tier's turn-in NPC (for the Summoning, the
+            // retail reward Captain Tulmada) is the turn-in. It is handled HERE, ahead of the busy guard just below and of the emote
+            // lookup, because the reward NPC is busy exactly when a raid is clicking him for the retail reward: the busy guard would
+            // refuse the give, and a Refuse emote set fired on a busy NPC is dropped (EmoteManager.ExecuteEmoteSet). The turn-in
+            // itself refuses while the player is trading, so a tome in an open trade window is never taken. Same feedback as a Refuse: the tome is examined and bounced back to the pack;
+            // DriftTierTurnIn then takes the tomes from inventory itself on an accepted turn-in.
+            if (ACE.Server.DriftTiers.DriftTierTurnIn.IsTurnInGive(target, item))
+            {
+                Session.Network.EnqueueSend(new GameMessageSystemChat($"You allow {target.Name} to examine your {item.NameWithMaterial}.", ChatMessageType.Broadcast));
+                Session.Network.EnqueueSend(new GameEventInventoryServerSaveFailed(Session, item.Guid.Full, WeenieError.TradeAiRefuseEmote));
+                ACE.Server.DriftTiers.DriftTierTurnIn.HandleGive(this, target, item);
+                return;
+            }
+
             if (target.EmoteManager.IsBusy)
             {
                 Session.Network.EnqueueSend(new GameEventInventoryServerSaveFailed(Session, item.Guid.Full));
@@ -4147,6 +4163,9 @@ namespace ACE.Server.WorldObjects
 
                         Session.Network.EnqueueSend(new GameMessageSystemChat($"You give {target.Name} {stackMsg}{itemName}.", ChatMessageType.Broadcast));
                         target.EnqueueBroadcast(new GameMessageSound(target.Guid, Sound.ReceiveItem));
+
+                        // Quest Tracker hand-in detector: the item is consumed. Wcids captured here, before Destroy.
+                        QueueQuestTrackerHandIn(itemToGive.WeenieClassId, target.WeenieClassId);
 
                         target.EmoteManager.ExecuteEmoteSet(emoteResult, this);
 
@@ -4503,6 +4522,127 @@ namespace ACE.Server.WorldObjects
                 itemsToReceive.AddUnknownItemSlots(treasureRows * EmoteGivePreflight.TreasureInventorySlots);
 
             return PreflightPathCost.From(itemsToReceive);
+        }
+
+        /// <summary>
+        /// The burden test EmoteType.InqPackSpace runs after its slot test has passed: could this player carry
+        /// what <paramref name="successSet"/> (and everything it branches into, ClaimRewardOnce and nested
+        /// InqPackSpace steps included) would hand out? TakeItems rows ahead of a reward are credited, since
+        /// that weight is gone before the reward arrives. Slots are not tested here; the emote row's own amount
+        /// stays the only slot test.
+        ///
+        /// Returns false when any forecast path is over the burden limit. The caller then runs TestFailure and
+        /// never enters the success set, so nothing is paid, stamped, erased or taken. The player is told why;
+        /// a failure to tell them does not change the answer.
+        ///
+        /// Fails OPEN until the answer is known: property off, a truncated forecast (logged), no item rewards,
+        /// or any exception. The emote engine has no catch of its own that would keep the chain going.
+        /// </summary>
+        internal bool PackSpaceRewardsFit(WorldObject emoter, PropertiesEmote successSet)
+        {
+            string context;
+            PreflightPathCost worst;
+
+            try
+            {
+                if (!EmotePackSpaceBurdenCheck.Enabled)
+                    return true;
+
+                context = $"InqPackSpace for 0x{Guid} at {emoter.Name} (wcid {emoter.WeenieClassId})";
+
+                if (EmoteGivePreflight.Decide(successSet, emoter.Biota?.PropertiesEmote, CostRewardPathBurden, context, out worst,
+                        EmotePackSpaceBurdenCheck.ForecastMaxDepth, EmotePackSpaceBurdenCheck.ForecastMaxPaths,
+                        followClaimRewardOnce: true, logTag: EmotePackSpaceBurdenCheck.LogTag, warnOnTruncated: true, stopWhenTruncated: true))
+                    return true;
+            }
+            catch (Exception ex)
+            {
+                log.Error($"{EmotePackSpaceBurdenCheck.LogTag} 0x{Guid} at wcid {emoter?.WeenieClassId}: the burden check threw; running the success set unchecked", ex);
+
+                return true;
+            }
+
+            // refused: from here nothing may turn the answer back into a payout
+            try
+            {
+                Session.Network.EnqueueSend(new GameMessageSystemChat(EmoteGivePreflight.RefusalMessage(worst, emoter.Name), ChatMessageType.Broadcast));
+
+                log.Info($"{EmotePackSpaceBurdenCheck.LogTag} {context}: refused - worst forecast path needs {worst.RequiredBurden} burden, {GetAvailableBurden()} available");
+            }
+            catch (Exception ex)
+            {
+                log.Error($"{EmotePackSpaceBurdenCheck.LogTag} {context}: refused, but the refusal could not be reported", ex);
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Prices the BURDEN of one forecasted reward path, in row order: each reward is weighed against what
+        /// the rewards before it added and what the TakeItems rows before it freed, because GiveFromEmote tests
+        /// each give as it happens. The returned cost carries no slot demand, so it can only fail on burden.
+        /// </summary>
+        private PreflightPathCost CostRewardPathBurden(IReadOnlyList<ForecastedReward> path)
+        {
+            var itemsToReceive = new ItemsToReceive(this);
+            var taken = new Dictionary<ObjectGuid, int>();
+            var takesCredited = 0;
+            var exceeds = false;
+            var peakBurden = 0;
+
+            foreach (var reward in path)
+            {
+                for (; takesCredited < reward.TakenBefore.Count; takesCredited++)
+                    CreditTakenItems(itemsToReceive, reward.TakenBefore[takesCredited], taken);
+
+                // a random treasure has no weenie to weigh ahead of time, so it adds nothing
+                if (!reward.IsRandomTreasure)
+                    itemsToReceive.Add(reward.WeenieClassId, reward.Amount);
+
+                if (itemsToReceive.PlayerExceedsAvailableBurden)
+                {
+                    peakBurden = exceeds ? Math.Max(peakBurden, itemsToReceive.RequiredBurden) : itemsToReceive.RequiredBurden;
+                    exceeds = true;
+                }
+                else if (!exceeds)
+                    peakBurden = Math.Max(peakBurden, itemsToReceive.RequiredBurden);
+            }
+
+            return new PreflightPathCost(0, 0, peakBurden, false, false, exceeds);
+        }
+
+        /// <summary>
+        /// Credits the weight one TakeItems row will remove, picking items the way EmoteType.TakeItems does:
+        /// the inventory if it holds any, otherwise what is equipped. <paramref name="taken"/> carries what
+        /// earlier rows on the same path already used, so one stack is never credited twice.
+        /// </summary>
+        private void CreditTakenItems(ItemsToReceive itemsToReceive, ForecastedTake take, Dictionary<ObjectGuid, int> taken)
+        {
+            int Left(WorldObject item) => (item.StackSize ?? 1) - taken.GetValueOrDefault(item.Guid);
+
+            var items = GetInventoryItemsOfWCID(take.WeenieClassId);
+
+            if (!items.Any(i => Left(i) > 0))
+                items = GetEquippedObjectsOfWCID(take.WeenieClassId);
+
+            var wanted = take.Amount == -1 ? int.MaxValue : take.Amount;
+
+            foreach (var item in items)
+            {
+                var amount = Math.Min(wanted, Left(item));
+
+                if (amount <= 0)
+                    continue;
+
+                itemsToReceive.CreditOutgoing(item, amount);
+
+                taken[item.Guid] = taken.GetValueOrDefault(item.Guid) + amount;
+
+                wanted -= amount;
+
+                if (wanted <= 0)
+                    break;
+            }
         }
 
         public void GiveFromEmote(WorldObject emoter, uint weenieClassId, int amount = 1, int palette = 0, float shade = 0)

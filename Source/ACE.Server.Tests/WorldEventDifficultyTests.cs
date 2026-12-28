@@ -308,15 +308,60 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void MinDurationSeconds_DefaultsToFiveMinutesAndIsOverridableByTheRequest()
+        public void MinDurationSeconds_DefaultsToZeroAndIsOverridableByTheRequest()
         {
-            Assert.AreEqual(300, WorldEvent.DefaultMinDurationSeconds);
-            Assert.AreEqual(300, new WorldEventRequest().MinDurationSeconds);
+            // 2026-12-12: the default fell from 300 to 0 so a run ends the tick its objective completes; the phased Destroy the
+            // Source fight is paced by world_events_destroy_source_min_phase_seconds instead.
+            Assert.AreEqual(0, WorldEvent.DefaultMinDurationSeconds);
+            Assert.AreEqual(0, new WorldEventRequest().MinDurationSeconds);
 
             var evt = new WorldEvent(1, null, new WorldEventRequest { MinDurationSeconds = 45 }, null,
                 () => WorldEventRosterSelector.FloorEstimate, () => 0d);
 
             Assert.AreEqual(45, evt.MinDurationSeconds);
+        }
+
+        [TestMethod]
+        public void ExplicitMinDurationOfZero_StillPacesOnThreeHundredSeconds()
+        {
+            var evt = new WorldEvent(1, null, new WorldEventRequest { MinDurationSeconds = 0 }, null,
+                () => WorldEventRosterSelector.FloorEstimate, () => 0d);
+
+            Assert.AreEqual(0, evt.MinDurationSeconds, "no completion hold");
+            Assert.AreEqual(300, evt.PacingSeconds, "an explicit 0 is not 'champion at the first tick'");
+            Assert.AreEqual(WorldEvent.DefaultPacingSeconds, evt.PacingSeconds);
+        }
+
+        [TestMethod]
+        public void MinDurationOfZero_CompletionIsUnheld_AndPacingKeepsTheOldHorizon()
+        {
+            var evt = new WorldEvent(1, null, new WorldEventRequest(), null, () => WorldEventRosterSelector.FloorEstimate, () => 0d);
+
+            Assert.AreEqual(0, evt.MinDurationSeconds);
+            Assert.AreEqual(300, evt.PacingSeconds, "a default run paces on the old 300 s");
+            Assert.AreEqual(45, new WorldEvent(2, null, new WorldEventRequest { MinDurationSeconds = 45 }, null,
+                () => WorldEventRosterSelector.FloorEstimate, () => 0d).PacingSeconds, "an explicit minimum above 0 is the horizon");
+            Assert.AreEqual(0d, evt.MinDurationRemaining(1000d), "the status line shows nothing left to serve");
+            Assert.AreEqual(0d, evt.MinDurationRemaining(0d), "not Active yet, still nothing left");
+            Assert.IsTrue(WorldEvent.MinDurationElapsed(1000d, 0d, evt.MinDurationSeconds), "even before ActiveAt is set");
+
+            // kill_count and destroy_source completion are no longer held.
+            Assert.IsTrue(WorldEvent.CompletionAllowed(GoalType.KillCount, WorldEvent.MinDurationElapsed(1d, 1d, 0)));
+            Assert.IsTrue(WorldEvent.CompletionAllowed(GoalType.DestroySource, WorldEvent.MinDurationElapsed(1d, 1d, 0)));
+
+            // The champion, the dead-source wave early-out and the hazard ramp all read PacingSeconds (300), so at the default they keep
+            // the origin/master timing: not due at 299.9 s, due at 300 s.
+            Assert.IsFalse(WorldEvent.ChampionDue(BossKind.FamilyChampion, WorldEvent.MinDurationElapsed(1299.9d, 1000d, evt.PacingSeconds)));
+            Assert.IsTrue(WorldEvent.ChampionDue(BossKind.FamilyChampion, WorldEvent.MinDurationElapsed(1300d, 1000d, evt.PacingSeconds)));
+            Assert.IsFalse(WorldEvent.ShouldStopWavesForDeadSources(true, true, WorldEvent.MinDurationElapsed(1299.9d, 1000d, evt.PacingSeconds)));
+
+            // Hazard ramp golden values (low 2, high 6), identical to origin/master's 300 s default: linear over 300 s, a boss run held at
+            // high - 1 = 5 until the boss is placed.
+            Assert.AreEqual(2, WorldEventHazards.CountAt(1000d, 1000d, evt.PacingSeconds, 2, 6, hasBoss: false, bossPlaced: false));
+            Assert.AreEqual(4, WorldEventHazards.CountAt(1150d, 1000d, evt.PacingSeconds, 2, 6, hasBoss: false, bossPlaced: false));
+            Assert.AreEqual(6, WorldEventHazards.CountAt(1300d, 1000d, evt.PacingSeconds, 2, 6, hasBoss: false, bossPlaced: false));
+            Assert.AreEqual(5, WorldEventHazards.CountAt(1300d, 1000d, evt.PacingSeconds, 2, 6, hasBoss: true, bossPlaced: false));
+            Assert.AreEqual(6, WorldEventHazards.CountAt(1300d, 1000d, evt.PacingSeconds, 2, 6, hasBoss: true, bossPlaced: true));
         }
 
         [TestMethod]
@@ -447,11 +492,10 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void PickWave_OverflowChampionsAreRoleTwoMembersFromTheEliteBand()
+        public void PickWave_OverflowChampionsAreRoleTwoMembersOfTheRoster()
         {
-            // The champion band is now EliteBand(a SAMPLED participant level) (#632), and this estimate
-            // carries no level list, so every sample is the median 100 and the band is [125, 175]. wcid 7 is
-            // inside it; the in-band draw is strict (#629), so an out-of-band role-2 is never reached for.
+            // Owner ruling 2026-12-20: the champion pool is every role-2 member, whatever the sampled level; wcid 8 (level 400) is as
+            // eligible as wcid 7 for a level-100 audience, and the slot level scales it.
             var family = Family(Member(1, 100, 0), Member(7, 150, 2), Member(8, 400, 2));
 
             var pick = WorldEventRosterSelector.PickWave(family, Estimate(count: 40), Theme(maxAlive: 100),
@@ -459,9 +503,8 @@ namespace ACE.Server.Tests
 
             Assert.AreEqual(18, pick.Trash.Count);
             Assert.AreEqual(3, pick.Champions.Count);
-            Assert.IsTrue(pick.Champions.All(w => w == 7),
-                "wcid 8 is level 400, far outside the elite band [125, 175], so the in-band champion wins");
-            Assert.IsTrue(pick.ChampionsSynthetic.All(s => !s), "a real in-band champion is never synthetic");
+            Assert.IsTrue(pick.Champions.All(w => w == 7 || w == 8), "only role-2 members, from the whole roster");
+            Assert.IsTrue(pick.ChampionsSynthetic.All(s => !s), "a real role-2 champion is never synthetic");
         }
 
         [TestMethod]
@@ -819,9 +862,9 @@ namespace ACE.Server.Tests
                 System.IO.File.ReadAllText(System.IO.Path.Combine(dir, "rewards.json")),
                 System.IO.File.ReadAllText(System.IO.Path.Combine(dir, "anchors.json")));
 
-            // 4 base themes, envoy_muster (the web panel's Hold source) and the five element_portal themes. The count is
-            // asserted so that a theme added later cannot quietly ship without the difficulty block the loop below checks for.
-            Assert.AreEqual(10, store.Sources.Count);
+            // 4 base themes, envoy_muster (the web panel's Hold source), battlefield (the Battle's source) and the five element_portal
+            // themes. The count is asserted so that a theme added later cannot quietly ship without the difficulty block the loop below checks for.
+            Assert.AreEqual(11, store.Sources.Count);
 
             foreach (var theme in store.Sources.Values)
             {

@@ -167,7 +167,7 @@ namespace ACE.Server.WorldEvents
                     continue;
 
                 damagers.Add((player.Guid.Full, player.Session?.AccountId ?? 0,
-                    player.Session?.EndPointC2S?.Address?.ToString(), player.Name, info.TotalDamage));
+                    player.Session?.ClientAddress?.ToString(), player.Name, info.TotalDamage));
             }
 
             var now = clock();
@@ -190,7 +190,7 @@ namespace ACE.Server.WorldEvents
 
             var guid = player.Guid.Full;
             var accountId = player.Session?.AccountId ?? 0;
-            var ip = player.Session?.EndPointC2S?.Address?.ToString();
+            var ip = player.Session?.ClientAddress?.ToString();
             var name = player.Name;
             var now = clock();
 
@@ -222,7 +222,7 @@ namespace ACE.Server.WorldEvents
                 return false;
 
             return CreditCombatContact(guid, player.Session?.AccountId ?? 0,
-                player.Session?.EndPointC2S?.Address?.ToString(), player.Name);
+                player.Session?.ClientAddress?.ToString(), player.Name);
         }
 
         /// <summary>Guid-level form of <see cref="CreditCombatContact(Player)"/>, for callers and tests with no live Player.</summary>

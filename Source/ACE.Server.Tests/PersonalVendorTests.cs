@@ -971,6 +971,39 @@ namespace ACE.Server.Tests
             Assert.AreEqual(VaultAccess.Deposit, access);
         }
 
+        /// <summary>A grant is account-wide: an alt of the named grantee passes gate 1 and gate 2; a character on another account passes neither.</summary>
+        [TestMethod]
+        public void BothGates_CoverAnAltOfTheGrantee_AndNoOtherAccount()
+        {
+            const uint AltGuid = 0x50000204;
+            var (vendor, store, backend, world, item, basket) = MakeGate2Scenario();
+            world.Characters["Grantee"] = (GranteeCharacter, "Grantee", GranteeAccount);
+
+            backend.Grants.Add(new AccountVaultGrant
+            {
+                Id = 1,
+                OwnerAccountId = OwnerAccount,
+                GranteeCharacterGuid = GranteeCharacter,
+                GranteeCharacterName = "Grantee",
+                CanWithdraw = true,
+                GrantedAt = DateTime.UtcNow,
+            });
+
+            var elsewhere = new VaultActor(StrangerAccount, AltGuid, "Granteealt");
+
+            Assert.IsFalse(vendor.TryAuthorize(elsewhere, out _, out _));
+            Assert.IsFalse(vendor.TryWithdrawTransaction(basket, elsewhere, null));
+            CollectionAssert.Contains(store.GetEntries(0, -1).Select(e => (object)e.Guid).ToList(), item.Guid);
+
+            var alt = new VaultActor(GranteeAccount, AltGuid, "Granteealt");
+
+            Assert.IsTrue(vendor.TryAuthorize(alt, out var access, out var reason), reason);
+            Assert.AreEqual(VaultAccess.DepositWithdraw, access);
+            // With no player the item is handed straight back to the vault, so the audit row is what shows it moved.
+            Assert.IsTrue(vendor.TryWithdrawTransaction(basket, alt, null));
+            Assert.IsTrue(backend.Logs.Any(l => l.Action == (int)AccountVaultAction.Withdraw && l.ActorCharacterGuid == AltGuid));
+        }
+
         /// <summary>
         /// Common basket + seeded stored item for the I4 gate-2 tests below, so refusal/allow is
         /// asserted against something that would actually MOVE if the access check were not there -

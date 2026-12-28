@@ -179,14 +179,16 @@ namespace ACE.Server.Entity.AccountVault
         List<AccountVaultGrant> GetAccountVaultGrants(uint ownerAccountId);
 
         /// <summary>
-        /// Every grant naming this character as grantee, ordered by owner account. NULL means the read
-        /// failed; an empty list means nothing is shared with the character.
+        /// Every grant naming any of these characters as grantee, ordered by owner account. NULL means the
+        /// read failed; an empty list means nothing is shared with them.
         /// </summary>
-        List<AccountVaultGrant> GetAccountVaultGrantsForGrantee(uint granteeCharacterGuid);
+        List<AccountVaultGrant> GetAccountVaultGrantsForGrantees(IReadOnlyCollection<uint> granteeCharacterGuids);
 
-        bool UpsertAccountVaultGrant(AccountVaultGrant row);
+        /// <summary>Creates or updates one owner's rows, all or none. False means nothing changed.</summary>
+        bool UpsertAccountVaultGrants(IReadOnlyList<AccountVaultGrant> rows);
 
-        int DeleteAccountVaultGrant(uint ownerAccountId, uint granteeCharacterGuid);
+        /// <summary>Deletes one owner's rows for these grantees, all or none. Returns the rows deleted, 0 on failure.</summary>
+        int DeleteAccountVaultGrants(uint ownerAccountId, IReadOnlyCollection<uint> granteeCharacterGuids);
 
         bool AddAccountVaultLog(AccountVaultLog row);
 
@@ -397,19 +399,19 @@ namespace ACE.Server.Entity.AccountVault
             return Read($"GetAccountVaultGrants({ownerAccountId})", () => Db.GetAccountVaultGrants(ownerAccountId));
         }
 
-        public List<AccountVaultGrant> GetAccountVaultGrantsForGrantee(uint granteeCharacterGuid)
+        public List<AccountVaultGrant> GetAccountVaultGrantsForGrantees(IReadOnlyCollection<uint> granteeCharacterGuids)
         {
-            return Read($"GetAccountVaultGrantsForGrantee(0x{granteeCharacterGuid:X8})", () => Db.GetAccountVaultGrantsForGrantee(granteeCharacterGuid));
+            return Read($"GetAccountVaultGrantsForGrantees({granteeCharacterGuids.Count} characters)", () => Db.GetAccountVaultGrantsForGrantees(granteeCharacterGuids));
         }
 
-        public bool UpsertAccountVaultGrant(AccountVaultGrant row)
+        public bool UpsertAccountVaultGrants(IReadOnlyList<AccountVaultGrant> rows)
         {
-            return Db.UpsertAccountVaultGrant(row);
+            return Db.UpsertAccountVaultGrants(rows);
         }
 
-        public int DeleteAccountVaultGrant(uint ownerAccountId, uint granteeCharacterGuid)
+        public int DeleteAccountVaultGrants(uint ownerAccountId, IReadOnlyCollection<uint> granteeCharacterGuids)
         {
-            return Db.DeleteAccountVaultGrant(ownerAccountId, granteeCharacterGuid);
+            return Db.DeleteAccountVaultGrants(ownerAccountId, granteeCharacterGuids);
         }
 
         public bool AddAccountVaultLog(AccountVaultLog row)

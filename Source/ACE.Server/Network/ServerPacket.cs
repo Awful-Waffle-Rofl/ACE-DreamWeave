@@ -43,11 +43,15 @@ namespace ACE.Server.Network
             }
         }
 
-        public void CreateReadyToSendPacket(byte[] buffer, out int size)
+        /// <param name="buffer">The send buffer.</param>
+        /// <param name="size">The AC packet's size, NOT counting <paramref name="start"/>.</param>
+        /// <param name="start">Where the AC packet is written: SimpleProxyProtocolHeader.HeaderSize for a proxied session (the
+        /// proxy header goes in front), else 0. The checksum covers only the AC header and payload, so it does not change.</param>
+        public void CreateReadyToSendPacket(byte[] buffer, out int size, int start = 0)
         {
             uint payloadChecksum = 0u;
 
-            int offset = PacketHeader.HeaderSize;
+            int offset = start + PacketHeader.HeaderSize;
 
             if (Data != null && Data.Length > 0)
             {
@@ -61,14 +65,14 @@ namespace ACE.Server.Network
             foreach (ServerPacketFragment fragment in Fragments)
                 payloadChecksum += fragment.PackAndReturnHash32(buffer, ref offset);
 
-            size = offset;
+            size = offset - start;
 
             Header.Size = (ushort)(size - PacketHeader.HeaderSize);
 
             var headerChecksum = Header.CalculateHash32();
             finalChecksum = headerChecksum + payloadChecksum;
             Header.Checksum = headerChecksum + (payloadChecksum ^ issacXor);
-            Header.Pack(buffer);
+            Header.Pack(buffer, start);
         }
 
         public override string ToString()

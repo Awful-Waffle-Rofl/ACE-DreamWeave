@@ -22,7 +22,7 @@ namespace ACE.Server.WorldObjects
     {
         // The class-ability avoidance tier (Shield Block + Parry) and the Thorns reflect it can trigger.
         // The roll is resolved in DamageEvent.DoCalculateDamage BEFORE the normal evade roll, so a
-        // blocked or parried hit can proc its synergy (Thorns / Shield Check / Riposte) while an evaded
+        // blocked or parried hit can proc its synergy (Thorns on a block or a parry, Riposte on a parry) while an evaded
         // hit procs nothing - the Vanguard-vs-Rogue fork the design turns on. See ClassAbilityAvoidance for
         // the pure pooling math and SKILL-TABLES-PREVIEW for the trigger matrix.
 
@@ -97,9 +97,11 @@ namespace ACE.Server.WorldObjects
 
         /// <summary>
         /// Fires the synergy effects of a blocked or parried hit: Blocked -> Thorns at full strength (the
-        /// enemy hit the shield); Parried -> a Riposte counter. Sends the player-facing avoidance notice.
-        /// A parry also triggered Thorns, scaled, while Shield Check existed; that ability was retired on
-        /// 2026-09-12 and a parry now reflects nothing.
+        /// enemy hit the shield); Parried -> Thorns at full strength AND a Riposte counter (owner decision
+        /// 2026-12-17: a parry procs Thorns the same as a block). Sends the player-facing avoidance notice.
+        /// A parry used to trigger Thorns scaled while Shield Check existed; that ability was retired on
+        /// 2026-09-12 and a parry reflected nothing until the 2026-12-17 ruling. Thorns still needs a shield
+        /// (ApplyThornsReflect returns early without one), so a parry with no shield held reflects nothing.
         /// </summary>
         public void OnClassAbilityAttackAvoided(Creature attacker, ClassAbilityAvoidanceOutcome outcome, CombatType combatType)
         {
@@ -144,8 +146,14 @@ namespace ACE.Server.WorldObjects
             {
                 SendClassAbilityCombatMessage($"You parry {attacker.Name}'s attack!");
 
-                // Shield Check turned a parry into a scaled Thorns reflect here until it was retired on
-                // 2026-09-12 (class ability overhaul). A parry now reflects nothing; only a BLOCK does.
+                // A parried hit triggers Thorns at full strength, exactly like a block (owner ruling 2026-12-17).
+                // Shield Check turned a parry into a SCALED reflect here until it was retired on 2026-09-12; the
+                // new call is not that: strength 1.0, same close-range gate, same PvE-only reach (the avoidance
+                // roll itself is skipped for a player attacker in DamageEvent), same rounding. The shield
+                // requirement inside ApplyThornsReflect is untouched, so a parrier with no shield reflects nothing.
+                // Reflect first, then Riposte. A reflect that kills the attacker skips the counter (TriggerRiposte
+                // returns for a dead attacker); the counter itself is deferred 0.1 s onto an action chain.
+                ApplyThornsReflect(attacker, damageType, 1.0);
 
                 // Riposte turns a parry into a free counter-strike
                 TriggerRiposte(attacker);
@@ -261,7 +269,7 @@ namespace ACE.Server.WorldObjects
         /// Reflects a fraction of the equipped shield's effective armor level (plus the Defensive Weapon weapon
         /// mod's level, since 2026-10-25), plus the shield's Heft, back at the attacker via the
         /// Thorns class ability (and/or the Thorns equipment mod), at strengthMultiplier of full (1.0 for
-        /// every trigger today; Shield Check's scaled parry reflect was retired on 2026-09-12). No-op without
+        /// every trigger today; Shield Check's SCALED parry reflect was retired on 2026-09-12, and a parry has reflected at full strength since 2026-12-17). No-op without
         /// Thorns learned or the mod equipped, without a shield equipped, or when the attacker is out of
         /// range.
         ///
@@ -298,8 +306,7 @@ namespace ACE.Server.WorldObjects
             // present, and the mod is an additive term on the same reflect percentage. The shield requirement
             // is the ability's own condition and is kept for the mod - reflecting a fraction of a shield you
             // are not carrying is meaningless. Every trigger-matrix rule is untouched: this method is still
-            // the single place a reflect happens, so blocked hits reflect at full strength and parried hits
-            // reflect nothing.
+            // the single place a reflect happens, so blocked and parried hits both reflect at full strength.
             var gearMod = GetEquippedModValue(EquipmentModId.Thorns);
 
             var owned = TryGetClassAbility(ClassAbilityId.Thorns, out var rank);

@@ -129,6 +129,38 @@ namespace ACE.Server.CombatSimulator
         /// <summary>GetDamageResistRatingMod(combatType, true, null) per combat type.</summary>
         public IReadOnlyDictionary<CombatType, float> DamageResistRatingMod { get; init; }
 
+        /// <summary>
+        /// This profile as it stands once an Imperil-class debuff of <paramref name="delta"/> (the spell's stat value, negative) sits on the creature:
+        /// the engine adds the body armor enchantment to the part's effective armor level before the curve and the attacker's rending
+        /// (Creature_BodyPart.GetEffectiveArmorVsType), so every stored level that still reads the enchantment (ignore-magic-resist off) moves by
+        /// <paramref name="delta"/>; a hollow row that ignores it (ignore-magic-resist on) does not. Every other term is shared.
+        /// </summary>
+        public MonsterDefenderProfile WithBodyArmorShift(float delta)
+        {
+            var shifted = new Dictionary<MonsterArmorKey, float>(EffectiveArmorLevel?.Count ?? 0);
+
+            if (EffectiveArmorLevel != null)
+            {
+                foreach (var row in EffectiveArmorLevel)
+                    shifted[row.Key] = row.Key.IgnoreMagicResist ? row.Value : row.Value + delta;
+            }
+
+            return new MonsterDefenderProfile
+            {
+                WeenieClassId = WeenieClassId,
+                Label = Label,
+                Level = Level,
+                MaxHealth = MaxHealth,
+                Stance = Stance,
+                DefenseSkills = DefenseSkills,
+                EffectiveArmorLevel = shifted,
+                QuadrantWeights = QuadrantWeights,
+                Resistance = Resistance,
+                Shield = Shield,
+                DamageResistRatingMod = DamageResistRatingMod,
+            };
+        }
+
         private static readonly DamageType[] DamageTypes =
         {
             DamageType.Slash, DamageType.Pierce, DamageType.Bludgeon,

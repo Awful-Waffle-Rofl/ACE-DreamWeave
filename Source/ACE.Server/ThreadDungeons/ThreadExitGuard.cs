@@ -163,6 +163,7 @@ namespace ACE.Server.ThreadDungeons
                 // The exit goes ahead: a solo owner's willing exit is armed here and retires the gem only if the
                 // teleport actually lands out of the cleared copy (ThreadWillingExit, owner ruling 2026-10-10).
                 ThreadWillingExit.ArmIfSoloOwner(run, playerGuid, player.Location.Instance, now);
+                ThreadWillingExit.ArmShelterWalkOut(run, playerGuid, player.Location.Instance, now);
                 return false;
             }
 

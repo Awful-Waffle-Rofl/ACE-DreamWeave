@@ -30,6 +30,8 @@ namespace ACE.Server.Command.Handlers
             "  joinlandblock [password] - join the largest open (or matching passworded) fellowship on your landblock (never creates one)\n" +
             "  password [<pw>|off]  - (leader) set/clear the join password; bare shows whether one is set\n" +
             "  noleech [on|off]     - (leader) toggle auto-ejection of members not contributing XP\n" +
+            "  open                 - (leader) let anyone join, and any member invite; clears a join password\n" +
+            "  close                - (leader) only you can invite\n" +
             "  quit                 - leave your fellowship\n" +
             "  disband              - (leader) disband your fellowship\n" +
             "  list                 - list open (or passworded) fellowships (this landblock first, then server-wide)")]
@@ -61,6 +63,8 @@ namespace ACE.Server.Command.Handlers
                 case "password":  HandlePassword(player, rest); break;
                 case "noleech":    HandleLeech(player, rest); break;
                 case "leech":      HandleLeech(player, rest); break;   // backward-compat alias
+                case "open":       HandleOpenness(player, true); break;
+                case "close":      HandleOpenness(player, false); break;
                 case "quit":       HandleQuit(player); break;
                 case "disband":    HandleDisband(player); break;
                 case "list":       HandleList(player); break;
@@ -83,6 +87,8 @@ namespace ACE.Server.Command.Handlers
                 case "password":
                 case "noleech":
                 case "leech":
+                case "open":
+                case "close":
                 case "quit":
                 case "disband":
                     return true;
@@ -92,7 +98,7 @@ namespace ACE.Server.Command.Handlers
             }
         }
 
-        private const string UsageLine = "Usage: /fship <create|add|join|addlandblock|joinlandblock|password|noleech|quit|disband|list>";
+        private const string UsageLine = "Usage: /fship <create|add|join|addlandblock|joinlandblock|password|noleech|open|close|quit|disband|list>";
 
         /// <summary>
         /// Bare /fship: a light summary of the fellowship the player is currently in, then the usage line.
@@ -296,6 +302,46 @@ namespace ACE.Server.Command.Handlers
 
             Msg(player, "Join password set. Do not reuse your account password.");
             fellowship.BroadcastToFellow("The fellowship leader set a join password.");
+        }
+
+        /// <summary>
+        /// WaffleACE: pure refusal rule behind /fship open and /fship close. Null when the change should go ahead.
+        /// </summary>
+        internal static string OpennessRefusal(bool inFellowship, bool isLeader, bool isOpen, bool wantOpen)
+        {
+            if (!inFellowship)
+                return "You are not in a fellowship.";
+
+            if (!isLeader)
+                return "Only the fellowship leader can open or close the fellowship.";
+
+            if (isOpen == wantOpen)
+                return wantOpen ? "Your fellowship is already open." : "Your fellowship is already closed.";
+
+            return null;
+        }
+
+        /// <summary>
+        /// WaffleACE: /fship open and /fship close. Takes the same path as the client panel's button, which handles the
+        /// quest-lock refusal and tells every member the new state, so success prints nothing here.
+        /// </summary>
+        private static void HandleOpenness(Player player, bool open)
+        {
+            var fellowship = player.Fellowship;
+
+            var refusal = OpennessRefusal(
+                fellowship != null,
+                fellowship != null && player.Guid.Full == fellowship.FellowshipLeaderGuid,
+                fellowship?.Open ?? false,
+                open);
+
+            if (refusal != null)
+            {
+                Msg(player, refusal);
+                return;
+            }
+
+            player.HandleActionFellowshipChangeOpenness(open);
         }
 
         /// <summary>

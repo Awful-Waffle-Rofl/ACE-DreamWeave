@@ -118,6 +118,13 @@ namespace ACE.Server.Knots
 
         /// <summary>A won fight whose cache was placed and is being collected: the return is free, at zero entries too.</summary>
         Free,
+
+        /// <summary>
+        /// A HELD fight whose owner left it to join a World Event while a shelter covered them (PinnacleFight.ShelteredHold): the first
+        /// return is free, at zero entries too. Kept apart from <see cref="Free"/> only so the entry line can say it is a held trial
+        /// and not a reward waiting.
+        /// </summary>
+        SparedHold,
     }
 
     public readonly struct KnotUseDecision
@@ -199,6 +206,7 @@ namespace ACE.Server.Knots
                         // returning to collect after a win is always free (owner ruling 2026-10-19)
                         case KnotResume.Free:
                         case KnotResume.Owed:
+                        case KnotResume.SparedHold:
                             break;
 
                         case KnotResume.Paid:

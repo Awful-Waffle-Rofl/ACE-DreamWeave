@@ -103,8 +103,10 @@ namespace ACE.Server.ThreadDungeons
         /// <param name="userInside">Is the user a roster member inside the copy (ThreadRunPresence.IsMemberInside)? Checked first: a refused use does not spend the shrine.</param>
         /// <param name="recipients">The roster members inside at this moment (guids). The user is expected among them.</param>
         /// <param name="draw">A uniform draw in [0, 1]; called once, and only when there is more than one kind left.</param>
+        /// <param name="rowCap">The shrine row's own cap (encounters.json "boonCap", a Taut shrine's 1.5), clamped like the run's. Null uses
+        /// <see cref="ShrineBoonCap"/>, exactly as before. The run's cap stays the kill switch: at its floor (1.0) a row cap is ignored.</param>
         public ShrineUseOutcome TryUseShrine(ShrineLatch latch, bool userInside, IReadOnlyCollection<uint> recipients, IReadOnlyList<ShrineBoonRow> table,
-            Func<double> draw, out ThreadBoonKind kind, out double magnitude)
+            Func<double> draw, out ThreadBoonKind kind, out double magnitude, double? rowCap = null)
         {
             kind = default;
             magnitude = 1.0;
@@ -125,7 +127,8 @@ namespace ACE.Server.ThreadDungeons
 
                 latch.Spent = true;
 
-                var cap = ClampShrineBoonCap(ShrineBoonCap);
+                var runCap = ClampShrineBoonCap(ShrineBoonCap);
+                var cap = rowCap.HasValue && runCap > 1.0 ? ClampShrineBoonCap(rowCap.Value) : runCap;
                 // A row is usable only if it still grants something after the cap (a cap of 1.0 grants nothing, and the
                 // shrine type refuses to place under such a cap, ShrineEncounterType.Place).
                 var available = (table ?? Array.Empty<ShrineBoonRow>())

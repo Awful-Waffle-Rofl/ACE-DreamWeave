@@ -326,6 +326,9 @@ namespace ACE.Server.ThreadDungeons
         /// <summary>Test seam: runs right after a course is marked formed (a test throws here to drive the late-failure path).</summary>
         internal static Action AfterFormed;
 
+        /// <summary>Test seam: the seconds a course's timer was started with (the row's timeSeconds, else the run's), observed as the timer starts.</summary>
+        internal static Action<long> TimerStarted;
+
         /// <summary>
         /// Test seam: would a course object of this wcid enter at this position (pads: and land within PlacementTolerance,
         /// the third argument)? Null when clear, otherwise why not. Enters nothing. Production is JumpPlacementProbe.
@@ -366,7 +369,7 @@ namespace ACE.Server.ThreadDungeons
 
         /// <summary>
         /// Parses a jump row's config. Absent, null or {} yields the shipped defaults. A config that is not an object, a bad
-        /// wcid, a platform count outside 7 to 9, a bad rise or gap range, a step the design jump skill cannot make, or a
+        /// wcid, a platform count outside 7 to 12, a bad rise or gap range, a step the design jump skill cannot make, or a
         /// bad radius is an error (null with <paramref name="error"/>). Pure.
         /// </summary>
         public static JumpConfig ParseConfig(JsonElement config, out string error)
@@ -407,8 +410,16 @@ namespace ACE.Server.ThreadDungeons
                 return null;
             }
 
+            if (!ThreadEncounterPrize.TryReadPrizeRolls(config, d.PrizeRolls, 1, out var prizeRolls, out error))
+                return null;
+
+            if (!TryReadTimeSeconds(config, out var timeSeconds, out error))
+                return null;
+
             return Validate(new JumpConfig
             {
+                PrizeRolls = prizeRolls,
+                TimeSeconds = timeSeconds,
                 NpcWcid = npc,
                 PlatformWcid = platform,
                 GoalWcid = goal,
@@ -422,6 +433,26 @@ namespace ACE.Server.ThreadDungeons
                 DesignJumpSkill = (uint)skill,
                 DesignRunSpeed = speed,
             }, out error);
+        }
+
+        /// <summary>Reads the optional config "timeSeconds": a whole number 15 to 300, else an error. Absent yields null. Pure.</summary>
+        internal static bool TryReadTimeSeconds(JsonElement config, out long? seconds, out string error)
+        {
+            seconds = null;
+            error = null;
+
+            if (!config.TryGetProperty("timeSeconds", out var e))
+                return true;
+
+            if (e.ValueKind == JsonValueKind.Number && e.TryGetInt64(out var value)
+                && value >= ThreadDungeonRun.JumpTimeSecondsMin && value <= ThreadDungeonRun.JumpTimeSecondsMax)
+            {
+                seconds = value;
+                return true;
+            }
+
+            error = $"config.timeSeconds must be a whole number from {ThreadDungeonRun.JumpTimeSecondsMin.ToString(CultureInfo.InvariantCulture)} to {ThreadDungeonRun.JumpTimeSecondsMax.ToString(CultureInfo.InvariantCulture)}";
+            return false;
         }
 
         /// <summary>The range checks every parsed config passes, including that the hardest step is reachable. Pure.</summary>
@@ -714,7 +745,17 @@ namespace ACE.Server.ThreadDungeons
             if (instance?.Run == null || player == null)
                 return;
 
-            ThreadEncounterPrize.Grant(instance.Run, player, KindName);
+            PayFinisher(instance, player);
+        }
+
+        /// <summary>Test seam: the prize grant. Production is ThreadEncounterPrize.Grant.</summary>
+        internal static Func<ThreadDungeonRun, Player, string, bool> GrantPrize = ThreadEncounterPrize.Grant;
+
+        /// <summary>Pays one finisher the row's prizeRolls prize rolls (1 when the instance has no jump state). Returns the rolls granted.</summary>
+        internal static int PayFinisher(ThreadEncounterInstance instance, Player player)
+        {
+            var rolls = (instance.State as JumpState)?.Config?.PrizeRolls ?? 1;
+            return ThreadEncounterPrize.GrantRolls(instance, new[] { player }, rolls, p => GrantPrize(instance.Run, p, KindName));
         }
 
         // ---- IThreadEncounterUsable ------------------------------------------------------------------------------
@@ -834,7 +875,7 @@ namespace ACE.Server.ThreadDungeons
                 state.TopZ = top.Top;
 
                 var now = DateTime.UtcNow;
-                var seconds = ThreadDungeonRun.ClampJumpTimeSeconds(run.JumpTimeSeconds);
+                var seconds = ThreadDungeonRun.ClampJumpTimeSeconds(state.Config.TimeSeconds ?? run.JumpTimeSeconds);
                 var inside = MembersInside(run);
 
                 if (!state.MarkFormed(generation, now.AddSeconds(seconds), inside.Select(p => p.Guid.Full)))
@@ -844,6 +885,7 @@ namespace ACE.Server.ThreadDungeons
                 }
 
                 AfterFormed?.Invoke();
+                TimerStarted?.Invoke(seconds);
 
                 state.AttachZone(JumpFallGuard.Open(run.Instance, OutdoorSiteGeometry.ToGlobalX(lb, point.X), OutdoorSiteGeometry.ToGlobalY(lb, point.Y), state.Config.Radius, now), now);
 

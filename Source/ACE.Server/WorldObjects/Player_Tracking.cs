@@ -46,6 +46,13 @@ namespace ACE.Server.WorldObjects
         public HashSet<uint> VisualEffectsSent { get; } = new HashSet<uint>();
 
         /// <summary>
+        /// GUIDs the server culled (out of view for 25s) after this client was sent their persistent effects. The client
+        /// may have destroyed the object or may still hold it with the emitters running; the server cannot tell which, so
+        /// the next create rebuilds it first (<see cref="RebuildOnClient"/>). Guarded by lock (VisualEffectsSent).
+        /// </summary>
+        public HashSet<uint> VisualEffectsCulled { get; } = new HashSet<uint>();
+
+        /// <summary>
         /// Returns the list of WorldObjects this Player this player currently knows about
         /// </summary>
         public List<WorldObject> GetKnownObjects()
@@ -136,6 +143,55 @@ namespace ACE.Server.WorldObjects
         }
 
         /// <summary>
+        /// Whether a CreateObject may be (re)sent for <paramref name="wo"/> from a known-object list or a deferred action.
+        /// A destroyed object, or a non-player one no longer in a physics cell, must never be sent: nothing will ever send the client the
+        /// matching delete, so the client would keep a ghost of it for the rest of the session.
+        /// </summary>
+        internal static bool CanResendCreate(WorldObject wo)
+        {
+            if (wo == null || wo.IsDestroyed)
+                return false;
+
+            // a player is in no landblock for a moment while it teleports or logs out: only the destroyed flag decides for it
+            if (wo is Player)
+                return true;
+
+            // "in the world" is the physics cell, not CurrentLandblock: that is null for a moment in the middle of an adjacency move
+            // (Landblock.RemoveWorldObjectInternal, adjacencyMove), when a mob crossing a landblock seam is still very much there.
+            // DestroyObject leaves the cell (leave_cell), so a destroyed or removed object reads null here.
+            return wo.PhysicsObj?.CurCell != null;
+        }
+
+        /// <summary>
+        /// Splits a known-object list for a resend (/fi, /objsend): the objects still in the world, and the stale entries (destroyed or no
+        /// longer in a physics cell) that the known list should not have been holding. <paramref name="canResend"/> is a test seam
+        /// (default <see cref="CanResendCreate"/>).
+        /// </summary>
+        internal static void PartitionResend<T>(IEnumerable<T> known, out List<T> send, out List<T> stale, Func<WorldObject, bool> canResend = null) where T : WorldObject
+        {
+            canResend ??= CanResendCreate;
+
+            send = new List<T>();
+            stale = new List<T>();
+
+            foreach (var wo in known)
+                (canResend(wo) ? send : stale).Add(wo);
+        }
+
+        /// <summary>
+        /// Drops a stale known-list entry (see <see cref="PartitionResend"/>) and tells this client to delete it: a client that already
+        /// holds a ghost of it is healed, one that does not simply ignores the delete.
+        /// </summary>
+        internal void ForgetStaleKnownObject(WorldObject wo)
+        {
+            if (wo.PhysicsObj != null)
+                ObjMaint.RemoveObject(wo.PhysicsObj);
+
+            Session?.Network?.EnqueueSend(new GameMessageDeleteObject(wo));
+            VisualEffectManager.Forget(Session, wo);
+        }
+
+        /// <summary>
         /// Sends a network message to player for CreateObject, if applicable
         /// </summary>
         /// <param name="sharedCreate">
@@ -148,16 +204,22 @@ namespace ACE.Server.WorldObjects
         /// its own message.
         /// </param>
         /// <param name="resend">
-        /// True when the caller is re-sending CreateObject for an object the client still holds, with
-        /// no delete in between (/fi). That path skips RemoveTrackedObject, so nothing calls
-        /// VisualEffectManager.Forget, and without this flag the rebuild would silently strip every
-        /// particle script the object had for the rest of the session.
+        /// True when the caller is re-sending an object it still tracks (/fi), which the client may or may not have
+        /// dropped. An object with no effect gets the CreateObject alone, with no delete (client plugins watch for
+        /// destroys). One whose effect this client was sent, or a creature wielding such an item, is rebuilt
+        /// (<see cref="RebuildOnClient"/>), so a client that dropped it gets the effect back and one that still holds it
+        /// does not get a second copy.
         /// </param>
         public void TrackObject(WorldObject worldObject, bool delay = false, GameMessageCreateObject sharedCreate = null, bool resend = false)
         {
             //Console.WriteLine($"TrackObject({worldObject.Name}, {delay})");
 
             if (worldObject == null || worldObject.Guid == Guid)
+                return;
+
+            // A destroyed object is never sent: its delete has already gone out (or will never come), so a create now - from /fi, /objsend
+            // or a deferred create queued before the destroy - would leave the client a ghost nothing can remove.
+            if (worldObject.IsDestroyed)
                 return;
 
             // Allegiance Avatar fighter visibility probe (one type test for every other object): logs which gate, if any,
@@ -180,6 +242,9 @@ namespace ACE.Server.WorldObjects
             // first. Under scopes 0 and 1 this only reads the ledger and sends nothing. See Player_TeleportFlush.
             DeleteOtherCopyBeforeCreate(worldObject);
 
+            // an effect this client may still be running (back from the 25s cull, or /fi): clear that copy first
+            RebuildOnClient(worldObject, resend);
+
             Session.Network.EnqueueSend(sharedCreate != null && !Adminvision
                 ? sharedCreate
                 : new GameMessageCreateObject(worldObject, Adminvision, Adminvision));
@@ -187,6 +252,9 @@ namespace ACE.Server.WorldObjects
             // A client drops every attached particle script when it rebuilds an object, so re-emit
             // them right behind the create. See VisualEffectManager.
             VisualEffectManager.SendTo(Session, worldObject, resend);
+            QuestStatus?.OnTracked(worldObject);
+            DebuffFeed?.OnTracked(worldObject);
+            HealthFeed?.OnTracked(worldObject);
 
             //Console.WriteLine($"Player {Name} - TrackObject({worldObject.Name})");
 
@@ -200,6 +268,75 @@ namespace ACE.Server.WorldObjects
                 if (creature.IsMoving)
                     creature.BroadcastMoveTo(this);
             }
+        }
+
+        /// <summary>
+        /// For an object (or a creature with a wielded item) that was culled after its effects were sent, or that /fi
+        /// (<paramref name="resend"/>) is about to re-send with an effect this client already has: create, then
+        /// delete, so that the create which follows builds it fresh and the effects are sent exactly once.
+        ///
+        /// The client does not necessarily drop what the server culls (outdoors it keeps every loaded landblock, the
+        /// server only the 3x3), and a CreateObject for an object it holds updates it in place with its emitters still
+        /// running (SmartBox::HandleCreateObject @ 00454c80), so re-sending the script alone would double the effect.
+        /// A delete alone is not safe either: for an object the client does not hold it is queued and replayed against
+        /// the next create (SmartBox::HandleDeleteObject @ 00451ea0, CObjectMaint::QueueBlobForObject), which would
+        /// leave the object invisible. The leading create makes the object exist, so the delete applies at once.
+        /// </summary>
+        private void RebuildOnClient(WorldObject worldObject, bool resend)
+        {
+            // the common create: nothing culled, so nothing to look up
+            if (!resend)
+            {
+                lock (VisualEffectsSent)
+                {
+                    if (VisualEffectsCulled.Count == 0)
+                        return;
+                }
+            }
+
+            var rebuild = NeedsRebuildOnClient(worldObject, resend);
+
+            // the same wielded items TrackObject is about to send: the delete of a creature detaches them on the client
+            var wielded = new List<WorldObject>();
+
+            if (worldObject is Creature creature)
+            {
+                // a copy: a delayed create can run off the creature's own thread, and EquippedObjects is a plain Dictionary
+                foreach (var wieldedItem in creature.EquippedObjects.Values.ToList())
+                {
+                    if (wieldedItem == null || !IsInChildLocation(wieldedItem) || ((wieldedItem.CurrentWieldedLocation ?? 0) & EquipMask.SelectablePlusAmmo) == 0)
+                        continue;
+
+                    wielded.Add(wieldedItem);
+                    rebuild |= NeedsRebuildOnClient(wieldedItem, resend);
+                }
+            }
+
+            if (!rebuild)
+                return;
+
+            Session.Network.EnqueueSend(new GameMessageCreateObject(worldObject, Adminvision, Adminvision));
+
+            foreach (var wieldedItem in wielded)
+                Session.Network.EnqueueSend(new GameMessageCreateObject(wieldedItem));
+
+            // every delete forgets, as RemoveTrackedObject does: a record left behind would suppress the script that follows
+            Session.Network.EnqueueSend(new GameMessageDeleteObject(worldObject));
+            VisualEffectManager.Forget(Session, worldObject);
+
+            foreach (var wieldedItem in wielded)
+            {
+                Session.Network.EnqueueSend(new GameMessageDeleteObject(wieldedItem));
+                VisualEffectManager.Forget(Session, wieldedItem);
+            }
+        }
+
+        /// <summary>Culled after its effects were sent (the mark is consumed), or, on a /fi re-send, sent and still carrying them.</summary>
+        private bool NeedsRebuildOnClient(WorldObject wo, bool resend)
+        {
+            var culled = VisualEffectManager.TakeCulled(Session, wo);
+
+            return culled || (resend && VisualEffectManager.HasSentScripts(Session, wo));
         }
 
         /// <param name="sharedCreate">see <see cref="TrackObject"/> - optional CreateObject serialized once for a whole fan-out</param>
@@ -245,6 +382,9 @@ namespace ACE.Server.WorldObjects
             // The client drops this object's emitters when it destroys the object, so allow a re-send
             // the next time it comes into view.
             VisualEffectManager.Forget(Session, wo);
+            QuestStatus?.OnForgotten(wo);
+            DebuffFeed?.OnForgotten(wo);
+            HealthFeed?.OnForgotten(wo);
 
             if (wo is Creature creature)
             {
@@ -266,6 +406,14 @@ namespace ACE.Server.WorldObjects
             // The wielder already knows about this object
             if (wielder == this)
                 return;
+
+            // an item culled on its own (on the ground, or with a former wielder) and now wielded
+            if (VisualEffectManager.TakeCulled(Session, wieldedItem))
+            {
+                Session.Network.EnqueueSend(new GameMessageCreateObject(wieldedItem));
+                Session.Network.EnqueueSend(new GameMessageDeleteObject(wieldedItem));
+                VisualEffectManager.Forget(Session, wieldedItem);
+            }
 
             Session.Network.EnqueueSend(new GameMessageCreateObject(wieldedItem));
 

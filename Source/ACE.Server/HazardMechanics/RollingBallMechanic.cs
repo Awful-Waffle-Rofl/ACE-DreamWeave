@@ -152,6 +152,12 @@ namespace ACE.Server.HazardMechanics
                 // The aim is fixed NOW, at wave start, from where the target stands; the balls launch `lead` seconds
                 // later and never home. The lead is the sidestep time for this target's real distance.
                 var inRegion = ctx.PlayersInRegion();
+
+                // Everyone here is in portal space: they are still present, so roll anyway (HitPlayers spares them) instead of
+                // completing the run as if the region were empty.
+                if (inRegion.Count == 0)
+                    inRegion = ctx.PlayersInRegion(includeTeleporting: true);
+
                 var origin = BallPatterns.FanOrigin(ctx.Region, p);
                 var spots = inRegion.Select(t => new Vector2(t.Position.X, t.Position.Y)).ToList();
                 var pick = BallPatterns.PickTarget(spots, origin, p.Target, ctx.Rng);
@@ -166,7 +172,7 @@ namespace ACE.Server.HazardMechanics
 
                 // A target standing on the origin (at=me target=nearest) gives no direction: FanAim then follows the
                 // target's facing (Position's forward is Rotation applied to +y).
-                var rot = inRegion[pick].Player.Location?.Rotation ?? Quaternion.Identity;
+                var rot = inRegion[pick].Player?.Location?.Rotation ?? Quaternion.Identity;
                 var forward = Vector3.Transform(Vector3.UnitY, rot);
                 var facing = new Vector2(forward.X, forward.Y);
 
@@ -174,10 +180,10 @@ namespace ACE.Server.HazardMechanics
 
                 plan = BallPatterns.PlanFanAlong(ctx.Region, waveParams, aim.Angle);
                 fanDistance = Vector2.Distance(origin, spots[pick]);
-                aimedAt = inRegion[pick].Player.Name + aim.Note;
+                aimedAt = inRegion[pick].Player?.Name + aim.Note;
 
                 if (aim.Degenerate)
-                    ctx.Log(FormattableString.Invariant($"fan target {inRegion[pick].Player.Name} is {fanDistance:0.00} m from the origin (under one reach {p.Reach:0.##} m); aim from {aim.Source} = {aim.Angle * 180.0 / Math.PI:0.#} degrees (facing ({facing.X:0.00}, {facing.Y:0.00}))"));
+                    ctx.Log(FormattableString.Invariant($"fan target {inRegion[pick].Player?.Name} is {fanDistance:0.00} m from the origin (under one reach {p.Reach:0.##} m); aim from {aim.Source} = {aim.Angle * 180.0 / Math.PI:0.#} degrees (facing ({facing.X:0.00}, {facing.Y:0.00}))"));
             }
             else
             {

@@ -65,6 +65,26 @@ namespace ACE.Server.WorldObjects
         public double NextCancelTime;
 
         /// <summary>
+        /// False for a creature whose motion table has no turn cycle in the stance it fights in: StartTurn then faces its target directly
+        /// (FaceTargetDirectly) instead of starting a TurnTo that would never complete. True for every creature but an improvised
+        /// FightingMule (FightingMule_ImprovisedMelee).
+        /// </summary>
+        protected virtual bool TurnsByMotion => true;
+
+        /// <summary>
+        /// True for a creature that cannot turn by motion (<see cref="TurnsByMotion"/> false) but can run: StartTurn then faces its target
+        /// directly AND, when the target is out of reach, goes on to MoveTo, so it chases instead of standing still. False for every creature
+        /// but an improvised FightingMule whose table has a RunForward cycle and no TurnRight (FightingMule_ImprovisedMelee).
+        /// </summary>
+        protected virtual bool ChasesWithoutTurning => false;
+
+        /// <summary>
+        /// True for a creature that must not be pushed into an attack stance before it swings (the first tick and MeleeAttack take
+        /// NonCombat to Melee). False for every creature but an improvised FightingMule whose swing lives in the peaceful stance.
+        /// </summary>
+        protected virtual bool StaysInPeace => false;
+
+        /// <summary>
         /// Starts the process of monster turning towards target
         /// </summary>
         public void StartTurn()
@@ -87,7 +107,7 @@ namespace ACE.Server.WorldObjects
             // send network actions
             var targetDist = GetDistanceToTarget();
             var turnTo = IsRanged || (CurrentAttack == CombatType.Magic && targetDist <= GetSpellMaxRange()) || AiImmobile;
-            if (turnTo && !PhysicsObj.State.HasFlag(PhysicsState.Gravity))
+            if ((turnTo && !PhysicsObj.State.HasFlag(PhysicsState.Gravity)) || !TurnsByMotion)
             {
                 // A creature without the Gravity bit never gains a contact plane, and MoveToManager.UseTime (the client
                 // runs the same code) returns before its pending actions while Contact is clear, so a TurnToObject on it
@@ -96,7 +116,9 @@ namespace ACE.Server.WorldObjects
                 // mesh-only deck). Face the target directly and broadcast the position instead of starting a turn.
                 FaceTargetDirectly(AttackTarget);
                 IsTurning = false;
-                return;
+
+                if (turnTo || !ChasesWithoutTurning || targetDist <= MaxRange)
+                    return;
             }
             if (turnTo)
                 TurnTo(AttackTarget);

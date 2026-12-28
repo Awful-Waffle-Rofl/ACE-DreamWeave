@@ -58,6 +58,29 @@ namespace ACE.Server.WorldObjects.Managers
         }
 
         /// <summary>
+        /// Routes an EmoteType.TeleportTarget destination through the emoting object's PortalRealm (PropertyInt 9022),
+        /// exactly as a portal does (<see cref="Portal.ApplyPortalRealm"/>): a source with PortalRealm = N lands the
+        /// player in realm N's default instance, an unknown realm leaves the destination untouched, and a source
+        /// without the property leaves it in instance 0. Opt-in per object.
+        /// </summary>
+        internal static Position ResolveTeleportTargetDestination(WorldObject source, Position dest)
+        {
+            return Portal.ApplyPortalRealm(source, dest);
+        }
+
+        /// <summary>
+        /// The last step of a TeleportTarget emote: dungeon-cell adjustment, then the thread-safe teleport. A seam so a
+        /// test can observe the Position the emote case actually produced without activating a landblock.
+        /// </summary>
+        internal static Action<Player, Position, string> TeleportTargetArrival = DefaultTeleportTargetArrival;
+
+        private static void DefaultTeleportTargetArrival(Player player, Position destination, string source)
+        {
+            WorldObject.AdjustDungeon(destination);
+            WorldManager.ThreadSafeTeleport(player, destination, source: source);
+        }
+
+        /// <summary>
         /// Executes an emote
         /// </summary>
         /// <param name="emoteSet">The parent set of this emote</param>
@@ -138,6 +161,12 @@ namespace ACE.Server.WorldObjects.Managers
 
                     if (player != null)
                         player.GrantLevelProportionalXp(emote.Percent ?? 0, min, max);
+                    break;
+
+                case EmoteType.AwardDecayingLevelXP:
+
+                    if (player != null)
+                        player.GrantDecayingLevelXp(emote.Min ?? 0, emote.Percent ?? 0, emote.Max64 ?? 0, emote.MaxDbl ?? 0);
                     break;
 
                 case EmoteType.AwardLuminance:
@@ -359,6 +388,35 @@ namespace ACE.Server.WorldObjects.Managers
                 case EmoteType.ClaimRewardOnce:
 
                     ExecuteClaimRewardOnce(emote, player, targetObject);
+
+                    break;
+
+                case EmoteType.ClaimQuestStampRewards:
+
+                    // Non-retail: Deed-Counter Watari Jun's account-wide quest stamp reward crates and Drift Packs (QuestStampRewardClaims).
+                    // Synchronous, like ClaimRewardOnce: the ledger insert and the give happen in this call stack. Fails closed (records
+                    // nothing) when its switches are off. Contained: never throws. Not branching.
+                    player?.ClaimQuestStampRewards(player.Session?.ClientAddress?.ToString());
+
+                    break;
+
+                case EmoteType.DriftTier:
+
+                    // Non-retail: the Drift Tier turn-in verb (Message "<tierId>:arm"). Tells the busy / missing / accepted text itself
+                    // and takes the tomes only on accept. It runs only when its emote set runs, and a set fired on a busy NPC is
+                    // dropped (ExecuteEmoteSet), so tome gives do NOT rely on it: Player.GiveObjectToNPC intercepts those ahead of
+                    // the emote lookup (DriftTierTurnIn.HandleGive). Contained: never throws.
+                    if (player != null)
+                        ACE.Server.DriftTiers.DriftTierTurnIn.Execute(WorldObject, player, emote.Message);
+
+                    break;
+
+                case EmoteType.GiveFiber:
+
+                    // Non-retail: one Fiber at the player's current level (the Drift Tier reward claim). Pack (burden check, then none),
+                    // else at the player's feet: the claim chain has already erased the owed stamp. Contained: never throws.
+                    if (player != null)
+                        ACE.Server.DriftTiers.DriftTierRewards.GiveFiber(WorldObject, player);
 
                     break;
 
@@ -629,7 +687,7 @@ namespace ACE.Server.WorldObjects.Managers
                         else
                         {
                             stat ??= 0;
-                            success = stat >= (emote.Min64 ?? long.MinValue) && stat <= (emote.Max64 ?? long.MaxValue);
+                            success = Int64StatInquiry.InRange((PropertyInt64)emote.Stat, stat.Value, emote.Min64, emote.Max64);
                             ExecuteEmoteSet(success ? EmoteCategory.TestSuccess : EmoteCategory.TestFailure, emote.Message, targetObject, true);
                         }
                     }
@@ -698,7 +756,7 @@ namespace ACE.Server.WorldObjects.Managers
                             success = freeSpace >= numRequired;
                         }
 
-                        ExecuteEmoteSet(success ? EmoteCategory.TestSuccess : EmoteCategory.TestFailure, emote.Message, targetObject, true);
+                        ExecutePackSpaceBranch(success, emote.Message, player, targetObject);
                     }
                     break;
 
@@ -1402,6 +1460,9 @@ namespace ACE.Server.WorldObjects.Managers
                         if ((player.GetNumInventoryItemsOfWCID(weenieItemToTake) > 0 && player.TryConsumeFromInventoryWithNetworking(weenieItemToTake, amountToTake == -1 ? int.MaxValue : amountToTake))
                             || (player.GetNumEquippedObjectsOfWCID(weenieItemToTake) > 0 && player.TryConsumeFromEquippedObjectsWithNetworking(weenieItemToTake, amountToTake == -1 ? int.MaxValue : amountToTake)))
                         {
+                            // Quest Tracker hand-in detector: a Refuse-style turn-in takes the item here, not in the Give path.
+                            player.QueueQuestTrackerHandIn(weenieItemToTake, WorldObject.WeenieClassId);
+
                             var itemTaken = DatabaseManager.World.GetCachedWeenie(weenieItemToTake);
                             if (itemTaken != null)
                             {
@@ -1437,8 +1498,11 @@ namespace ACE.Server.WorldObjects.Managers
                             {
                                 var destination = new Position(emote.ObjCellId.Value, emote.OriginX.Value, emote.OriginY.Value, emote.OriginZ.Value, emote.AnglesX.Value, emote.AnglesY.Value, emote.AnglesZ.Value, emote.AnglesW.Value, 0);
 
-                                WorldObject.AdjustDungeon(destination);
-                                WorldManager.ThreadSafeTeleport(player, destination, source: TeleportSource.Emote);
+                                // PortalRealm on the emoting object routes the arrival, exactly as for a portal; the realm
+                                // binding comes BEFORE AdjustDungeon so the adjust touches the landblock the player will really load
+                                destination = ResolveTeleportTargetDestination(WorldObject, destination);
+
+                                TeleportTargetArrival(player, destination, TeleportSource.Emote);
                             }
                             else // position is relative to WorldObject's current location
                             {
@@ -1447,8 +1511,9 @@ namespace ACE.Server.WorldObjects.Managers
                                 relativeDestination.Rotation = new Quaternion(emote.AnglesX.Value, emote.AnglesY.Value, emote.AnglesZ.Value, emote.AnglesW.Value);
                                 relativeDestination.LandblockId = new LandblockId(relativeDestination.GetCell());
 
-                                WorldObject.AdjustDungeon(relativeDestination);
-                                WorldManager.ThreadSafeTeleport(player, relativeDestination, source: TeleportSource.Emote);
+                                relativeDestination = ResolveTeleportTargetDestination(WorldObject, relativeDestination);
+
+                                TeleportTargetArrival(player, relativeDestination, TeleportSource.Emote);
                             }
                         }
                     }
@@ -1705,6 +1770,7 @@ namespace ACE.Server.WorldObjects.Managers
 
                 if (Nested == 0)
                     IsBusy = false;
+                if (Nested == 0) (targetObject as Player)?.QuestStatus?.OnEmoteChainFinished(WorldObject);
 
                 return;
             }
@@ -1773,6 +1839,7 @@ namespace ACE.Server.WorldObjects.Managers
 
                 if (Nested == 0)
                     IsBusy = false;
+                if (Nested == 0) (targetObject as Player)?.QuestStatus?.OnEmoteChainFinished(WorldObject);
 
                 return;
             }
@@ -1794,6 +1861,7 @@ namespace ACE.Server.WorldObjects.Managers
 
                         if (Nested == 0)
                             IsBusy = false;
+                        if (Nested == 0) (targetObject as Player)?.QuestStatus?.OnEmoteChainFinished(WorldObject);
                     });
                     delayChain.EnqueueChain();
                 }
@@ -1803,6 +1871,7 @@ namespace ACE.Server.WorldObjects.Managers
 
                     if (Nested == 0)
                         IsBusy = false;
+                    if (Nested == 0) (targetObject as Player)?.QuestStatus?.OnEmoteChainFinished(WorldObject);
                 }
             }
         }
@@ -1857,6 +1926,32 @@ namespace ACE.Server.WorldObjects.Managers
         }
 
         /// <summary>
+        /// The branch half of EmoteType.InqPackSpace. The slot test alone does not promise the reward will
+        /// arrive (Player.GiveFromEmote also drops it on burden), so a passing slot test is followed by
+        /// Player.PackSpaceRewardsFit on the TestSuccess set, and a failure there runs TestFailure instead.
+        /// The set is picked once: the one that was checked is the one that runs.
+        /// </summary>
+        private void ExecutePackSpaceBranch(bool slotsFit, string quest, Player player, WorldObject targetObject)
+        {
+            if (slotsFit)
+            {
+                var successSet = GetEmoteSet(EmoteCategory.TestSuccess, quest);
+
+                // no success set: nothing to run, as before
+                if (successSet == null)
+                    return;
+
+                if (player.PackSpaceRewardsFit(WorldObject, successSet))
+                {
+                    ExecuteEmoteSet(successSet, targetObject, true);
+                    return;
+                }
+            }
+
+            ExecuteEmoteSet(EmoteCategory.TestFailure, quest, targetObject, true);
+        }
+
+        /// <summary>
         /// EmoteType.ClaimRewardOnce (non-retail): the once-per-account, once-per-IP claim gate for the
         /// rewards on RewardClaimAllowlist. Message is the claim key; the branch sets are looked up by
         /// Quest == Message. Granted or ungated runs TestSuccess, already claimed runs TestFailure, and no
@@ -1882,7 +1977,7 @@ namespace ACE.Server.WorldObjects.Managers
                 AccountId = session.AccountId,
                 CharacterId = player.Guid.Full,
                 CharacterName = player.Name,
-                Address = session.EndPointC2S?.Address,
+                Address = session.ClientAddress,
                 HouseholdKey = IpLimitManager.HouseholdKey(session),
                 IsExempt = () => IpLimitManager.IsExempt(session),
                 HasRoomForReward = rewardWcid =>

@@ -333,6 +333,19 @@ namespace ACE.Server.Managers
                 log.Error("Flushing the account vault audit writer failed. Continuing the shutdown.", ex);
             }
 
+            // Same reasoning: mule level progress is cached in MuleLevelStore and written on a timer, outside
+            // SerializedShardDatabase, so a row dirtied since the last tick would die with the process. Bounded
+            // by the same cap as the shard queue wait below (FlushAll gives up and logs the rows it left), and
+            // guarded because nothing may stop a shutdown that is already in progress.
+            try
+            {
+                ACE.Server.Entity.AccountVault.MuleLevelStore.FlushAll(cap);
+            }
+            catch (Exception ex)
+            {
+                log.Error("Flushing mule level progress failed. Continuing the shutdown.", ex);
+            }
+
             // Same reasoning: the Thread puzzle IP ledger persists fails and lockouts on its own background
             // chain, outside SerializedShardDatabase. Bounded and non-throwing by its own contract.
             ACE.Server.ThreadDungeons.ThreadPuzzleIpLedger.Shutdown(TimeSpan.FromSeconds(5));
@@ -436,6 +449,10 @@ namespace ACE.Server.Managers
 
             WorldManager.EnqueueAction(new ActionEventDelegate(() =>
             {
+                // Encounter Lures: refund every live run's unresolved Lure BEFORE anyone logs off, so the logout drain
+                // pays any refund the owner's discarded action queue would have carried (a run dies with the process).
+                ACE.Server.ThreadDungeons.ThreadDungeonManager.SettleLuresForShutdown();
+
                 log.Debug("Logging off all players...");
 
                 // logout each player

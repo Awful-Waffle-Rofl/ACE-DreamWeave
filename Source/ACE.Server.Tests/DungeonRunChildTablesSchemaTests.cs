@@ -138,6 +138,37 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
+        public void DungeonRunLure_CreateTableExists_WithIfNotExists()
+        {
+            var sql = SchemaSource();
+            StringAssert.Contains(sql, "CREATE TABLE IF NOT EXISTS `dungeon_run_lure`");
+        }
+
+        [TestMethod]
+        public void DungeonRunLure_InsertColumns_AllExistInCreateTable()
+        {
+            var sql = SchemaSource();
+            var cs = DatabaseSource();
+
+            var declared = DeclaredColumns(CreateTableBody(sql, "dungeon_run_lure"));
+            var inserted = InsertColumns(cs, "dungeon_run_lure");
+
+            Assert.IsTrue(inserted.Length > 0, "expected at least one column in the dungeon_run_lure INSERT");
+
+            foreach (var col in inserted)
+                Assert.IsTrue(declared.Contains(col), $"dungeon_run_lure INSERT writes column '{col}', which is not declared in the CREATE TABLE");
+        }
+
+        [TestMethod]
+        public void DungeonRunLure_RefundedNotes_IsDeclaredNullableAndWritten()
+        {
+            var body = CreateTableBody(SchemaSource(), "dungeon_run_lure");
+            StringAssert.Contains(body, "`refunded_notes`   INT         NULL", "refunded_notes is a nullable INT: NULL when no refund was made");
+            CollectionAssert.Contains(InsertColumns(DatabaseSource(), "dungeon_run_lure"), "refunded_notes");
+            StringAssert.Contains(DatabaseSource(), "cmd.Parameters.AddWithValue(\"@rn\", lure.RefundedNotes.HasValue ? lure.RefundedNotes.Value : (object)DBNull.Value);");
+        }
+
+        [TestMethod]
         public void Schema_HasNoAlterTablePath()
         {
             // Strip `-- ...` line comments first: the file's own header PROSE discusses "ALTER TABLE"

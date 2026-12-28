@@ -664,9 +664,11 @@ namespace ACE.Server.Network
         /// </summary>
         /// <param name="packet">The ClientPacket to process.</param>
         /// <param name="dataSize">
-        /// The exact received UDP datagram length, from Socket.EndReceiveFrom() in
-        /// ConnectionListener.OnDataReceive(). ClientPacket has no property that reconstructs this:
-        /// Header.Size is only the post-header data length, and the receive buffer can be larger
+        /// The AC packet's size: the received UDP datagram length from Socket.EndReceiveFrom() in
+        /// ConnectionListener.OnDataReceive(), minus the 38-byte Simple Proxy Protocol header when the datagram came
+        /// from a trusted proxy (equal to the datagram length otherwise). The wire size, header included, goes only to
+        /// ServerMetrics.BytesReceived (and NetworkStatistics) in OnDataReceive. ClientPacket has no property that
+        /// reconstructs this: Header.Size is only the post-header data length, and the receive buffer can be larger
         /// than Header.Size + PacketHeader.HeaderSize, so it can't be derived after the fact.
         /// </param>
         public void ProcessPacket(ClientPacket packet, int dataSize)
@@ -1366,17 +1368,40 @@ namespace ACE.Server.Network
             SendPacketRaw(packet);
         }
 
+        /// <summary>
+        /// The proxy header a reply must start with: the C2S one until the S2C endpoint is set (mirroring the socket and
+        /// endpoint choice in SendPacketRaw), the S2C one after. Falls back to C2S if a proxied session's S2C header is not
+        /// visible yet; the relay writes the same bytes on both. Null for a session that is not proxied.
+        /// </summary>
+        internal static SimpleProxyProtocolHeader ReplyProxyHeader(bool s2cEndpointSet, SimpleProxyProtocolHeader c2s, SimpleProxyProtocolHeader s2c)
+            => s2cEndpointSet ? (s2c ?? c2s) : c2s;
+
+        /// <summary>
+        /// The ONLY UDP send in ACE.Server (pinned by SingleUdpSendSiteTests). Every packet - first send, retransmit, and the
+        /// login rejection sent from a temporary session - comes through here, so a proxied session's header is never
+        /// skipped: it is packed at 0 and the AC packet is written after it. ISAAC was drawn in SendPacket and the checksum
+        /// covers only the AC header and payload, so neither changes.
+        /// </summary>
         private void SendPacketRaw(ServerPacket packet)
         {
-            byte[] buffer = ArrayPool<byte>.Shared.Rent((int)(PacketHeader.HeaderSize + (packet.Data?.Length ?? 0) + (packet.Fragments.Count * PacketFragment.MaxFragementSize)));
+            var s2cEndPoint = session.EndPointS2C;
+            var proxyHeader = ReplyProxyHeader(s2cEndPoint is not null, session.ProxyHeaderC2S, session.ProxyHeaderS2C);
+            var start = proxyHeader is null ? 0 : SimpleProxyProtocolHeader.HeaderSize;
+
+            byte[] buffer = ArrayPool<byte>.Shared.Rent((int)(start + PacketHeader.HeaderSize + (packet.Data?.Length ?? 0) + (packet.Fragments.Count * PacketFragment.MaxFragementSize)));
 
             try
             {
                 // On connection to server, client expects response on the connection it initiated, once that occurs, the client connects to the +1 port and then the server transmits on that connection, while the client continues to transmit on the initial port.
-                var socket = (session.EndPointS2C is null) ? connectionC2S.Socket : connectionS2C.Socket;
-                var endPoint = (session.EndPointS2C is null) ? session.EndPointC2S : session.EndPointS2C;
+                var socket = (s2cEndPoint is null) ? connectionC2S.Socket : connectionS2C.Socket;
+                var endPoint = (s2cEndPoint is null) ? session.EndPointC2S : s2cEndPoint;
 
-                packet.CreateReadyToSendPacket(buffer, out var size);
+                proxyHeader?.Pack(buffer);
+
+                packet.CreateReadyToSendPacket(buffer, out var size, start);
+
+                // the datagram: the proxy header (when proxied) plus the AC packet
+                var datagramSize = start + size;
 
                 packetLog.DebugFormat("{0}", packet);
 
@@ -1384,18 +1409,18 @@ namespace ACE.Server.Network
                 {
                     var listenerEndpoint = (System.Net.IPEndPoint)socket.LocalEndPoint;
                     var sb = new StringBuilder();
-                    sb.AppendLine(String.Format("[{5}] Sending Packet (Len: {0}) [{1}:{2}=>{3}:{4}]", size, listenerEndpoint.Address, listenerEndpoint.Port, endPoint.Address, endPoint.Port, session.Network.ClientId));
-                    sb.AppendLine(buffer.BuildPacketString(0, size));
+                    sb.AppendLine(String.Format("[{5}] Sending Packet (Len: {0}) [{1}:{2}=>{3}:{4}]", datagramSize, listenerEndpoint.Address, listenerEndpoint.Port, endPoint.Address, endPoint.Port, session.Network.ClientId));
+                    sb.AppendLine(buffer.BuildPacketString(0, datagramSize));
                     packetLog.DebugFormat("{0}", sb);
                 }
 
                 try
                 {
-                    socket.SendTo(buffer, size, SocketFlags.None, endPoint);
+                    socket.SendTo(buffer, datagramSize, SocketFlags.None, endPoint);
 
-                    ServerMetrics.BytesSent.Add(size);
+                    ServerMetrics.BytesSent.Add(datagramSize);
                     ServerMetrics.PacketsSent.Add(1);
-                    NetworkStatistics.S2C_Bytes_Aggregate_Add(size);
+                    NetworkStatistics.S2C_Bytes_Aggregate_Add(datagramSize);
                     Interlocked.Add(ref totalBytesSent, size);
                     Interlocked.Increment(ref totalPacketsSent);
                 }

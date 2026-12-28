@@ -680,7 +680,7 @@ namespace ACE.Server.Tests.ThreadDungeons
         }
 
         [TestMethod]
-        public void The_death_latch_fires_once_and_the_prize_goes_once_to_every_member_inside()
+        public void The_death_latch_fires_once_however_the_death_is_reported()
         {
             var (state, gen) = Shaping(rounds: 1);
             Assert.IsTrue(state.TryPick(gen, GolemBuff.Might, out _, out var last));
@@ -694,13 +694,6 @@ namespace ACE.Server.Tests.ThreadDungeons
             Parallel.For(0, 16, _ => { if (state.TryMarkDead(0x80002000u)) Interlocked.Increment(ref wins); });
             Assert.AreEqual(1, wins, "one death, however it is reported");
             Assert.AreEqual(GolemPhase.Done, state.Phase);
-
-            var members = new[] { "Ana", "Bo", "Cy" };
-            var granted = new List<string>();
-            Assert.AreEqual(3, GolemEncounterType.GrantToAll(members, m => { granted.Add(m); return true; }));
-            CollectionAssert.AreEqual(members, granted, "one grant per member inside");
-            Assert.AreEqual(2, GolemEncounterType.GrantToAll(members, m => m != "Bo"), "a refused grant is not counted");
-            Assert.AreEqual(0, GolemEncounterType.GrantToAll<string>(null, m => true));
         }
 
         [TestMethod]
@@ -711,7 +704,7 @@ namespace ACE.Server.Tests.ThreadDungeons
 
             var latch = hook.IndexOf("if (!state.TryMarkDead(creature.Guid.Full))", StringComparison.Ordinal);
             var line = hook.IndexOf("SendAll(run, DeathLine);", StringComparison.Ordinal);
-            var grant = hook.IndexOf("GrantToAll(MembersInside(run), winner => GrantPrize(run, winner, KindName))", StringComparison.Ordinal);
+            var grant = hook.IndexOf("PayWinners(instance, state)", StringComparison.Ordinal);
             var record = hook.IndexOf("run.RecordEncounterOutcome(", StringComparison.Ordinal);
 
             Assert.IsTrue(latch >= 0 && latch < line && line < grant && grant < record, hook);
@@ -1120,8 +1113,8 @@ namespace ACE.Server.Tests.ThreadDungeons
 
             Assert.AreEqual(0, diagnostics.Count, string.Join("\n", diagnostics));
 
-            var row = store.Types.Single(t => t.Kind == GolemEncounterType.KindName);
-            var defense = store.Types.Single(t => t.Kind == DefenseEncounterType.KindName);
+            var row = store.Types.Single(t => t.Kind == GolemEncounterType.KindName && !t.Taut);
+            var defense = store.Types.Single(t => t.Kind == DefenseEncounterType.KindName && !t.Taut);
 
             Assert.AreEqual("golem", row.Id);
             Assert.IsTrue(row.Enabled);

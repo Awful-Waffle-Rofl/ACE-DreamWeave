@@ -1098,6 +1098,7 @@ namespace ACE.Server.Command.Handlers.Processors
             // clear this spell out of the cache (and everything else)
             DatabaseManager.World.ClearSpellCache();
             WorldObject.ClearSpellCache();
+            Player.ClearNavSpellCaches();
             MonsterSpellShapeCache.Clear();
             Creature.ClearHoldOffensiveSpellCache();
             CasterSpellFactsCache.Clear();
@@ -2790,6 +2791,9 @@ namespace ACE.Server.Command.Handlers.Processors
             {
                 CommandHandlerHelper.WriteOutputInfo(session, "Clearing landblock instance cache");
                 DatabaseManager.World.ClearCachedLandblockInstances();
+
+                // The quest tracker's portal graph is built from the landblock placements this just dropped.
+                ACE.Server.QuestTracker.Portals.PortalGraphCaches.InvalidateAll();
             }
 
             if (mode.HasFlag(CacheType.Recipe))
@@ -2825,6 +2829,9 @@ namespace ACE.Server.Command.Handlers.Processors
                 // The vault's per-wcid reference cache holds a fresh instance of every weenie it has
                 // been asked about, so it is downstream of the weenie cache in exactly the same way.
                 VaultReferenceCache.Invalidate();
+
+                // The portal graph reads portal weenies (destination, gates, PortalRealm) from the same tables.
+                ACE.Server.QuestTracker.Portals.PortalGraphCaches.InvalidateAll();
             }
 
             if (mode.HasFlag(CacheType.WieldedTreasure))

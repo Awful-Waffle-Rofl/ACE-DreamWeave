@@ -59,6 +59,14 @@ namespace ACE.Server.WorldObjects
         private Position dpsChallengeTargetSpawn;
         private uint dpsChallengeTargetWcid;
 
+        // The scored dummy this run spawned, kept so its DamageHistory is still readable if the dummy dies or is
+        // removed mid-window (a destroyed WorldObject keeps its in-memory state; only the landblock forgets it).
+        private Creature dpsChallengeTarget;
+
+        // The player's damage on the dummy, banked the instant the dummy died (Creature.Die -> OnDpsChallengeTargetDied).
+        // Null while the dummy is alive; once set it is what FinishDpsChallenge scores.
+        private double? dpsChallengeBankedDamage;
+
         /// <summary>
         /// Best recorded total damage across the player's DPS-challenge runs. Persisted on the character biota.
         /// </summary>
@@ -130,6 +138,7 @@ namespace ACE.Server.WorldObjects
                 return;
 
             dpsChallengeRunInstance = 0;
+            ReleaseDpsChallengeTarget();
             DpsChallengeActive = false;
             RushNextPlayerSave(5);
         }
@@ -188,6 +197,8 @@ namespace ACE.Server.WorldObjects
             dpsChallengeRunInstance = runInstance;
             dpsChallengeTargetSpawn = null;
             dpsChallengeTargetWcid = 0;
+            dpsChallengeTarget = null;
+            dpsChallengeBankedDamage = null;
             DpsChallengeActive = true;
             RushNextPlayerSave(5);
 
@@ -363,6 +374,12 @@ namespace ACE.Server.WorldObjects
             // instance is torn down with the run either way.
             wo.TimeToRot = -1;
 
+            // the run now owns this dummy: Creature.Die() reports its death back so the damage is banked, and the
+            // reference lets expiry read its DamageHistory even if it has since left the landblock
+            dpsChallengeBankedDamage = null;
+            dpsChallengeTarget = (Creature)wo;
+            dpsChallengeTarget.P_DpsChallengeOwner = this;
+
             return true;
         }
 
@@ -393,6 +410,72 @@ namespace ACE.Server.WorldObjects
         }
 
         /// <summary>
+        /// Lets go of the run's dummy and its banked figure, and clears the dummy's back-reference to this player so a
+        /// finished or abandoned run does not keep the Player reachable from a dummy still in the landblock.
+        /// </summary>
+        private void ReleaseDpsChallengeTarget()
+        {
+            if (dpsChallengeTarget != null && ReferenceEquals(dpsChallengeTarget.P_DpsChallengeOwner, this))
+                dpsChallengeTarget.P_DpsChallengeOwner = null;
+
+            dpsChallengeTarget = null;
+            dpsChallengeBankedDamage = null;
+        }
+
+        /// <summary>
+        /// Sums the damage <paramref name="playerGuid"/> dealt to <paramref name="dummy"/>, pets included (pet damage
+        /// is resolved back to the owning player). Zero for a null dummy or an empty history.
+        /// </summary>
+        internal static double SumDpsChallengeDamage(Creature dummy, ObjectGuid playerGuid)
+        {
+            double total = 0;
+
+            if (dummy?.DamageHistory == null)
+                return total;
+
+            foreach (var info in dummy.DamageHistory.TotalDamage.Values)
+            {
+                var source = info.TryGetPetOwnerOrAttacker();
+                if (source != null && source.Guid == playerGuid)
+                    total += info.TotalDamage;
+            }
+
+            return total;
+        }
+
+        /// <summary>
+        /// The damage this run is scored on. In order: the figure banked when the dummy died; else the dummy this run
+        /// spawned, read directly (so a dummy that was removed from the landblock mid-window still scores what it took);
+        /// else whatever dummy the arena currently holds.
+        /// </summary>
+        internal double ResolveDpsChallengeDamage()
+        {
+            if (dpsChallengeBankedDamage.HasValue)
+                return dpsChallengeBankedDamage.Value;
+
+            return SumDpsChallengeDamage(dpsChallengeTarget ?? FindDpsChallengeTarget(), Guid);
+        }
+
+        /// <summary>
+        /// Called from Creature.Die() when this run's scored dummy dies mid-window (it holds 100,000,000 health, but a
+        /// big enough build can still grind that down). The dummy leaves the landblock moments later, so the score is
+        /// banked here, at the moment of death, rather than read from a dummy that no longer exists at expiry.
+        /// </summary>
+        internal void OnDpsChallengeTargetDied(Creature dummy)
+        {
+            // only the dummy this run is currently scoring; a stale reference from an earlier run is ignored
+            if (dummy == null || !ReferenceEquals(dummy, dpsChallengeTarget) || dpsChallengeRunInstance == 0)
+                return;
+
+            dpsChallengeBankedDamage = SumDpsChallengeDamage(dummy, Guid);
+
+            // bank first; the message is a courtesy and is only attempted for a live, bound run, so a stale or closed
+            // session can never throw out of Creature.Die()
+            if (Session != null && DpsChallengeRunValid(dpsChallengeRunInstance))
+                DpsChallengeMsg($"The target has fallen! Your {dpsChallengeBankedDamage.Value:N0} damage is locked in.");
+        }
+
+        /// <summary>
         /// Expiry handler: scores the run from the dummy's DamageHistory, records a personal best, and teleports
         /// the player back out. No-ops (forfeits) if the run is no longer valid.
         /// </summary>
@@ -404,24 +487,14 @@ namespace ACE.Server.WorldObjects
             // consume the run so nothing can re-trigger scoring for it
             dpsChallengeRunInstance = 0;
 
-            // the arena dummy: the one spawned at the end of the prep window, so its DamageHistory only ever
-            // covers the scored window
-            var dummy = FindDpsChallengeTarget();
-
-            double total = 0;
-            if (dummy?.DamageHistory != null)
-            {
-                foreach (var info in dummy.DamageHistory.TotalDamage.Values)
-                {
-                    // resolve pet damage back to the owning player, then keep only what this player dealt
-                    var source = info.TryGetPetOwnerOrAttacker();
-                    if (source != null && source.Guid == Guid)
-                        total += info.TotalDamage;
-                }
-            }
+            // the damage this player dealt to the dummy spawned at the end of the prep window, so it only ever covers
+            // the scored window. Reads the figure banked when the dummy died, if it did.
+            var total = ResolveDpsChallengeDamage();
 
             var score = (long)total;
             var dps = durationSeconds > 0 ? score / durationSeconds : 0;
+
+            ReleaseDpsChallengeTarget();
 
             DpsChallengeMsg($"Time! You dealt {score:N0} damage ({dps:N0} DPS).");
 

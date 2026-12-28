@@ -54,8 +54,8 @@ namespace ACE.Server.Tests.ThreadDungeons
             // under World Events, which is exactly the side effect this split was made to avoid.
             Assert.AreEqual(432, DungeonRosterSelector.TrashBand(375).High);
             var worldEvents = WorldEventRosterSelector.TrashBand(375, DungeonRosterSelector.BandLow, DungeonRosterSelector.BandHigh);
-            Assert.AreEqual(WorldEventRosterSelector.MaxConsideredLevel, worldEvents.High,
-                "WorldEventRosterSelector must still clamp; only the dungeon band was unclamped");
+            Assert.AreEqual(WorldEventRosterSelector.LegacyBandCeiling, worldEvents.High,
+                "WorldEventRosterSelector must still clamp (at 400 for a level-375 slot); only the dungeon band was unclamped");
         }
 
         /// <summary>

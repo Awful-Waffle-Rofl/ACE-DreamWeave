@@ -20,7 +20,8 @@ namespace ACE.Server.Managers.Market
         private static readonly ILog log = LogManager.GetLogger(System.Reflection.MethodBase.GetCurrentMethod().DeclaringType);
 
         private readonly Func<uint, AccountVaultStore> storeResolver;
-        private readonly Func<uint, List<ACE.Database.Models.Shard.AccountVaultGrant>> grantsResolver;
+        private readonly Func<uint, uint, List<ACE.Database.Models.Shard.AccountVaultGrant>> grantsResolver;
+        private readonly Func<uint, uint> characterAccountResolver;
         private readonly Func<uint, AccountVaultStore> existingStoreResolver;
         private readonly Func<uint, bool> requestWarm;
 
@@ -38,7 +39,8 @@ namespace ACE.Server.Managers.Market
         ///
         /// <paramref name="grantsResolver"/> is the grantee-keyed grant read beside it (the suit builder's
         /// shared mules), for the same reason: AccountVaultManager.GetGrantsForGrantee hardcodes the
-        /// production backend. Null means production.
+        /// production backend. <paramref name="characterAccountResolver"/> is the in-memory character to
+        /// account lookup that goes with it. Null means production.
         ///
         /// <paramref name="existingStoreResolver"/> answers only a store that is ALREADY LIVE and never builds one
         /// (AccountVaultManager.TryGetExistingStore in production; GetStore builds a store and refreshes its capacity
@@ -47,12 +49,14 @@ namespace ACE.Server.Managers.Market
         /// back fixed stores and builds nothing). <paramref name="requestWarm"/> is AccountVaultManager.RequestWarm.
         /// </summary>
         internal VaultMarketItemStore(Func<uint, AccountVaultStore> storeResolver,
-                                      Func<uint, List<ACE.Database.Models.Shard.AccountVaultGrant>> grantsResolver = null,
+                                      Func<uint, uint, List<ACE.Database.Models.Shard.AccountVaultGrant>> grantsResolver = null,
                                       Func<uint, AccountVaultStore> existingStoreResolver = null,
-                                      Func<uint, bool> requestWarm = null)
+                                      Func<uint, bool> requestWarm = null,
+                                      Func<uint, uint> characterAccountResolver = null)
         {
             this.storeResolver = storeResolver ?? AccountVaultManager.GetStore;
             this.grantsResolver = grantsResolver ?? AccountVaultManager.GetGrantsForGrantee;
+            this.characterAccountResolver = characterAccountResolver ?? AccountVaultManager.ResolveCharacterAccountId;
             this.existingStoreResolver = existingStoreResolver
                 ?? (storeResolver != null ? storeResolver : id => AccountVaultManager.TryGetExistingStore(id, out var live) ? live : null);
             this.requestWarm = requestWarm ?? AccountVaultManager.RequestWarm;
@@ -62,8 +66,10 @@ namespace ACE.Server.Managers.Market
 
         // ---- ISharedVaultSource (the suit builder's shared mules; reads only, no custody) ----
 
-        List<ACE.Database.Models.Shard.AccountVaultGrant> ISharedVaultSource.GetGrantsForGrantee(uint granteeCharacterGuid)
-            => grantsResolver(granteeCharacterGuid);
+        List<ACE.Database.Models.Shard.AccountVaultGrant> ISharedVaultSource.GetGrantsForGrantee(uint accountId, uint granteeCharacterGuid)
+            => grantsResolver(accountId, granteeCharacterGuid);
+
+        uint ISharedVaultSource.ResolveCharacterAccountId(uint characterGuid) => characterAccountResolver(characterGuid);
 
         bool ISharedVaultSource.TryGetAccess(uint ownerAccountId, VaultActor actor, out VaultAccess access)
         {

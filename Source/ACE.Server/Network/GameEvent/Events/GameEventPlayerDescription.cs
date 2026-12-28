@@ -66,6 +66,11 @@ namespace ACE.Server.Network.GameEvent.Events
 
             var _propertiesInt = Session.Player.GetAllPropertyIntWhere(SendOnLoginProperties.PropertiesInt);
 
+            // AugmentationMuleSpace is stored per character but its benefit is account-wide, so the client is
+            // told the account sum (PlayerManager's in-memory index, no database), absent when zero.
+            ACE.Server.Entity.CustomAugBroker.ApplyMuleSpaceToLoginInts(_propertiesInt,
+                ACE.Server.Entity.CustomAugBroker.MuleSpaceClientValue(Session.Player.Account?.AccountId ?? 0));
+
             // Banked pyreals are spendable at vendors (always-on bank shop hook), and the client's vendor panel
             // reads CoinValue. The login snapshot has to carry the same spendable total that UpdateCoinValue
             // pushes thereafter, or a player who banked all their coin logs in to "you have 0p" and cannot buy.

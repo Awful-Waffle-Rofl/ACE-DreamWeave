@@ -269,6 +269,34 @@ namespace ACE.Server.Tests.ThreadDungeons
 
         private static readonly int[] Levels = { 200, 300, 410 };
 
+        // Two tests walk the same (level, seed 1..40) plans and the same per-level baselines, all built with the default Limits() and
+        // SyntheticPerHit. Both are pure functions of the shipped roster (no PropertyManager key, memo null so no plan cache), and the
+        // tests only read them, so each is built once per class and shared. Lazy<> per key: the first caller builds, the rest reuse it.
+        private static readonly Dictionary<(int Level, int Seed), Lazy<DungeonSpawnPlan>> SharedPlans = new();
+        private static readonly Dictionary<int, Lazy<DamageCeilingBaseline>> SharedBaselines = new();
+
+        private static DungeonSpawnPlan SharedPlan(int level, int seed)
+        {
+            Lazy<DungeonSpawnPlan> lazy;
+            lock (SharedPlans)
+            {
+                if (!SharedPlans.TryGetValue((level, seed), out lazy))
+                    SharedPlans[(level, seed)] = lazy = new Lazy<DungeonSpawnPlan>(() => Build(level, seed, Limits(), SyntheticPerHit).Plan);
+            }
+            return lazy.Value;
+        }
+
+        private static DamageCeilingBaseline SharedBaseline(int level)
+        {
+            Lazy<DamageCeilingBaseline> lazy;
+            lock (SharedBaselines)
+            {
+                if (!SharedBaselines.TryGetValue(level, out lazy))
+                    SharedBaselines[level] = lazy = new Lazy<DamageCeilingBaseline>(() => Baseline(level, Limits()));
+            }
+            return lazy.Value;
+        }
+
         [TestMethod]
         public void The_median_and_top_are_the_same_on_every_run_at_one_level()
         {
@@ -315,14 +343,14 @@ namespace ACE.Server.Tests.ThreadDungeons
         {
             foreach (var level in Levels)
             {
-                var pool = new HashSet<uint>(Baseline(level, Limits()).Members.Select(m => m.Wcid));
+                var pool = new HashSet<uint>(SharedBaseline(level).Members.Select(m => m.Wcid));
                 var drawn = 0;
 
                 Assert.IsTrue(pool.Count > 0, $"level {level}: positive control, a pool was resolved");
 
                 foreach (var seed in Enumerable.Range(1, 40))
                 {
-                    foreach (var e in Build(level, seed, Limits(), SyntheticPerHit).Plan.Entries.Where(e => e.Role != DungeonRole.Boss))
+                    foreach (var e in SharedPlan(level, seed).Entries.Where(e => e.Role != DungeonRole.Boss))
                     {
                         drawn++;
                         Assert.IsTrue(pool.Contains(e.Wcid), $"level {level} seed {seed}: drew {e.Wcid} ({e.Role}), which is not in the pool");
@@ -339,8 +367,8 @@ namespace ACE.Server.Tests.ThreadDungeons
         {
             foreach (var level in Levels)
             {
-                var plans = Enumerable.Range(1, 40).Select(s => Build(level, s, Limits(), SyntheticPerHit).Plan).ToList();
-                var members = Baseline(level, Limits()).Members.ToDictionary(m => m.Wcid);
+                var plans = Enumerable.Range(1, 40).Select(s => SharedPlan(level, s)).ToList();
+                var members = SharedBaseline(level).Members.ToDictionary(m => m.Wcid);
 
                 foreach (var e in plans.SelectMany(p => p.Entries).Where(e => e.Role != DungeonRole.Boss))
                 {

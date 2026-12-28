@@ -198,6 +198,88 @@ namespace ACE.Server.Entity
         }
 
         /// <summary>
+        /// What Player.GrantDecayingLevelXp pays, before EarnXP applies anything of its own. At or below
+        /// <paramref name="anchorLevel"/> the full XP from <paramref name="level"/> to level + 1; above it,
+        /// round(XP(anchor to anchor + 1) * growth^(level - anchor)). Then, when <paramref name="max"/> &gt; 0, min with max.
+        /// Invalid input (anchorLevel &lt; 1, growth not finite or &lt;= 0) returns 0. A result that overflows is clamped to
+        /// long.MaxValue / 2 rather than wrapped. Pure; the player method delegates here.
+        /// </summary>
+        public static long DecayingLevelXp(IReadOnlyList<ulong> totals, int level, int anchorLevel, double growth, long max)
+        {
+            if (anchorLevel < 1 || !double.IsFinite(growth) || growth <= 0)
+                return 0;
+
+            double amount;
+            if (level <= anchorLevel)
+                amount = GetXPBetweenLevels(totals, level, level + 1);
+            else
+                amount = GetXPBetweenLevels(totals, anchorLevel, anchorLevel + 1) * Math.Pow(growth, level - anchorLevel);
+
+            amount = Math.Round(amount);
+
+            long result = (!double.IsFinite(amount) || amount >= long.MaxValue) ? long.MaxValue / 2 : (long)amount;
+
+            if (max > 0)
+                result = Math.Min(result, max);
+
+            return result;
+        }
+
+        /// <summary>
+        /// <see cref="DecayingLevelXp"/> scaled by <paramref name="fraction"/> (clamped to [0, 1]; NaN reads as 0), rounded to the
+        /// nearest whole XP (half away from zero, like <see cref="LuminanceFromXp"/>). A fraction of 1 returns exactly <see cref="DecayingLevelXp"/> (no arithmetic on it), so the
+        /// unscaled callers are untouched. Pure; Player.GrantDecayingLevelXp's optional fraction delegates here.
+        /// </summary>
+        public static long ProratedDecayingLevelXp(IReadOnlyList<ulong> totals, int level, int anchorLevel, double growth, long max, double fraction)
+        {
+            var full = DecayingLevelXp(totals, level, anchorLevel, growth, max);
+
+            if (double.IsNaN(fraction) || fraction <= 0)
+                return 0;
+
+            if (fraction >= 1)
+                return full;
+
+            return (long)Math.Round(full * fraction, MidpointRounding.AwayFromZero);
+        }
+
+        /// <summary>
+        /// Luminance paid alongside a decaying-level XP grant: round-half-away-from-zero(<paramref name="grantedXp"/> x
+        /// <paramref name="fraction"/>). <paramref name="grantedXp"/> is the XP the player was actually credited, after xp_modifier,
+        /// quest_xp_modifier and the XP enchantment bonus (the amount EarnXP hands to GrantXP). Decimal arithmetic, so an exact
+        /// tie such as 2,500 x 0.0002 = 0.5 rounds up to 1 instead of depending on the double representation of 0.0002.
+        /// Returns 0 for no XP, a fraction that is not finite or not in (0, 1], or a product that does not fit a long.
+        /// </summary>
+        public static long LuminanceFromXp(long grantedXp, double fraction)
+        {
+            if (grantedXp <= 0 || !double.IsFinite(fraction) || fraction <= 0 || fraction > 1)
+                return 0;
+
+            var product = Math.Round((decimal)grantedXp * (decimal)fraction, MidpointRounding.AwayFromZero);
+
+            return product >= long.MaxValue ? 0 : (long)product;
+        }
+
+        /// <summary>
+        /// The pay step of Player.GrantDecayingLevelXp, with the two grants injected so a test can observe it: XP first (through
+        /// <paramref name="earnXp"/>, which returns the XP actually credited), then, only when <paramref name="luminanceFraction"/>
+        /// opts in (&gt; 0), luminance of <see cref="LuminanceFromXp"/> of that credited XP through <paramref name="grantLuminance"/>.
+        /// A fraction of 0 (an emote row that does not opt in) never calls <paramref name="grantLuminance"/>. A grant of 0 luminance is skipped.
+        /// </summary>
+        public static void PayXpAndLuminance(long amount, double luminanceFraction, Func<long, long> earnXp, Action<long> grantLuminance)
+        {
+            var granted = earnXp(amount);
+
+            if (luminanceFraction <= 0)
+                return;
+
+            var luminance = LuminanceFromXp(granted, luminanceFraction);
+
+            if (luminance > 0)
+                grantLuminance(luminance);
+        }
+
+        /// <summary>
         /// The number of skill credits granted for reaching <paramref name="level"/>. Levels 0..275 use the
         /// retail skill-credit chart verbatim. Past 275, an enlightened character earns +1 skill credit every
         /// 25 levels indefinitely - first at 300, then 325, 350, ... - matching how the retail chart's credit

@@ -131,6 +131,7 @@ namespace ACE.Server.Tests.Knots
                 ["reset: "] = "reset",
                 ["copy unloaded"] = "unloaded",
                 ["hold expired"] = "expired",
+                ["hold expired: given up to lower the Knot"] = "expired",
                 ["reward never collected"] = "unpaid",
                 ["the owner left the copy with the cache delivered"] = "won",
                 ["collecting closed at hold expiry"] = "won",
@@ -440,7 +441,7 @@ namespace ACE.Server.Tests.Knots
         [TestMethod]
         public void Wiring_WeaveHooks()
         {
-            var done = Body("Knots/KnotSeam.cs", "internal static void TryCompletePattern(");
+            var done = Body("Knots/KnotSeam.cs", "internal static bool TryCompletePattern(");
             AssertAfter(done, "TryPlaceKnot(", "TryConsumeFromInventoryWithNetworking(pattern, 1)");
             AssertAfter(done, "TryConsumeFromInventoryWithNetworking(pattern, 1)", "log.Info($\"[KNOTS]");
             AssertAfter(done, "log.Info($\"[KNOTS]", "KnotTelemetry.RecordWeave(player, knot, level, KnotTelemetry.Result.Ok, KnotTelemetry.WeaveReasonPattern, null);");

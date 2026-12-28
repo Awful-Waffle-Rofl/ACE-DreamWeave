@@ -16,6 +16,13 @@ namespace ACE.Server.WorldObjects
         /// <summary>The wave this creature was spawned for (IGauntletCreatureOwner.CurrentWave at Prepare). Meaningful only while P_Gauntlet is set.</summary>
         public int P_GauntletWave;
 
+        /// <summary>
+        /// The DoT tick being applied to this Gauntlet creature right now, staged by EnchantmentManager.ApplyDamageTick through
+        /// GauntletHooks.BeginDotTick and consumed by Creature.TakeDamage at its vital write. The Threads staging type, stamped
+        /// with the thread that staged it. Null for every other creature, and between ticks.
+        /// </summary>
+        internal ACE.Server.ThreadDungeons.ThreadDotTick P_PendingGauntletDotTick;
+
         /// <summary>The max health this creature entered the world with (after the clamp): the score fraction's denominator for it.</summary>
         public uint P_GauntletSpawnMaxHealth;
 

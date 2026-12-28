@@ -45,5 +45,19 @@ namespace ACE.Common
         /// <remarks>
         /// </remarks>
         public string[] AllowUnlimitedSessionsFromIPAddresses { get; set; } = { };
+
+        /// <summary>
+        /// IP addresses of trusted UDP relays (for example the DreamWeave web-client relay) that prepend a 38-byte
+        /// Simple Proxy Protocol header to every datagram, naming the real client address.
+        /// </summary>
+        /// <remarks>
+        /// Every datagram from a listed address, on both listeners, must start with a valid header or it is dropped.
+        /// The header's client address becomes the session's ClientAddress, which every per-IP rule reads (session cap,
+        /// AllowUnlimitedSessionsFromIPAddresses, account IPs, IP limit households, reward and puzzle keys). Replies to a
+        /// proxied session echo the header back. Datagrams from any other address are never parsed for a header.
+        /// Empty (the default) leaves the network path byte-identical to a server without this setting. Restart-only.
+        /// Reference: https://developers.cloudflare.com/spectrum/reference/simple-proxy-protocol-header/
+        /// </remarks>
+        public string[] TrustedProxyAddresses { get; set; } = { };
     }
 }

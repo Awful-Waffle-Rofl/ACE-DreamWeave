@@ -51,7 +51,11 @@ namespace ACE.Server.Command.Handlers
             + "  rewardclaim clear <key> cluster <name>  - delete that cluster's row(s)\n"
             + "clear deletes WHOLE rows, so it frees both the account AND the IP each row held for that key.\n"
             + PeriodNote + "\n"
-            + "Keys: " + string.Join(", ", RewardClaimAllowlist.Entries.Keys.OrderBy(k => k, StringComparer.Ordinal));
+            + "Keys: " + string.Join(", ", RewardClaimAllowlist.Entries.Keys.OrderBy(k => k, StringComparer.Ordinal)) + ".\n"
+            + QuestStampFamilyNote;
+
+        /// <summary>The quest stamp crate / pack keys are not allowlist entries (their own handler claims them) but the command reaches them.</summary>
+        internal const string QuestStampFamilyNote = "Also the quest stamp reward keys QuestStampCrate<stamps> and QuestStampPack<stamps> (e.g. QuestStampPack1000), per account only: recovers a Drift Pack lost with a deleted character.";
 
         internal static string PeriodNote
         {
@@ -120,7 +124,7 @@ namespace ACE.Server.Command.Handlers
                 key = current;
             }
             else if (!RewardClaimRules.TryParseStoredKey(key, out _))
-                return new RewardClaimCommandRequest { Kind = kind, Key = key, Error = $"'{key}' is not a reward claim key. Keys (case-sensitive): {string.Join(", ", RewardClaimAllowlist.Entries.Keys.OrderBy(k => k, StringComparer.Ordinal))}. {PeriodNote}" };
+                return new RewardClaimCommandRequest { Kind = kind, Key = key, Error = $"'{key}' is not a reward claim key. Keys (case-sensitive): {string.Join(", ", RewardClaimAllowlist.Entries.Keys.OrderBy(k => k, StringComparer.Ordinal))}. {PeriodNote} {QuestStampFamilyNote}" };
 
             var value = parameters[3];
 

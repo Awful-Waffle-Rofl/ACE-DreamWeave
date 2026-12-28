@@ -13,7 +13,14 @@ namespace ACE.Server.WorldEvents.Defs
         KillCount,
         DestroySource,
         KillBoss,
-        Hold
+        Hold,
+
+        /// <summary>
+        /// Two armies on one battlefield (World Events Battle): each side has portals that send waves at the other side and at
+        /// any player, then each side's large portal brings out a warlord. The run is won when both warlords are dead, by any
+        /// cause. Configured by <see cref="GoalDef.Battle"/>.
+        /// </summary>
+        Battle
     }
 
     /// <summary>
@@ -57,6 +64,10 @@ namespace ACE.Server.WorldEvents.Defs
         /// <summary>Hold only: the targets to protect. Required for a Hold goal, ignored by every other type.</summary>
         [JsonPropertyName("protect")]
         public ProtectDef Protect { get; set; }
+
+        /// <summary>Battle only: the armies, portals, phases and timers. Required for a Battle goal, ignored by every other type.</summary>
+        [JsonPropertyName("battle")]
+        public BattleDef Battle { get; set; }
 
         /// <summary>
         /// Optional (any goal type): the run must stand a short walk from a Town Network portal drop, else its start is

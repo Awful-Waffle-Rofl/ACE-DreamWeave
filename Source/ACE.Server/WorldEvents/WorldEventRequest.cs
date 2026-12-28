@@ -13,6 +13,15 @@ namespace ACE.Server.WorldEvents
     /// </summary>
     public class WorldEventRequest
     {
+        /// <summary>A field-for-field copy with its own <see cref="FamilyIds"/> list, so a caller can pin axes on it without writing to the original.</summary>
+        internal WorldEventRequest Copy()
+        {
+            var copy = (WorldEventRequest)MemberwiseClone();
+            copy.FamilyIds = new List<string>(FamilyIds ?? new List<string>());
+            copy.WarlordIds = WarlordIds == null ? null : new List<string>(WarlordIds);
+            return copy;
+        }
+
         public string SourceId { get; set; }
 
         /// <summary>
@@ -38,6 +47,13 @@ namespace ACE.Server.WorldEvents
         /// members from outsiders even if the Avatar is unbound before the first announcement resolves it.
         /// </summary>
         public uint? AvatarMonarchGuid { get; set; }
+
+        /// <summary>
+        /// Who called an Avatar's event, as it reads after "Called by " ("the allegiance Iron Order", "Asheron's allegiance"); null
+        /// when unknown and for an ordinary run. Fixed at purchase, so the start and the outcome name the same allegiance even if
+        /// the Avatar changes hands mid-run. Only an announced event speaks it (<see cref="WorldEvent.NameCaller"/>).
+        /// </summary>
+        public string AvatarCallerLabel { get; set; }
 
         /// <summary>
         /// The composed families, in slot order (two-family composition, 2026-08-29). One or two ids; the
@@ -117,6 +133,20 @@ namespace ACE.Server.WorldEvents
         /// </summary>
         public string Hazard { get; set; }
 
+        /// <summary>
+        /// The pinned element of the run (--element): fire | acid | frost | lightning | earth, lowercase, or null = the source's own
+        /// roll. A source with styleElements shows the matching decor colour; see <see cref="WorldEventElementPin"/>. Validated where
+        /// the request is accepted and again by the composer.
+        /// </summary>
+        public string Element { get; set; }
+
+        /// <summary>
+        /// The pinned warlords of a Battle (--warlords a,b): two named-boss ids, side A first, or null = the random draw. Battle-only;
+        /// a pinned boss may be manualOnly. See <see cref="Battle.WorldEventWarlordPin"/>. Validated where the request is accepted and
+        /// again by the composer.
+        /// </summary>
+        public List<string> WarlordIds { get; set; }
+
         /// <summary>Compose and report, stage nothing.</summary>
         public bool DryRun { get; set; }
 
@@ -134,7 +164,8 @@ namespace ACE.Server.WorldEvents
 
         /// <summary>
         /// The floor on how long the run lasts, from the moment it goes Active (TECH-DESIGN 2.15). Set by
-        /// "--min-duration &lt;seconds&gt;". 0 disables the minimum for this run; anything at or above
+        /// "--min-duration &lt;seconds&gt;". 0 = no completion hold (the default); the champion, hazard ramp and wave suppression pace on
+        /// <see cref="WorldEvent.DefaultPacingSeconds"/> instead (<see cref="WorldEvent.PacingSeconds"/>). Anything at or above
         /// the effective maximum (<see cref="MaxDurationSeconds"/>, else the default or goal value) is refused at start, never clamped.
         /// </summary>
         public int MinDurationSeconds { get; set; } = WorldEvent.DefaultMinDurationSeconds;

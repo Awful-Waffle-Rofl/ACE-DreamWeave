@@ -60,8 +60,8 @@ namespace ACE.Server.Tests
             // the production shape: the exception's answer is computed once and handed to the core
             var admits = TinkerLock.LockedShieldAdmits(locked, shield, widens, modMaterial, enabled);
 
-            return TinkerLock.IsRefused(targetLocked: locked, lockedShieldAdmits: admits, targetIsDriftAtlan: drift, sourceIsManaStone: manaStone,
-                hasCookbookRow: cookbook, sourceIsWeaponModMaterial: modMaterial, weaponModsEnabled: enabled, sourceIsParagonModSource: paragon);
+            return TinkerLock.IsRefused(targetLocked: locked, lockExceptionAdmits: admits, targetIsDriftAtlan: drift, sourceIsManaStone: manaStone,
+                hasCookbookRow: cookbook, sourceIsWeaponModMaterial: modMaterial, weaponModsEnabled: enabled, sourceIsParagonModSource: paragon, ivoryAdmits: false);
         }
 
         [TestMethod]
@@ -204,7 +204,7 @@ namespace ACE.Server.Tests
             var body = PooledLootSourceText.MethodBody(source, "public static bool IsRefused(WorldObject source, WorldObject target)");
 
             StringAssert.Contains(body, "var lockedShieldAdmits = LockedShieldAdmits(source, target);");
-            StringAssert.Contains(body, "if (IsRefused(targetLocked, lockedShieldAdmits, ");
+            StringAssert.Contains(body, "if (IsRefused(targetLocked, lockedShieldAdmits || lockedJewelryAdmits, ");
         }
 
         [TestMethod]

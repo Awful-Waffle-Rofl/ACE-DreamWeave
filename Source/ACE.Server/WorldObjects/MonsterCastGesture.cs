@@ -12,8 +12,15 @@ namespace ACE.Server.WorldObjects
     /// known case: it has no Magic stance and no CastSpell in HandCombat or NonCombat. Rather than swap the body,
     /// this maps such a table to a gesture it does have, played as the cast wind-up.
     ///
-    /// The map is narrow on purpose: a table is only consulted when its CastSpell length is 0, and only tables
-    /// listed here are affected. Every other creature keeps CastSpell exactly as before.
+    /// The map is narrow on purpose: a table is only consulted when its CastSpell length is 0. Every creature whose
+    /// table has CastSpell keeps it exactly as before.
+    ///
+    /// Two layers, in this order, when CastSpell is absent for the creature's CURRENT stance:
+    ///   1. <see cref="Fallbacks"/>: a table with no cast-like motion at all (the lugian table) is mapped by hand.
+    ///   2. <see cref="TalismanGestures"/>: a table that has the stance but not CastSpell in it (the old Tumerok body
+    ///      0x090000C0, 0x0900000A, 0x0900008D, 0x090000F7 in Magic stance, measured from client_portal.dat) still carries
+    ///      the talisman gestures a player casts with, so the first of those the stance can play is used.
+    /// If neither layer finds a playable motion the answer is CastSpell, as before.
     /// </summary>
     public static class MonsterCastGesture
     {
@@ -25,7 +32,66 @@ namespace ACE.Server.WorldObjects
         };
 
         /// <summary>
+        /// The talisman gestures a player's spells end in (SpellComponentsTable, Type = Talisman), in the order a monster
+        /// prefers them when it must borrow one: the harm gesture first because most monster spells are harmful.
+        /// </summary>
+        public static readonly IReadOnlyList<MotionCommand> TalismanGestures = new[]
+        {
+            MotionCommand.MagicHarm,
+            MotionCommand.MagicRecoilMissile,
+            MotionCommand.MagicClap,
+            MotionCommand.MagicBlast,
+            MotionCommand.MagicPenalty,
+            MotionCommand.MagicBonus,
+            MotionCommand.MagicHeal,
+            MotionCommand.MagicTransfer,
+            MotionCommand.MagicEnchantItem,
+            MotionCommand.MagicVision,
+            MotionCommand.MagicPortal,
+            MotionCommand.MagicSelfHead,
+            MotionCommand.MagicSelfHeart,
+            MotionCommand.MagicPray,
+        };
+
+        /// <summary>
+        /// The wind-up motion for a cast: CastSpell when the creature's stance plays it, else the table's hand-mapped
+        /// fallback, else the first talisman gesture <paramref name="lengthOf"/> says the stance can play (length &gt; 0),
+        /// else CastSpell. <paramref name="lengthOf"/> is the table lookup for the creature's current stance.
+        /// </summary>
+        public static MotionCommand Resolve(uint motionTableId, float castSpellLength, Func<MotionCommand, float> lengthOf)
+        {
+            if (castSpellLength > 0.0f)
+                return MotionCommand.CastSpell;
+
+            if (Fallbacks.TryGetValue(motionTableId, out var fallback))
+                return fallback;
+
+            foreach (var gesture in TalismanGestures)
+                if (lengthOf(gesture) > 0.0f)
+                    return gesture;
+
+            return MotionCommand.CastSpell;
+        }
+
+        /// <summary>
+        /// The windup gestures the stance can actually play. A scarab windup the table lacks (the Purple scarab windup on the
+        /// Tumerok body) is a motion the client has no animation for; it plays nothing and only adds a no-op ahead of the
+        /// real cast gesture, so it is not sent.
+        /// </summary>
+        public static List<MotionCommand> PlayableWindups(IEnumerable<MotionCommand> windups, Func<MotionCommand, float> lengthOf)
+        {
+            var playable = new List<MotionCommand>();
+
+            foreach (var windup in windups)
+                if (lengthOf(windup) > 0.0f)
+                    playable.Add(windup);
+
+            return playable;
+        }
+
+        /// <summary>
         /// CastSpell when the table has that animation (length &gt; 0) or has no fallback entry; otherwise the table's fallback gesture.
+        /// Hand-mapped layer only; PreCastMotion uses <see cref="Resolve"/>, which adds the talisman layer.
         /// </summary>
         public static MotionCommand Select(uint motionTableId, float castSpellLength)
         {

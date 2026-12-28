@@ -84,6 +84,11 @@ namespace ACE.Server.Factories
             if (weenie.GetProperty(PropertyBool.AllegianceGauntletFighter) == true)
                 return new ACE.Server.Avatars.Gauntlet.GauntletAvatarFighter(weenie, guid);
 
+            // Fighting Mules: the summoned combat mule (wcid 1003160), the same opt-in shape. Its weenie is type 71 (CombatPet), so an
+            // image without this arm builds a plain, ownerless CombatPet that fights for nobody.
+            if (weenie.GetProperty(PropertyBool.FightingMule) == true)
+                return new FightingMule(weenie, guid);
+
             var objWeenieType = weenie.WeenieType;
 
             switch (objWeenieType)

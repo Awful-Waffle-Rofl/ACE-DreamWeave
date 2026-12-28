@@ -78,7 +78,7 @@ namespace ACE.Server.Tests.Pinnacles
             StringAssert.Contains(body, "catch (Exception)");
             StringAssert.Contains(body, "lf.Fight.KnotGuid != knotGuid");
             StringAssert.Contains(body, "lf.IsCopyLive");
-            StringAssert.Contains(body, "ResumeKind(lf.Fight.State, lf.Fight.AwaitingDelivery, lf.Fight.Collecting)");
+            StringAssert.Contains(body, "ResumeKind(lf.Fight.State, lf.Fight.AwaitingDelivery, lf.Fight.Collecting, lf.Fight.ShelteredHold)");
             Assert.IsFalse(body.Contains("Tick("), "no side effects");
         }
 

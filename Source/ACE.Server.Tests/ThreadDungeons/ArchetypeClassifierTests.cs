@@ -428,7 +428,7 @@ namespace ACE.Server.Tests.ThreadDungeons
             Assert.AreEqual(0.5, WieldedTreasureMath.ProbabilityOfAny(rows, IsHit), 1e-9);
         }
 
-        // The engine's GenerateWieldedTreasureSets, copied statement for statement (WorldObject_Equipment.cs:50-110), with the
+        // The engine's wielded-treasure walk (WorldObject.WalkWieldedTreasureSets, WorldObject_Equipment.cs), copied statement for statement, with the
         // random source and the item factory replaced.
         private static void EngineRoll(IReadOnlyList<WieldedRow> items, List<uint> results, ref int curIdx, Func<double> next, bool skip = false)
         {

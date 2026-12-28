@@ -170,6 +170,9 @@ namespace ACE.Server.WorldObjects
 
             var player = creature as Player;
 
+            // portal space (owner 2026-12-27): an area hazard never damages a player who is still teleporting
+            if (player != null && player.Teleporting) return;
+
             switch (DamageType)
             {
                 default:

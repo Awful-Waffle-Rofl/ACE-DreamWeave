@@ -163,7 +163,8 @@ namespace ACE.Server.WorldObjects
 
             // ML tinker lock (WaffleACE): a target carrying PropertyBool.TinkerLocked refuses every
             // use-on-target source except an allow-listed cook_book source or a ManaStone (and, for a
-            // tinker-locked shield, the four shield salvage materials - see TinkerLock). Placed
+            // tinker-locked shield, the four shield salvage materials, and for tinker-locked jewelry, the Jewelers
+            // Aspect Gem and Green Jade - see TinkerLock). Placed
             // after the TargetType re-verify above and before both HandleActionUseOnTarget
             // dispatches below (the landblock move-to-chain branch and the same-location branch),
             // so this covers every use-on-target regardless of which branch fires.
@@ -234,6 +235,10 @@ namespace ACE.Server.WorldObjects
             }
 
             StopExistingMoveToChains();
+
+            // a Use of ourselves: answered here, never walked through CreateMoveToChain (see UseOfSelf)
+            if (UseOfSelf.TryAnswer(itemGuid, Guid.Full, () => SendUseDoneEvent()))
+                return;
 
             var item = FindObject(itemGuid, SearchLocations.MyInventory | SearchLocations.MyEquippedItems | SearchLocations.Landblock);
 

@@ -42,8 +42,12 @@ namespace ACE.Server.Network.Managers
         /// </summary>
         public static readonly ActionQueue InboundMessageQueue = new ActionQueue();
 
-        public static void ProcessPacket(ConnectionListener connectionListener, ClientPacket packet, IPEndPoint endPoint, int dataSize)
+        /// <param name="dataSize">The AC packet's size (the datagram size minus any proxy header).</param>
+        /// <param name="proxyHeader">The Simple Proxy Protocol header when the datagram came from a trusted proxy, else null.</param>
+        public static void ProcessPacket(ConnectionListener connectionListener, ClientPacket packet, IPEndPoint endPoint, int dataSize, SimpleProxyProtocolHeader proxyHeader = null)
         {
+            // No per-packet SPP work here: the source text and client address are built only in the LoginRequest branch
+            // and in the two cold mismatch log calls (pinned by SppSessionGateTests).
             if (connectionListener.ListenerEndpoint.Port == ConfigManager.Config.Server.Network.Port + 1)
             {
                 //ServerPerformanceMonitor.RestartEvent(ServerPerformanceMonitor.MonitorType.ProcessPacket_1);
@@ -71,9 +75,13 @@ namespace ACE.Server.Network.Managers
                     {
                         sessionLock.ExitReadLock();
                     }
-                    if (session != null)
+                    if (session != null && !SppSessionGate.SameClient(session, proxyHeader, endPoint))
                     {
-                        session.SetS2CEndpoint(endPoint);
+                        log.DebugFormat("ConnectResponse from {0} dropped. The session has client IP {1}.", SppSessionGate.Describe(endPoint, proxyHeader), session.ClientAddressText);
+                    }
+                    else if (session != null)
+                    {
+                        session.SetS2CEndpoint(endPoint, proxyHeader);
                         session.State = SessionState.AuthConnected;
                         session.Network.sendResync = true;
                         AuthenticationHandler.HandleConnectResponse(session);
@@ -95,52 +103,62 @@ namespace ACE.Server.Network.Managers
                 //ServerPerformanceMonitor.RestartEvent(ServerPerformanceMonitor.MonitorType.ProcessPacket_0);
                 if (packet.Header.HasFlag(PacketHeaderFlags.LoginRequest))
                 {
+                    // The address every per-IP rule reads (Session.ClientAddress for an existing session). Not proxied: endPoint.Address, as before.
+                    var clientAddress = proxyHeader?.ClientAddress ?? endPoint.Address;
+                    // Log text for the source: "endPoint" exactly as before when not proxied.
+                    var source = SppSessionGate.Describe(endPoint, proxyHeader);
+
                     packetLog.DebugFormat("{0}, {1}", packet, endPoint);
                     if (GetAuthenticatedSessionCount() >= ConfigManager.Config.Server.Network.MaximumAllowedSessions)
                     {
-                        log.InfoFormat("Login Request from {0} rejected. Server full.", endPoint);
-                        SendLoginRequestReject(connectionListener, endPoint, CharacterError.LogonServerFull);
+                        log.InfoFormat("Login Request from {0} rejected. Server full.", source);
+                        SendLoginRequestReject(connectionListener, endPoint, proxyHeader, CharacterError.LogonServerFull);
                     }
                     else if (ServerManager.ShutdownInProgress)
                     {
-                        log.InfoFormat("Login Request from {0} rejected. Server is shutting down.", endPoint);
-                        SendLoginRequestReject(connectionListener, endPoint, CharacterError.ServerCrash1);
+                        log.InfoFormat("Login Request from {0} rejected. Server is shutting down.", source);
+                        SendLoginRequestReject(connectionListener, endPoint, proxyHeader, CharacterError.ServerCrash1);
                     }
                     else if (ServerManager.ShutdownInitiated && (ServerManager.ShutdownTime - DateTime.UtcNow).TotalMinutes < 2)
                     {
-                        log.InfoFormat("Login Request from {0} rejected. Server shutting down in less than 2 minutes.", endPoint);
-                        SendLoginRequestReject(connectionListener, endPoint, CharacterError.ServerCrash1);
+                        log.InfoFormat("Login Request from {0} rejected. Server shutting down in less than 2 minutes.", source);
+                        SendLoginRequestReject(connectionListener, endPoint, proxyHeader, CharacterError.ServerCrash1);
                     }
                     else
                     {
-                        log.DebugFormat("Login Request from {0}", endPoint);
+                        log.DebugFormat("Login Request from {0}", source);
 
-                        var ipAllowsUnlimited = ConfigManager.Config.Server.Network.AllowUnlimitedSessionsFromIPAddresses.Contains(endPoint.Address.ToString());
-                        if (ipAllowsUnlimited || ConfigManager.Config.Server.Network.MaximumAllowedSessionsPerIPAddress == -1 || GetSessionEndpointTotalByAddressCount(endPoint.Address) < ConfigManager.Config.Server.Network.MaximumAllowedSessionsPerIPAddress)
+                        var ipAllowsUnlimited = ConfigManager.Config.Server.Network.AllowUnlimitedSessionsFromIPAddresses.Contains(clientAddress.ToString());
+                        if (ipAllowsUnlimited || ConfigManager.Config.Server.Network.MaximumAllowedSessionsPerIPAddress == -1 || GetSessionEndpointTotalByAddressCount(clientAddress) < ConfigManager.Config.Server.Network.MaximumAllowedSessionsPerIPAddress)
                         {
-                            var session = FindOrCreateSession(connectionListener, endPoint);
-                            if (session != null)
+                            var session = FindOrCreateSession(connectionListener, endPoint, proxyHeader);
+                            if (session != null && !SppSessionGate.SameClient(session, proxyHeader, endPoint))
+                            {
+                                // the relay's endpoint already carries another client: never hand this one that session
+                                log.DebugFormat("Login Request from {0} dropped. The session on this endpoint has client IP {1}.", source, session.ClientAddressText);
+                            }
+                            else if (session != null)
                             {
                                 if (session.State == SessionState.AuthConnectResponse)
                                 {
                                     // connect request packet sent to the client was corrupted in transit and session entered an unspecified state.
                                     // ignore the request and remove the broken session and the client will start a new session.
                                     RemoveSession(session);
-                                    log.Warn($"Bad handshake from {endPoint}, aborting session.");
+                                    log.Warn($"Bad handshake from {source}, aborting session.");
                                 }
 
                                 session.ProcessPacket(packet, dataSize);
                             }
                             else
                             {
-                                log.InfoFormat("Login Request from {0} rejected. Failed to find or create session.", endPoint);
-                                SendLoginRequestReject(connectionListener, endPoint, CharacterError.LogonServerFull);
+                                log.InfoFormat("Login Request from {0} rejected. Failed to find or create session.", source);
+                                SendLoginRequestReject(connectionListener, endPoint, proxyHeader, CharacterError.LogonServerFull);
                             }
                         }
                         else
                         {
-                            log.InfoFormat("Login Request from {0} rejected. Session would exceed MaximumAllowedSessionsPerIPAddress limit.", endPoint);
-                            SendLoginRequestReject(connectionListener, endPoint, CharacterError.LogonServerFull);
+                            log.InfoFormat("Login Request from {0} rejected. Session would exceed MaximumAllowedSessionsPerIPAddress limit.", source);
+                            SendLoginRequestReject(connectionListener, endPoint, proxyHeader, CharacterError.LogonServerFull);
                         }
                     }
                 }
@@ -149,10 +167,12 @@ namespace ACE.Server.Network.Managers
                     var session = sessionMap[packet.Header.Id];
                     if (session != null)
                     {
-                        if (session.EndPointC2S.Equals(endPoint))
-                            session.ProcessPacket(packet, dataSize);
-                        else
+                        if (!session.EndPointC2S.Equals(endPoint))
                             log.DebugFormat("Session for Id {0} has IP {1} but packet has IP {2}", packet.Header.Id, session.EndPointC2S, endPoint);
+                        else if (!SppSessionGate.SameClient(session, proxyHeader, endPoint))
+                            log.DebugFormat("Session for Id {0} has client IP {1} but packet is from {2}", packet.Header.Id, session.ClientAddressText, SppSessionGate.Describe(endPoint, proxyHeader));
+                        else
+                            session.ProcessPacket(packet, dataSize);
                     }
                     else
                     {
@@ -167,9 +187,10 @@ namespace ACE.Server.Network.Managers
             }
         }
 
-        private static void SendLoginRequestReject(ConnectionListener connectionListener, IPEndPoint endPoint, CharacterError error)
+        private static void SendLoginRequestReject(ConnectionListener connectionListener, IPEndPoint endPoint, SimpleProxyProtocolHeader proxyHeader, CharacterError error)
         {
-            var tempSession = new Session(connectionListener, endPoint, (ushort)(sessionMap.Length + 1), ServerId);
+            // built with the header, so the rejection (sent through SendPacketRaw) carries it back through the relay
+            var tempSession = new Session(connectionListener, endPoint, (ushort)(sessionMap.Length + 1), ServerId, proxyHeader);
 
             SendLoginRequestReject(tempSession, error);
         }
@@ -228,7 +249,7 @@ namespace ACE.Server.Network.Managers
                 foreach (var s in sessionMap)
                 {
                     if (s != null)
-                        ipAddresses.Add(s.EndPointC2S.Address);
+                        ipAddresses.Add(s.ClientAddress);
                 }
 
                 return ipAddresses.Count;
@@ -248,7 +269,7 @@ namespace ACE.Server.Network.Managers
 
                 foreach (var s in sessionMap)
                 {
-                    if (s != null && s.EndPointC2S.Address.Equals(address))
+                    if (s != null && Equals(s.ClientAddress, address))
                         result++;
                 }
 
@@ -260,7 +281,12 @@ namespace ACE.Server.Network.Managers
             }
         }
 
-        public static Session FindOrCreateSession(ConnectionListener connectionListener, IPEndPoint endPoint)
+        /// <summary>
+        /// Finds the session on <paramref name="endPoint"/> (sessions stay keyed by the transport endpoint, the relay's
+        /// when proxied) or creates one whose ClientAddress comes from <paramref name="proxyHeader"/>. The caller checks a
+        /// found session with SppSessionGate.SameClient.
+        /// </summary>
+        public static Session FindOrCreateSession(ConnectionListener connectionListener, IPEndPoint endPoint, SimpleProxyProtocolHeader proxyHeader = null)
         {
             Session session;
 
@@ -278,7 +304,7 @@ namespace ACE.Server.Network.Managers
                             if (sessionMap[i] == null)
                             {
                                 log.DebugFormat("Creating new session for {0} with id {1}", endPoint, i);
-                                session = new Session(connectionListener, endPoint, i, ServerId);
+                                session = new Session(connectionListener, endPoint, i, ServerId, proxyHeader);
                                 sessionMap[i] = session;
                                 break;
                             }
@@ -317,6 +343,23 @@ namespace ACE.Server.Network.Managers
             try
             {
                 return sessionMap.SingleOrDefault(s => s != null && s.Account == account);
+            }
+            finally
+            {
+                sessionLock.ExitReadLock();
+            }
+        }
+
+        /// <summary>
+        /// A copy of the sessions held now, at character select and in the world alike. The lock is released before the
+        /// caller does anything with them.
+        /// </summary>
+        internal static List<Session> GetSessions()
+        {
+            sessionLock.EnterReadLock();
+            try
+            {
+                return sessionMap.Where(s => s != null).ToList();
             }
             finally
             {

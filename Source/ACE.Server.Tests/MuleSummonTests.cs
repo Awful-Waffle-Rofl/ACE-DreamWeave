@@ -1391,6 +1391,9 @@ namespace ACE.Server.Tests
             SeedAliveVitals(summoner);
             SeedPhysicsObj(summoner, location);
             summoner.PhysicsObj.State |= PhysicsState.HasPhysicsBSP;
+            // A standing player is OnWalkable. Player.IsJumping reads this under fast tick (now the default); under the
+            // legacy path a zero Velocity masked its absence.
+            summoner.PhysicsObj.TransientState |= ACE.Server.Physics.TransientStateFlags.OnWalkable;
             summoner.Location = location;
 
             var guidField = typeof(WorldObject).GetField("<Guid>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance);
@@ -1937,16 +1940,17 @@ namespace ACE.Server.Tests
             var path = Path.Combine(RepoRoot(), "Source", "ACE.Server", "WorldObjects", "Player_Mule_Vendor.cs");
             var code = StripComments(File.ReadAllText(path));
 
-            var iMethod = code.IndexOf("public void HandleActionSummonMule(", StringComparison.Ordinal);
-            Assert.IsTrue(iMethod >= 0, "HandleActionSummonMule was not found - has it been renamed? Update this test's anchor.");
+            // HandleActionSummonMule is a thin wrapper over TrySummonMuleRouted (the routing the Beast Effigy shares), so the handler must
+            // reach the routed method and ONLY the routed method must reach the throttled core. Both bodies are brace-matched, so neither
+            // pin can be satisfied by text from a neighbouring member.
+            var handler = ACE.Server.Tests.ThreadDungeons.PooledLootSourceText.MethodBody(code, "public void HandleActionSummonMule(");
+            StringAssert.Contains(handler, "TrySummonMuleRouted(", "the handler delegates to the shared routed summon");
+            Assert.IsFalse(handler.Contains("MuleSummonHandler.TrySummon("), "and does not call the vault vendor's summon on its own, past the routing");
 
-            var iNext = code.IndexOf("internal delegate bool VaultCharacterResolver(", iMethod, StringComparison.Ordinal);
-            Assert.IsTrue(iNext > iMethod, "the delegate declaration that ends HandleActionSummonMule's body was not found - update this test's anchors.");
-
-            var body = code.Substring(iMethod, iNext - iMethod);
+            var body = ACE.Server.Tests.ThreadDungeons.PooledLootSourceText.MethodBody(code, "internal bool TrySummonMuleRouted(");
 
             StringAssert.Contains(body, "TrySummonMuleCore(",
-                "HandleActionSummonMule must go through the throttled core - that is where the cooldown is");
+                "the routed summon must go through the throttled core - that is where the cooldown is");
 
             Assert.IsFalse(body.Contains("AccountVaultManager.TryResolveCharacter"),
                 "the character lookup must NOT be reached directly from the handler: that is the shard query the cooldown exists to sit in front of, and a copy here would run before any throttle");

@@ -97,6 +97,18 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
                 new PropertiesCreateList { WeenieClassId = 1004, DestinationType = DestinationType.Treasure },
             },
             PropertiesAttribute2nd = Vitals(health),
+
+            // Real creatures sit above the attribute floor (10), where an attribute's Base and Current agree. At 0 the floor makes
+            // Current 1 against a Base of 0, which would read as a phantom enchantment (one point of max health).
+            PropertiesAttribute = new Dictionary<PropertyAttribute, PropertiesAttribute>
+            {
+                [PropertyAttribute.Strength] = new PropertiesAttribute { InitLevel = 100 },
+                [PropertyAttribute.Endurance] = new PropertiesAttribute { InitLevel = 100 },
+                [PropertyAttribute.Coordination] = new PropertiesAttribute { InitLevel = 100 },
+                [PropertyAttribute.Quickness] = new PropertiesAttribute { InitLevel = 100 },
+                [PropertyAttribute.Focus] = new PropertiesAttribute { InitLevel = 100 },
+                [PropertyAttribute.Self] = new PropertiesAttribute { InitLevel = 100 },
+            },
             PropertiesSkill = new Dictionary<Skill, PropertiesSkill>
             {
                 [Skill.LightWeapons] = new PropertiesSkill { InitLevel = 10, SAC = SkillAdvancementClass.Trained },
@@ -183,6 +195,92 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             return row;
         }
 
+        /// <summary>
+        /// A vital or attribute enchantment straight onto the registry, as a spell writes it (additive, single stat). The manager caches
+        /// vital and attribute modifiers: a spell cast goes through Add, which invalidates them, a raw registry write does not.
+        /// </summary>
+        public static PropertiesEnchantmentRegistry EnchantStat(Creature c, int spellId, EnchantmentTypeFlags kind, uint key, float value, bool beneficial)
+        {
+            var row = new PropertiesEnchantmentRegistry
+            {
+                SpellId = spellId,
+                LayerId = 1,
+                Duration = 1800,
+                StatModType = kind | EnchantmentTypeFlags.Additive | EnchantmentTypeFlags.SingleStat | (beneficial ? EnchantmentTypeFlags.Beneficial : 0),
+                StatModKey = key,
+                StatModValue = value,
+            };
+
+            c.Biota.PropertiesEnchantmentRegistry ??= new List<PropertiesEnchantmentRegistry>();
+            c.Biota.PropertiesEnchantmentRegistry.AddEnchantment(row, c.BiotaDatabaseLock);
+            c.EnchantmentManager.InvalidateCaches();
+            return row;
+        }
+
+        public static PropertiesEnchantmentRegistry EnchantMaxHealth(Creature c, int spellId, float points)
+            => EnchantStat(c, spellId, EnchantmentTypeFlags.SecondAtt, (uint)PropertyAttribute2nd.MaxHealth, points, beneficial: points > 0);
+
+        /// <summary>Takes an enchantment off, as an expiry does.</summary>
+        public static void RemoveEnchantment(Creature c, PropertiesEnchantmentRegistry row)
+        {
+            c.BiotaDatabaseLock.EnterWriteLock();
+            try { c.Biota.PropertiesEnchantmentRegistry.Remove(row); }
+            finally { c.BiotaDatabaseLock.ExitWriteLock(); }
+
+            c.EnchantmentManager.InvalidateCaches();
+        }
+
+        /// <summary>The player a buff is cast by in the carry tests (a player-range guid, as a member's).</summary>
+        public const uint MemberCaster = 0x500000A1;
+
+        /// <summary>
+        /// A timed enchantment as a cast leaves it: Duration seconds long with <paramref name="elapsed"/> of them already spent (the
+        /// registry's StartTime counts back from 0), from <paramref name="caster"/>. Beneficial rows carry the Beneficial flag, as a
+        /// cast does. Written straight onto the registry (no Spell, so no dats).
+        /// </summary>
+        public static PropertiesEnchantmentRegistry Buff(Creature c, int spellId, uint caster, double duration, double elapsed = 0, bool beneficial = true, ushort layer = 1)
+        {
+            var row = new PropertiesEnchantmentRegistry
+            {
+                SpellId = spellId,
+                LayerId = layer,
+                Duration = duration,
+                StartTime = -elapsed,
+                CasterObjectId = caster,
+                PowerLevel = 6,
+                StatModType = beneficial ? EnchantmentTypeFlags.Beneficial | EnchantmentTypeFlags.Skill : EnchantmentTypeFlags.Skill,
+                StatModKey = (uint)Skill.MeleeDefense,
+                StatModValue = beneficial ? 20 : -20,
+            };
+
+            c.Biota.PropertiesEnchantmentRegistry ??= new List<PropertiesEnchantmentRegistry>();
+            c.Biota.PropertiesEnchantmentRegistry.AddEnchantment(row, c.BiotaDatabaseLock);
+            c.EnchantmentManager.InvalidateCaches();
+            return row;
+        }
+
+        /// <summary>A member's max-health buff (additive, single stat) with <paramref name="elapsed"/> seconds already spent.</summary>
+        public static PropertiesEnchantmentRegistry MemberHealthBuff(Creature c, int spellId, float points, double duration, double elapsed = 0)
+        {
+            var row = Buff(c, spellId, MemberCaster, duration, elapsed);
+            row.StatModType = EnchantmentTypeFlags.SecondAtt | EnchantmentTypeFlags.Additive | EnchantmentTypeFlags.SingleStat | EnchantmentTypeFlags.Beneficial;
+            row.StatModKey = (uint)PropertyAttribute2nd.MaxHealth;
+            row.StatModValue = points;
+            c.EnchantmentManager.InvalidateCaches();
+            return row;
+        }
+
+        /// <summary>The registry rows for a spell id (a copy).</summary>
+        public static List<PropertiesEnchantmentRegistry> Rows(Creature c, int spellId) =>
+            c.Biota.PropertiesEnchantmentRegistry?.Clone(c.BiotaDatabaseLock).Where(e => e.SpellId == spellId).ToList() ?? new List<PropertiesEnchantmentRegistry>();
+
+        /// <summary>Seconds a row has left (Duration plus StartTime, which counts back from 0), or -1 when the spell is absent.</summary>
+        public static double Remaining(Creature c, int spellId)
+        {
+            var row = Rows(c, spellId).FirstOrDefault();
+            return row == null ? -1 : row.Duration + row.StartTime;
+        }
+
         public static bool HasEnchantment(Creature c, int spellId) =>
             c.Biota.PropertiesEnchantmentRegistry?.Clone(c.BiotaDatabaseLock).Any(e => e.SpellId == spellId) == true;
     }
@@ -230,6 +328,7 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
                 Place = f => { DressedBeforePlace.Add(Dressed.Exists(d => ReferenceEquals(d.Item1, f))); if (FailPlacements > 0) { FailPlacements--; return false; } Placed.Add(f); return true; },
                 AvatarLevel = _ => AvatarLevel,
                 Destroy = f => Destroyed.Add(f),
+                Clock = () => new DateTimeOffset(Now).ToUnixTimeMilliseconds() / 1000.0,
                 IsHeld = g => Held(g),
                 IsDead = p => Dead(p),
             };
@@ -334,6 +433,7 @@ namespace ACE.Server.Tests.Avatars.Gauntlet
             public ICollection<uint> ToAllegiance(uint monarchGuid, string text) => new HashSet<uint>();
             public void TellInsideExcept(GauntletRun run, string text, ICollection<uint> except) => h.Lines.Add(text);
             public void TellCharacter(uint characterGuid, string text) { }
+            public string CharacterName(uint characterGuid) => null;
             public void EvictAndRelease(GauntletRun run, string line) { }
         }
 

@@ -87,6 +87,22 @@ namespace ACE.Server.WorldObjects
         }
 
         /// <summary>
+        /// pickup_animation_speed_max raised by this character's quest stamp milestone pick-up cap (zero unless milestones are on, reached
+        /// and not suppressed by the facet / arena / template rule), still held to the hard [1, 10] clamp. Every read of the cap for this
+        /// character goes through here so the applied speed, the claim message and /pickupspeed can never disagree.
+        /// </summary>
+        private double PickupSpeedMax()
+        {
+            var configured = PropertyManager.GetDouble("pickup_animation_speed_max").Item;
+            var raw = RawQuestStampTotals;
+
+            // a zero total never reads the kill switch or the suppression predicates
+            return raw == QuestStampMilestones.ZeroTotals
+                ? configured
+                : QuestStampMilestones.PickupMaxFor(configured, raw, QuestStampMilestones.Enabled, QuestStampPowerSuppressed);
+        }
+
+        /// <summary>
         /// Composes the player's current pick-up animation playback speed: the live pickup_animation_speed
         /// tunable, boosted by pickup_speed_quest_bonus per claimed boon AND by custom_aug_pickup_speed_bonus
         /// per Custom Dreamweave pick-up augmentation held (PropertyInt.AugmentationPickupSpeed), capped at
@@ -97,7 +113,7 @@ namespace ACE.Server.WorldObjects
         {
             var baseSpeed = PropertyManager.GetDouble("pickup_animation_speed").Item;
             var perBoon = PropertyManager.GetDouble("pickup_speed_quest_bonus").Item;
-            var max = PropertyManager.GetDouble("pickup_animation_speed_max").Item;
+            var max = PickupSpeedMax();
 
             // PK facet, while the facet PK rule is active (IsPkFacetRuleActive): no pick-up speed bonuses. Both bonus sources are passed as zero, so the result is the
             // server's own pickup_animation_speed (clamped exactly as always) - the base is not a bonus.
@@ -151,7 +167,7 @@ namespace ACE.Server.WorldObjects
             {
                 var perBoon = PropertyManager.GetDouble("pickup_speed_quest_bonus").Item;
                 var baseSpeed = PropertyManager.GetDouble("pickup_animation_speed").Item;
-                var max = PropertyManager.GetDouble("pickup_animation_speed_max").Item;
+                var max = PickupSpeedMax();
 
                 var perAug = CustomAugBroker.PickupSpeedBonus;
 
@@ -181,7 +197,7 @@ namespace ACE.Server.WorldObjects
         {
             var perBoon = PropertyManager.GetDouble("pickup_speed_quest_bonus").Item;
             var baseSpeed = PropertyManager.GetDouble("pickup_animation_speed").Item;
-            var max = PropertyManager.GetDouble("pickup_animation_speed_max").Item;
+            var max = PickupSpeedMax();
 
             var perAug = CustomAugBroker.PickupSpeedBonus;
 
@@ -203,11 +219,21 @@ namespace ACE.Server.WorldObjects
         {
             var baseSpeed = PropertyManager.GetDouble("pickup_animation_speed").Item;
             var perBoon = PropertyManager.GetDouble("pickup_speed_quest_bonus").Item;
-            var max = PropertyManager.GetDouble("pickup_animation_speed_max").Item;
+            var max = PickupSpeedMax();
             var perAug = CustomAugBroker.PickupSpeedBonus;
 
             foreach (var line in PickupSpeed.FormatPickupSpeedStatus(PickupBoonCount, baseSpeed, perBoon, AugmentationPickupSpeed, perAug, max))
                 Session.Network.EnqueueSend(new GameMessageSystemChat(line, ChatMessageType.Broadcast));
+
+            var rawTotals = RawQuestStampTotals;
+
+            // null (no line) when suppressed on the facet or arena, when switched off, or when no pick-up rung is reached
+            var capLine = rawTotals == QuestStampMilestones.ZeroTotals
+                ? null
+                : QuestStampMilestones.PickupCapStatusLine(PropertyManager.GetDouble("pickup_animation_speed_max").Item, rawTotals, QuestStampMilestones.Enabled, QuestStampPowerSuppressed);
+
+            if (capLine != null)
+                Session.Network.EnqueueSend(new GameMessageSystemChat(capLine, ChatMessageType.Broadcast));
 
             // The lines above describe what the character HAS earned; on the PK facet none of it applies
             // (GetPickupAnimationSpeed), so say so rather than quote a speed the player is not getting.

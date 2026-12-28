@@ -7,7 +7,10 @@ using System.Reflection;
 
 using log4net;
 
+using ACE.Entity.Enum;
 using ACE.Server.Entity.Actions;
+using ACE.Server.Managers;
+using ACE.Server.Network.GameMessages.Messages;
 using ACE.Server.ThreadDungeons.Defs;
 
 using Landblock = ACE.Server.Entity.Landblock;
@@ -62,6 +65,18 @@ namespace ACE.Server.ThreadDungeons
         /// <summary>Test seam inside the production enqueue: post an action onto a resolved landblock's queue.</summary>
         internal static Action<ushort, Landblock, Action> PostToLandblock = (id, landblock, action) => landblock.EnqueueAction(new ActionEventDelegate(action));
 
+        /// <summary>
+        /// Test seam: tells the run's owner (the Lure's creator) one Lure line. Production sends a system chat line to the
+        /// owner when online, the same way the solo-cleared line reaches them.
+        /// </summary>
+        internal static Action<ThreadDungeonRun, string> TellOwner = ProductionTellOwner;
+
+        private static void ProductionTellOwner(ThreadDungeonRun run, string line)
+        {
+            var owner = PlayerManager.GetOnlinePlayer(run.OwnerGuid);
+            owner?.Session?.Network.EnqueueSend(new GameMessageSystemChat(line, ChatMessageType.Broadcast));
+        }
+
         // ---- populate ------------------------------------------------------------------------------------------
 
         /// <summary>
@@ -89,6 +104,15 @@ namespace ACE.Server.ThreadDungeons
                 if (log.IsDebugEnabled)
                     log.Debug($"[DYNDUNGEON] {run} encounters: not yet ({notYet})");
 
+                // Encounter Lures: only a Starting run can still get a later call (the context is stamped write-once
+                // before the one Starting -> Active move). Active with no context, Cleared and Ended never will.
+                // A planned Lure slot (LureSlot set) is left to PlaceOne or the run end, which settle it.
+                var state = run.State;
+                if (run.LureSlot < 0
+                    && (state == ThreadDungeonRunState.Cleared || state == ThreadDungeonRunState.Ended
+                        || (state == ThreadDungeonRunState.Active && run.EncounterContext == null)))
+                    LureLost(run, notYet);
+
                 return;
             }
 
@@ -102,6 +126,11 @@ namespace ACE.Server.ThreadDungeons
             catch (Exception ex)
             {
                 log.Error($"[DYNDUNGEON] {run} encounter pass threw; the run has no encounters", ex);
+
+                // The pass threw, so its dispatch may never have queued the Lure slot: an unplaced Lure is lost here, planned
+                // or not (a placed Lure is kept; LureLost is first-transition-only). A PlaceOne already queued then finds
+                // the Lure lost and says nothing more.
+                LureLost(run, (run.LureSlot >= 0 ? "encounter pass threw after planning: " : "encounter pass threw ") + ex.GetType().Name);
             }
         }
 
@@ -117,11 +146,13 @@ namespace ACE.Server.ThreadDungeons
                 if (log.IsDebugEnabled)
                     log.Debug($"[DYNDUNGEON] {run} encounters: none ({skipped})");
 
+                LureLost(run, skipped);
                 return 0;
             }
 
             var plan = Plan(run, store);
             run.MarkEncounterPlan(plan);
+            NoteLurePlan(run, plan);
 
             if (log.IsDebugEnabled)
             {
@@ -185,6 +216,7 @@ namespace ACE.Server.ThreadDungeons
                 CountWeights = store?.CountWeights,
                 RunSeed = run.Spec?.Seed ?? 0,
                 GroundProbe = isOutdoor ? (c, r) => GroundProbe(run, c, r) : (Func<ThreadEncounterCandidate, float, bool>)null,
+                Lure = run.Lure == null ? null : new ThreadEncounterLureRequest { Kind = run.Lure.Kind, Taut = run.Lure.Taut },
             };
         }
 
@@ -312,6 +344,8 @@ namespace ACE.Server.ThreadDungeons
 
                 if (log.IsDebugEnabled)
                     log.Debug($"[DYNDUNGEON] {run} encounter slot {pick.Slot} {pick.Def?.Id} at {pick.Point}: {why}; dropped");
+
+                LureSlotDropped(run, pick, why);
             }
 
             return queued;
@@ -394,11 +428,24 @@ namespace ACE.Server.ThreadDungeons
         internal static ThreadEncounterInstance PlaceOne(ThreadDungeonRun run, Landblock landblock, ThreadEncounterPick pick, IThreadEncounterType impl,
             IReadOnlyList<ThreadEncounterPick> alternates, int next)
         {
+            ThreadEncounterInstance instance = null;
+            var recorded = false;
+
             try
             {
+                // Encounter Lures: a Lure already lost (and so refunded to the bank) never places afterwards, for example a
+                // slot queued before the pass threw after planning. Nothing is said: the owner already heard the refund.
+                if (run.IsRefundedLureSlot(pick.Slot))
+                {
+                    Outcome(run, pick, "skipped: the Lure was already refunded");
+                    log.Info($"[DYNDUNGEON] {run} Lure slot {pick.Slot} {pick.Def?.Id} not placed: the Lure was already lost and refunded");
+                    return null;
+                }
+
                 if (run.State == ThreadDungeonRunState.Ended || run.EncountersEnded)
                 {
                     Outcome(run, pick, "run ended before placement");
+                    LureSlotDropped(run, pick, "run ended before placement");
                     return null;
                 }
 
@@ -407,10 +454,11 @@ namespace ACE.Server.ThreadDungeons
                 if (context == null)
                 {
                     Outcome(run, pick, "no populate context");
+                    LureSlotDropped(run, pick, "no populate context");
                     return null;
                 }
 
-                var instance = run.NewEncounterInstance(pick, impl);
+                instance = run.NewEncounterInstance(pick, impl);
                 var request = new ThreadEncounterPlaceRequest(run, landblock, instance, context);
 
                 bool placed;
@@ -437,25 +485,47 @@ namespace ACE.Server.ThreadDungeons
                     if (QueueAlternate(run, pick, why, alternates, next))
                         return null;
 
-                    Outcome(run, pick, alternates != null && alternates.Count > 0 ? $"{why}; no alternate left ({alternates.Count} planned)" : why);
+                    var dropped = alternates != null && alternates.Count > 0 ? $"{why}; no alternate left ({alternates.Count} planned)" : why;
+                    Outcome(run, pick, dropped);
+                    LureSlotDropped(run, pick, dropped);
                     return null;
                 }
 
-                if (!run.TryRecordEncounterPlaced(instance))
+                recorded = run.TryRecordEncounterPlaced(instance);
+
+                if (!recorded)
                 {
                     // EndRun's sweep ran while Place was running: it never saw this instance, so it is ended here.
                     EndInstance(instance, "run ended during placement");
                     Outcome(run, pick, "run ended during placement; released");
+                    LureSlotDropped(run, pick, "run ended during placement");
+                    return null;
+                }
+
+                // Encounter Lures: the placement transition is the arbiter against a refund that landed while Place ran
+                // (a pass that threw after planning). Marked right after recording, so nothing can throw between the two
+                // and leave the Lure pending. A refunded Lure slot is taken back and ended: never refund AND encounter.
+                var lureBefore = run.LureRecord?.Outcome;
+
+                if (!run.MarkLurePlaced(instance))
+                {
+                    if (run.TryUnrecordEncounterPlaced(instance))
+                        EndInstance(instance, "Lure already refunded");
+
+                    Outcome(run, pick, "placed after the Lure was refunded; ended");
+                    log.Info($"[DYNDUNGEON] {run} Lure slot {pick.Slot} {pick.Def?.Id} placed after the Lure was refunded; the instance is ended");
                     return null;
                 }
 
                 run.RecordEncounterOutcome($"placed {instance}");
+                LureSlotPlaced(run, instance, lureBefore);
                 log.Info($"[DYNDUNGEON] {run} placed {instance} seed={pick.Seed.ToString(CultureInfo.InvariantCulture)}");
                 return instance;
             }
             catch (Exception ex)
             {
-                log.Error($"[DYNDUNGEON] {run} encounter slot {pick.Slot} placement threw; the run is unchanged", ex);
+                log.Error($"[DYNDUNGEON] {run} encounter slot {pick.Slot} placement threw", ex);
+                PlacementThrew(run, pick, instance, recorded, alternates, next, ex);
                 return null;
             }
         }
@@ -466,6 +536,57 @@ namespace ACE.Server.ThreadDungeons
 
             if (log.IsDebugEnabled)
                 log.Debug($"[DYNDUNGEON] {run} encounter slot {pick.Slot} {pick.Def?.Id} at {pick.Point}: {why}");
+        }
+
+        /// <summary>
+        /// PlaceOne's outer catch: a throw outside the guarded Place call. An instance already recorded placed stays placed
+        /// (nothing is retried). Otherwise the attempt is released, the slot moves to its next alternate like a refused
+        /// Place, and with none left it is dropped as the slot's final outcome, so a Lure slot is lost (and refunded) at once
+        /// with a Why naming the exception, rather than sitting pending until the run end. Never throws.
+        /// </summary>
+        private static void PlacementThrew(ThreadDungeonRun run, ThreadEncounterPick pick, ThreadEncounterInstance instance, bool recorded,
+            IReadOnlyList<ThreadEncounterPick> alternates, int next, Exception ex)
+        {
+            if (recorded)
+                return;
+
+            try
+            {
+                if (instance != null)
+                {
+                    run.MarkEncounterInstanceEnded(instance);
+                    run.ReleaseEncounterObjects(instance);
+                }
+            }
+            catch (Exception releaseEx)
+            {
+                log.Error($"[DYNDUNGEON] {run} encounter slot {pick.Slot}: releasing the throwing attempt threw", releaseEx);
+            }
+
+            var why = "placement threw " + ex.GetType().Name;
+
+            try
+            {
+                if (QueueAlternate(run, pick, why, alternates, next))
+                    return;
+            }
+            catch (Exception altEx)
+            {
+                // The alternate step itself is what threw (for example a kind lookup): treat it as no alternate left.
+                log.Error($"[DYNDUNGEON] {run} encounter slot {pick.Slot}: queueing an alternate after the throw threw", altEx);
+                why += "; alternate step threw " + altEx.GetType().Name;
+            }
+
+            try
+            {
+                var dropped = alternates != null && alternates.Count > 0 ? $"{why}; no alternate left ({alternates.Count} planned)" : why;
+                Outcome(run, pick, dropped);
+                LureSlotDropped(run, pick, dropped);
+            }
+            catch (Exception dropEx)
+            {
+                log.Error($"[DYNDUNGEON] {run} encounter slot {pick.Slot}: settling the throwing attempt threw", dropEx);
+            }
         }
 
         // ---- run end -------------------------------------------------------------------------------------------------
@@ -481,7 +602,128 @@ namespace ACE.Server.ThreadDungeons
             foreach (var instance in taken)
                 EndInstance(instance, why);
 
+            // Encounter Lures: a Lure still waiting for its slot to place (pending, converted or fellback, not placed) is
+            // lost now. First transition only, so a Lure already reported lost or placed says nothing more.
+            LureLost(run, LureEndedWhy);
+
             return taken.Count;
+        }
+
+        // ---- Encounter Lures -----------------------------------------------------------------------------------------
+
+        /// <summary>Why a Lure still unplaced at run end is lost.</summary>
+        internal const string LureEndedWhy = "run ended before placement";
+
+        /// <summary>Why a Lure still unplaced at server shutdown is lost (and refunded) before players log off.</summary>
+        internal const string LureShutdownWhy = "server shutdown before placement";
+
+        /// <summary>
+        /// After the plan: records how the Lure slot resolved and tells the owner a Converted, FellBack or Lost line. A
+        /// plan that carries no Lure outcome (it stopped before rolling) loses the Lure.
+        /// </summary>
+        private static void NoteLurePlan(ThreadDungeonRun run, ThreadEncounterPlan plan)
+        {
+            if (run.Lure == null)
+                return;
+
+            var outcome = plan?.Lure;
+
+            if (outcome == null)
+            {
+                LureLost(run, "the plan rolled no Lure slot" + (plan?.Skipped == null ? "" : $" ({plan.Skipped})"));
+                return;
+            }
+
+            run.LureSlot = outcome.Slot;
+            run.RecordEncounterOutcome($"Lure {run.Lure.Format()}: {outcome}");
+
+            if (outcome.Result == LureResult.Lost)
+            {
+                LureLost(run, outcome.Why);
+                return;
+            }
+
+            if (!run.MarkLurePlanned(outcome))
+                return;
+
+            if (log.IsDebugEnabled)
+                log.Debug($"[DYNDUNGEON] {run} Lure {run.Lure.Format()}: {outcome}");
+
+            Tell(run, ThreadEncounterLure.OutcomeLine(run.Lure, outcome));
+        }
+
+        /// <summary>
+        /// The Lure slot's instance placed (PlaceOne has already marked it, <see cref="ThreadDungeonRun.MarkLurePlaced"/>):
+        /// records it, and tells the owner when an alternate of another kind answered. <paramref name="before"/> is the
+        /// outcome before the mark.
+        /// </summary>
+        private static void LureSlotPlaced(ThreadDungeonRun run, ThreadEncounterInstance instance, string before)
+        {
+            if (run.Lure == null || run.LureSlot < 0 || instance.Pick.Slot != run.LureSlot)
+                return;
+
+            var after = run.LureRecord;
+
+            if (after == null)
+                return;
+
+            run.RecordEncounterOutcome($"Lure {run.Lure.Format()} {after.Outcome} {after.Row}");
+
+            if (before != ThreadLureRecord.FellBack && after.Outcome == ThreadLureRecord.FellBack)
+            {
+                log.Info($"[DYNDUNGEON] {run} Lure {run.Lure.Format()} fell back at placement: {after.Why}");
+                Tell(run, ThreadEncounterLure.FellBackLine(run.Lure, instance.Pick.Def));
+            }
+        }
+
+        /// <summary>The final drop of a slot (no alternate left): when it is the Lure slot, the Lure is lost.</summary>
+        private static void LureSlotDropped(ThreadDungeonRun run, ThreadEncounterPick pick, string why)
+        {
+            if (run.Lure != null && run.LureSlot >= 0 && pick.Slot == run.LureSlot)
+                LureLost(run, $"slot {pick.Slot} {pick.Def?.Id}: {why}");
+        }
+
+        /// <summary>
+        /// Loses the run's Lure (first transition only), logs it as a warning for the miss-rate measure, records it for
+        /// /dd encounter list, refunds its price to the owner's banked Promissory Notes (ThreadLureRefund; owner
+        /// requirement 2026-11-28: a paid Lure places an encounter or is refunded at once), and tells the owner the lost
+        /// line with the notes credited. No-op for an unlured run, or a Lure returned, placed or already lost, so every
+        /// loss path (picker Lost, pass skipped, pass threw, not Active or no context, every alternate refused at Place,
+        /// run ended before placement) refunds exactly once.
+        ///
+        /// Accepted edge (owner ruling): a Taut Lure whose forced slot is lost is refunded in full even when a random slot
+        /// its whole-kind Taut upgrade made Taut did place. Rare, and it is the player's own money.
+        /// </summary>
+        internal static bool LureLost(ThreadDungeonRun run, string why)
+        {
+            if (run?.Lure == null || !run.MarkLureLost(why))
+                return false;
+
+            var lure = run.Lure;
+            run.RecordEncounterOutcome($"Lure {lure.Format()} lost: {why}");
+            log.Warn($"[DYNDUNGEON] {run} Lure {lure.Format()} lost: {why}");
+
+            var notes = ThreadLureRefund.Refund(run, lure, "lost: " + why);
+
+            if (notes != null)
+                Tell(run, ThreadEncounterLure.LostLine(lure, notes.Value));
+
+            return true;
+        }
+
+        private static void Tell(ThreadDungeonRun run, string line)
+        {
+            if (string.IsNullOrEmpty(line))
+                return;
+
+            try
+            {
+                TellOwner(run, line);
+            }
+            catch (Exception ex)
+            {
+                log.Error($"[DYNDUNGEON] {run} could not tell the owner a Lure line", ex);
+            }
         }
 
         private static void EndInstance(ThreadEncounterInstance instance, string why)
@@ -576,9 +818,9 @@ namespace ACE.Server.ThreadDungeons
         // ---- admin ---------------------------------------------------------------------------------------------------
 
         /// <summary>
-        /// /dd encounter place: force one encounter of <paramref name="kind"/> at the fitting point nearest the admin.
+        /// /dd encounter place: force one encounter (<paramref name="kind"/> is a row id, else a kind) at the fitting point nearest the admin.
         /// Ignores the run's switch, the slot roll, the weight and spacing; keeps the type's point requirements. Uses the
-        /// first encounters.json row of that kind (enabled first), or a default row when the file has none. The placement
+        /// encounters.json row of that id, else the first plain (non-Taut) row of that kind (enabled first), or a default row when the file has none. The placement
         /// itself goes through the same queue and Place path as a rolled pick.
         /// </summary>
         public static bool TryForcePlace(ThreadDungeonRun run, string kind, uint adminCell, Vector3 adminLocal, out string message)
@@ -597,6 +839,13 @@ namespace ACE.Server.ThreadDungeons
                 return false;
             }
 
+            // The argument is a row id first (so a Taut row is reachable), else a kind.
+            var store = StoreSource() ?? ThreadEncounterStore.Empty;
+            var byId = store.FindType(kind);
+
+            if (byId != null)
+                kind = byId.Kind;
+
             // Owner rule: one Wandering Peddler per run. Refused here, before dispatch, so the admin gets a clear message.
             if (string.Equals(kind, PeddlerEncounterType.KindName, StringComparison.Ordinal) && run.PeddlerClaimed)
             {
@@ -613,9 +862,9 @@ namespace ACE.Server.ThreadDungeons
                 return false;
             }
 
-            var store = StoreSource() ?? ThreadEncounterStore.Empty;
-            var rows = store.Types.Where(t => string.Equals(t.Kind, kind, StringComparison.Ordinal)).ToList();
-            var def = rows.FirstOrDefault(t => t.Enabled) ?? rows.FirstOrDefault();
+            // By kind: plain rows only (a Taut row is reachable only by id).
+            var rows = store.Types.Where(t => string.Equals(t.Kind, kind, StringComparison.Ordinal) && !t.Taut).ToList();
+            var def = byId ?? rows.FirstOrDefault(t => t.Enabled) ?? rows.FirstOrDefault();
             var usedDefault = def == null;
 
             // No row of this kind: a default row with an EMPTY config object (never Undefined, so a type reading its

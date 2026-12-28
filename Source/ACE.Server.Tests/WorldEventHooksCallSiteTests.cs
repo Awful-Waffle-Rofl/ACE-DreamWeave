@@ -32,7 +32,7 @@ namespace ACE.Server.Tests
             @"\b(P_WorldEvent|WorldEventManager|WorldEventCombatCreditHook|WorldEventBossDamageHook|WorldEventObjectiveRules" +
             @"|WorldEventLootBank|WorldEventRewardCrate|WorldEventCacheHandler|WorldEventOrphanFilter" +
             @"|WorldEventSkyDrop\w*|WorldEventStyledIdle|WorldEventObjective|WorldEventDeathInProgress|WorldEventAdminService" +
-            @"|WorldEventHold\w*|SetWorldEventHoldTag" +
+            @"|WorldEventHold\w*|SetWorldEventHoldTag|WorldEventBattleDuel\w*" +
             @"|Property(?:Int|Int64|Bool|Float|String|DataId|InstanceId)\s*\.\s*WorldEvent\w*)\b");
 
         private static readonly string[] ExcludedDirs = { "WorldEvents", "Command", Path.Combine("Managers", "Market"), "bin", "obj" };
@@ -52,6 +52,9 @@ namespace ACE.Server.Tests
             ("WorldObjects/Creature_SkyDrop.cs", "*", -1, "the sky-drop Creature partial: the implementation WorldEventHooks forwards to"),
             ("WorldObjects/Creature_WorldEventNpc.cs", "*", -1, "the event-NPC Creature partial: the implementation WorldEventHooks forwards to"),
             ("WorldObjects/Creature_WorldEventHold.cs", "*", -1, "the World Events Hold Creature partial: the run tag and, from later slices, the implementation the Hold hooks forward to"),
+            ("WorldObjects/Creature_WorldEventBattleDuel.cs", "*", -1, "the World Events Battle duel Creature partial: the tag and the implementation the Battle hooks forward to"),
+            ("WorldObjects/Creature_WorldEventBattleArmyFirst.cs", "WorldEventBattleDuel", 5, "the opening preference reads the duel tag (its own and each target's) so a creature in the warlord duel is never touched or picked"),
+            ("WorldObjects/Creature_WorldEventBattleMarch.cs", "WorldEventBattleDuel", 1, "the march reads the duel tag (this creature's own and each target's) so it never marches or targets a creature in the warlord duel"),
             ("Program.cs", "WorldEventManager", 1, "log text \"Initializing WorldEventManager...\", not a call"),
             ("Managers/WorldManager.cs", "WorldEventManager", 1, "log text \"WorldEventManager.Tick() threw\", not a call"),
         };
@@ -170,6 +173,7 @@ namespace ACE.Server.Tests
             Assert.AreEqual(1, Hits("if (creature.WorldEventHold?.Kind == HoldUnitKind.Knight) x();").Count);
             Assert.AreEqual(1, Hits("var r = WorldEventHoldRules.FillLine(t, f, n, p, null, 1, 2);").Count);
             Assert.AreEqual(1, Hits("monster.SetWorldEventHoldTag(tag);").Count);
+            Assert.AreEqual(1, Hits("if (monster.WorldEventBattleDuel != null) x();").Count);
 
             // Negative controls: the hook itself, comments, and library types are not hits.
             Assert.AreEqual(0, Hits("ACE.Server.WorldEvents.WorldEventHooks.OnPlayerDied(this);").Count);

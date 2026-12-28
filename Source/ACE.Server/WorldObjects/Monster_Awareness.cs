@@ -35,6 +35,16 @@ namespace ACE.Server.WorldObjects
 
             MonsterState = State.Awake;
             IsAwake = true;
+
+            // Drift Tier level gate: a refused attacker (a player below the level, or a low owner's pet) woke this creature,
+            // and its AttackTarget write was a no-op. Skip the emotes and the friendly alert, which read the target, and let
+            // the next tick's FindNextTarget pick an eligible player or send it home. False for every ungated creature.
+            if (LevelGateWakesWithoutTarget())
+            {
+                NextFindTarget = 0;
+                return;
+            }
+
             //DoAttackStance();
             EmoteManager.OnWakeUp(AttackTarget as Creature);
             EmoteManager.OnNewEnemy(AttackTarget as Creature);
@@ -90,7 +100,19 @@ namespace ACE.Server.WorldObjects
             if ((Tolerance & PlayerCombatPet_RetaliateExclude) != 0)
                 return false;
 
+            // WaffleACE fork, Test Your Might Defense: a contest enemy cannot be taunted by anyone (player taunt, on-hit taunt, Tank pet pulse).
+            if (TymContestEnemy)
+                return false;
+
+            // Drift Tier level gate: a taunter the gate refuses never holds this creature. Writes nothing.
+            if (RefusesTarget(taunter))
+                return false;
+
             if (HasLiveTauntFromOther(taunter))
+                return false;
+
+            // WaffleACE fork, World Events Battle: a boss in its opening duel cannot be taunted off its rival.
+            if (ACE.Server.WorldEvents.WorldEventHooks.RefusesBattleDuelTaunt(this))
                 return false;
 
             var newExpiry = Timers.RunningTime + duration * GetMonsterEffectTauntHoldMultiplier();
@@ -253,6 +275,17 @@ namespace ACE.Server.WorldObjects
 
                 SetNextTargetTime();
 
+                // WaffleACE fork, World Events Battle: a boss in its opening duel goes for its rival and nothing else. ABOVE the
+                // Taunt block on purpose (a taunt must not pull it off) and after SetNextTargetTime (the hook pulls the next
+                // retarget up to the end of the duel). One field read for every creature with no duel.
+                if (ACE.Server.WorldEvents.WorldEventHooks.TrySelectBattleTarget(this))
+                    return true;
+
+                // WaffleACE fork, World Events Battle: a wave creature in its opening seconds goes for the other army when one is in
+                // range (falls through to ordinary targeting when none is). One double read for every creature that is not stamped.
+                if (ACE.Server.WorldEvents.WorldEventHooks.TrySelectBattleArmyFirstTarget(this))
+                    return true;
+
                 // Open World Threads (R11b/R13): an outdoor run creature also drops players past the circle and, when
                 // interior-spawned, anything out of direct line of sight. Same list back for every other creature.
                 var visibleTargets = FilterOutdoorPerimeterTargets(FilterTetheredTargets(GetAttackTargets()));
@@ -395,6 +428,11 @@ namespace ACE.Server.WorldObjects
                 if (P_OutdoorPerimeter != null && !visibleTargets.Contains(AttackTarget as Creature))
                     AttackTarget = BuildTargetDistance(visibleTargets)[0].Target;
 
+                // Drift Tier level gate: the same snap for a gated creature, whose filtered list excludes a refused
+                // LastDamager/TopDamager pick (DamageHistory is read directly) and whose Focused/None keeps the old target.
+                if (LevelGateNeedsSnap(visibleTargets))
+                    AttackTarget = BuildTargetDistance(visibleTargets)[0].Target;
+
                 if (AttackTarget != null && AttackTarget != prevAttackTarget)
                     EmoteManager.OnNewEnemy(AttackTarget);
 
@@ -421,6 +459,10 @@ namespace ACE.Server.WorldObjects
                 // WaffleACE fork, World Events Hold: a knight is only ever chosen by a seeker (TrySelectHoldTarget), never by
                 // an ordinary tactic, so the rest of the wave keeps going for the players.
                 if (ACE.Server.WorldEvents.WorldEventHooks.IsHoldKnight(creature)) continue;
+
+                // Drift Tier level gate: a player below this creature's MinPlayerTargetLevel, or a low owner's pet, is never a
+                // candidate, so every tactic, the boss pick and the taunt hold choose among eligible targets only.
+                if (RefusesTarget(creature)) continue;
 
                 // ensure within 'detection radius' ?
                 var chaseDistSq = creature == AttackTarget ? MaxChaseRangeSq : VisualAwarenessRangeSq;
@@ -570,6 +612,10 @@ namespace ACE.Server.WorldObjects
                 if (Tolerance.HasFlag(Tolerance.Monster) && (creature is Player || creature is CombatPet))
                     continue;
 
+                // Drift Tier level gate: an ineligible nearest player must not hide a farther eligible one from this scan.
+                if (RefusesTarget(creature))
+                    continue;
+
                 //var distSq = Location.SquaredDistanceTo(creature.Location);
                 var distSq = PhysicsObj.get_distance_sq_to_object(creature.PhysicsObj, true);
                 if (distSq < closestDistSq)
@@ -652,6 +698,19 @@ namespace ACE.Server.WorldObjects
         /// </summary>
         private Dictionary<uint, DateTime> Alerted;
 
+        /// <summary>
+        /// Whether <see cref="AlertFriendly"/> may wake <paramref name="nearby"/>: an idle, attackable (or tactic-driven) creature that
+        /// tolerates alerts. Never a player: a player's CreatureType is Human and it starts out not awake, so a waking Human monster
+        /// used to "alert" the players around it, writing their AttackTarget and, for a society member, a retaliate target.
+        /// </summary>
+        internal static bool CanBeAlerted(Creature nearby)
+        {
+            if (nearby == null || nearby is Player || nearby.IsAwake || !nearby.Attackable && nearby.TargetingTactic == TargetingTactic.None)
+                return false;
+
+            return (nearby.Tolerance & AlertExclude) == 0;
+        }
+
         public void AlertFriendly()
         {
             // if current attacker has already alerted this monster recently,
@@ -673,10 +732,7 @@ namespace ACE.Server.WorldObjects
             foreach (var obj in visibleObjs)
             {
                 var nearbyCreature = obj.WeenieObj.WorldObject as Creature;
-                if (nearbyCreature == null || nearbyCreature.IsAwake || !nearbyCreature.Attackable && nearbyCreature.TargetingTactic == TargetingTactic.None)
-                    continue;
-
-                if ((nearbyCreature.Tolerance & AlertExclude) != 0)
+                if (!CanBeAlerted(nearbyCreature))
                     continue;
 
                 if (CreatureType != null && CreatureType == nearbyCreature.CreatureType ||
@@ -710,6 +766,14 @@ namespace ACE.Server.WorldObjects
 
                     // WaffleACE fork, World Events Hold: an alerted seeker goes for its knight, not the alert's target.
                     if (ACE.Server.WorldEvents.WorldEventHooks.KeepsHoldSeekerLock(nearbyCreature, this))
+                        continue;
+
+                    // WaffleACE fork, World Events Battle: a boss in its opening duel is not recruited by the alert.
+                    if (ACE.Server.WorldEvents.WorldEventHooks.KeepsBattleDuelLock(nearbyCreature, this))
+                        continue;
+
+                    // WaffleACE fork, World Events Battle: an army creature in its opening seconds is not recruited off the other army.
+                    if (ACE.Server.WorldEvents.WorldEventHooks.KeepsBattleArmyFirstLock(nearbyCreature, AttackTarget))
                         continue;
 
                     nearbyCreature.AttackTarget = AttackTarget;

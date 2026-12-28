@@ -38,6 +38,14 @@ namespace ACE.Server.Managers.Market.Suit
         /// </summary>
         public uint? HolderGuid { get; init; }
 
+        /// <summary>
+        /// "pack" items only: true when the item sits in a side pack (a container carried in the main pack), false when it
+        /// sits in the main pack itself. Null (omitted) for a vault, ledger, class or equipped line. The suit builder's
+        /// "Include side packs" box reads it; a client or server that predates the field treats a pack row without it as
+        /// main pack.
+        /// </summary>
+        public bool? InSidePack { get; init; }
+
         /// <summary>True when PropertyInt.Attuned is >= 1 (the item cannot be traded); null (omitted) otherwise.</summary>
         public bool? Attuned { get; init; }
 

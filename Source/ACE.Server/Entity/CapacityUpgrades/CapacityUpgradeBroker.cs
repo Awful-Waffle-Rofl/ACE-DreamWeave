@@ -130,6 +130,9 @@ namespace ACE.Server.Entity.CapacityUpgrades
             public string CapNoun;
         }
 
+        /// <summary>The cap contributed by everything except this account's upgrades, for a kind. Test seam over the private spec.</summary>
+        internal static int OtherCapFor(CapacityUpgradeKind kind, uint accountId) => GetSpec(kind).OtherCap(accountId);
+
         private static KindSpec GetSpec(CapacityUpgradeKind kind)
         {
             switch (kind)
@@ -142,8 +145,19 @@ namespace ACE.Server.Entity.CapacityUpgrades
                         PerUpgradeAmount = CapacityUpgradePricing.MuleEntriesPerUpgrade,
                         Enabled = () => PropertyManager.GetBool("mule_upgrade_enabled").Item,
                         MaxCount = () => PropertyManager.GetLong("mule_upgrade_max_count").Item,
-                        OtherCap = accountId => AccountVaultStore.BaseEntryCap
-                            + CustomAugBroker.AccountAugCount(accountId, PropertyInt.AugmentationMuleSpace) * CustomAugBroker.MuleSpaceEntriesPerAug,
+                        // Everything AccountVaultStore.EffectiveEntryCap adds except the upgrades themselves, so the quote
+                        // and the enforced cap agree. The quest stamp milestone term is read live here and from the store's
+                        // cache there; they agree once the store has been refreshed, which RefreshCaps below does after a purchase.
+                        // Summed in long and clamped, as AccountVaultStore.EffectiveEntryCap does.
+                        OtherCap = accountId =>
+                        {
+                            var sum = (long)AccountVaultStore.BaseEntryCap
+                                + (long)CustomAugBroker.AccountAugCount(accountId, PropertyInt.AugmentationMuleSpace) * CustomAugBroker.MuleSpaceEntriesPerAug
+                                + QuestStampMilestones.ActiveAccountTotals(accountId).Mule
+                                + MuleLevelCapacity.VaultEntries(MuleLevelStore.AccountMaxLevel(accountId));
+
+                            return sum > int.MaxValue ? int.MaxValue : (int)sum;
+                        },
                         RefreshCaps = AccountVaultManager.RefreshCapacityBonuses,
                         CapNoun = "entries",
                     };
@@ -156,7 +170,8 @@ namespace ACE.Server.Entity.CapacityUpgrades
                         PerUpgradeAmount = CapacityUpgradePricing.ListingsPerUpgrade,
                         Enabled = () => PropertyManager.GetBool("market_upgrade_enabled").Item,
                         MaxCount = () => PropertyManager.GetLong("market_upgrade_max_count").Item,
-                        OtherCap = accountId => (int)Math.Max(1, PropertyManager.GetLong("market_max_listings_per_account").Item),
+                        // The same base MarketManager.EffectiveListingCap enforces, quest stamp milestone term included.
+                        OtherCap = accountId => (int)Math.Min(int.MaxValue, MarketManager.BaseListingCap(accountId)),
                         // MarketManager.EffectiveListingCap reads AccountCapacityUpgradeManager directly
                         // (never its own cache), so there is nothing here to invalidate.
                         RefreshCaps = _ => { },

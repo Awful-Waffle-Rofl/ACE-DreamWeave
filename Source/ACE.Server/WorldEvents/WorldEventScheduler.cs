@@ -6,6 +6,7 @@ using System.Linq;
 using log4net;
 
 using ACE.Server.Managers;
+using ACE.Server.TestYourMight;
 using ACE.Server.WorldEvents.Defs;
 
 namespace ACE.Server.WorldEvents
@@ -454,7 +455,8 @@ namespace ACE.Server.WorldEvents
                     ? (WorldEventSchedulerStart.Refused, 0u, "the start returned no event")
                     : (WorldEventSchedulerStart.Started, runId, null);
 
-            return refusal == WorldEventStartRefusal.AlreadyRunning
+            // A Test Your Might contest is a wait as well: its hard cap keeps the wait short, and the occurrence is not burned.
+            return refusal == WorldEventStartRefusal.AlreadyRunning || refusal == WorldEventStartRefusal.ContestRunning
                 ? (WorldEventSchedulerStart.Busy, runningRunId, error)
                 : (WorldEventSchedulerStart.Refused, 0u, error);
         }
@@ -496,7 +498,7 @@ namespace ACE.Server.WorldEvents
                 EventRunning = () =>
                 {
                     var current = WorldEventManager.Current;
-                    return current != null && current.State != WorldEventState.Done;
+                    return (current != null && current.State != WorldEventState.Done) || TestYourMightManager.ContestRunning;
                 },
                 Anchors = () => WorldEventManager.Store?.Anchors.Values.OrderBy(a => a.Id, StringComparer.Ordinal).ToList(),
                 BuildRequest = anchor =>

@@ -588,7 +588,7 @@ public static class GauntletCacheHandler
     internal static (uint AccountId, string Ip, string Household) Identify(Player player)
     {
         var session = player?.Session;
-        return (session?.AccountId ?? 0, session?.EndPointC2S?.Address?.ToString(), IpLimitManager.HouseholdKey(session));
+        return (session?.AccountId ?? 0, session?.ClientAddress?.ToString(), IpLimitManager.HouseholdKey(session));
     }
 
     /// <summary>

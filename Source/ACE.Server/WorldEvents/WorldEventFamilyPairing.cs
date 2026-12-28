@@ -23,6 +23,10 @@ namespace ACE.Server.WorldEvents
     /// <see cref="FloorLevelSource"/> (a test seam over one server property), so the whole ordering and
     /// degrade ladder is unit-testable under TECH-DESIGN D6.
     ///
+    /// Since 2026-12-20 (owner ruling: the crowd level does not drive monster selection) the pick itself has no band and no
+    /// nearest-band fall-through, so the rationale above no longer describes the draw: every member of a role is drawable at any
+    /// audience and the level only scales the drawn monster. The floor rule stays as a content filter on a random pair.
+    ///
     /// An EXPLICIT "--family" never comes here at all: an admin naming a family (or two) is trusted, and
     /// the composer skips the constraint check entirely.
     /// </summary>
@@ -127,6 +131,9 @@ namespace ACE.Server.WorldEvents
         ///   Unconstrained  - every ordered pair of distinct families;
         ///   Single         - fewer than two eligible families, so one "pair" of (a, null), or nothing.
         ///
+        /// A family the caller reports as manual-only (<paramref name="isManualOnly"/>, FamilyDef.ManualOnly) is never eligible, so an
+        /// admin-only family cannot turn up as either half of a random pair.
+        ///
         /// A family is eligible when the catalog lists at least one member for it (which is what
         /// WorldEventComposer.TryResolveFamily requires) AND its profile has at least one non-boss member -
         /// a family made up entirely of named bosses can never fill a wave or a champion slot, so pairing it
@@ -134,7 +141,7 @@ namespace ACE.Server.WorldEvents
         /// would also qualify as the low-level half of every pair for free.
         /// </summary>
         public static List<(string a, string b)> CandidatePairs(WorldEventCatalog catalog, int floorLevel,
-            out PairTier tier)
+            out PairTier tier, Func<string, bool> isManualOnly = null)
         {
             var pairs = new List<(string a, string b)>();
 
@@ -146,6 +153,7 @@ namespace ACE.Server.WorldEvents
                     .Where(kv => kv.Value != null && kv.Value.Count > 0)
                     .Select(kv => kv.Key)
                     .Where(id => catalog.Profile(id).MemberCount > 0)
+                    .Where(id => isManualOnly == null || !isManualOnly(id))
                     .OrderBy(id => id, StringComparer.Ordinal)
                     .ToList();
             }
@@ -199,6 +207,46 @@ namespace ACE.Server.WorldEvents
 
             tier = PairTier.Unconstrained;
             return unconstrained;
+        }
+
+        /// <summary>The refusal a random Battle gets when the catalog cannot field two armies that both reach the floor. ASCII.</summary>
+        public static string BattleNoPairError(int floorLevel) =>
+            $"random composition: a Battle needs two families that both have a member at or below level {floorLevel}; the catalog has no such pair (pin --family a,b to start one)";
+
+        /// <summary>
+        /// Every ordered (a, b) pair a random BATTLE may draw (pure): both families are eligible (listed with at least one non-boss
+        /// member) AND both reach <paramref name="floorLevel"/>, because each army has to be able to field creatures a low-level
+        /// crowd can fight. There is no degrade ladder: a Battle with an army the crowd cannot touch is not worth starting, so
+        /// an empty list is the answer when no such pair exists (the caller refuses). A pinned --family a,b never comes here.
+        /// Enumerated in ordinal id order, A outer and B inner, like <see cref="CandidatePairs"/>.
+        ///
+        /// Each side must also be a different KIN: a pair whose <paramref name="kinOf"/> values match (a kind and its own variant,
+        /// lugian and gotrok_lugian) is skipped. A null <paramref name="kinOf"/> is the identity, so the method stays pure and
+        /// existing callers keep the id-only rule. <see cref="CandidatePairs"/> (ordinary two-family runs) is unaffected.
+        /// </summary>
+        public static List<(string a, string b)> CandidateBattlePairs(WorldEventCatalog catalog, int floorLevel, Func<string, string> kinOf = null,
+            Func<string, bool> isManualOnly = null)
+        {
+            var pairs = new List<(string a, string b)>();
+
+            if (catalog == null)
+                return pairs;
+
+            var ids = catalog.Families
+                .Where(kv => kv.Value != null && kv.Value.Count > 0)
+                .Select(kv => kv.Key)
+                .Where(id => catalog.Profile(id).MemberCount > 0 && catalog.Profile(id).MinLevel <= floorLevel)
+                .Where(id => isManualOnly == null || !isManualOnly(id))
+                .OrderBy(id => id, StringComparer.Ordinal)
+                .ToList();
+
+            foreach (var a in ids)
+                foreach (var b in ids)
+                    if (!string.Equals(a, b, StringComparison.Ordinal)
+                        && !string.Equals(kinOf?.Invoke(a) ?? a, kinOf?.Invoke(b) ?? b, StringComparison.Ordinal))
+                        pairs.Add((a, b));
+
+            return pairs;
         }
     }
 }

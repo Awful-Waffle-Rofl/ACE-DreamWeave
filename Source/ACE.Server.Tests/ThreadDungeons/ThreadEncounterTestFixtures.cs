@@ -118,7 +118,7 @@ namespace ACE.Server.Tests.ThreadDungeons
             var p = t.Placement ?? new ThreadEncounterPlacementDef();
             var inv = System.Globalization.CultureInfo.InvariantCulture;
             return "{" +
-                   $"\"id\":\"{t.Id}\",\"kind\":\"{t.Kind}\",\"enabled\":{(t.Enabled ? "true" : "false")},\"weight\":{t.Weight.ToString(inv)}," +
+                   $"\"id\":\"{t.Id}\",\"kind\":\"{t.Kind}\",\"enabled\":{(t.Enabled ? "true" : "false")},{(t.Taut ? "\"taut\":true," : "")}\"weight\":{t.Weight.ToString(inv)}," +
                    "\"placement\":{" +
                    $"\"minClearance\":{p.MinClearance.ToString(inv)},\"minEntryWalk\":{p.MinEntryWalk.ToString(inv)},\"minBossDist\":{p.MinBossDist.ToString(inv)},\"minSpacing\":{p.MinSpacing.ToString(inv)}" +
                    (p.MinDepth.HasValue ? $",\"minDepth\":{p.MinDepth.Value}" : "") +

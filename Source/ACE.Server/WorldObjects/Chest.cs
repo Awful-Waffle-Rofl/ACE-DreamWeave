@@ -59,9 +59,10 @@ namespace ACE.Server.WorldObjects
         public virtual double Default_ChestResetInterval => 120;
 
         /// <summary>
-        /// Threads (WaffleACE): the guid of the one player allowed to open this chest, or null for every
-        /// chest in the game that is not a Thread boss cache - which is all of them except the ones
-        /// ThreadDungeonRewardSpawner spawns. Purely in-memory and NEVER persisted, exactly like
+        /// The guid of the one player allowed to open this chest, or null for every chest that has no owner. Set by three
+        /// users: Thread boss caches (ThreadDungeonRewardSpawner), ML digsite reward chests (MlDigsiteRewards) and the
+        /// Skeleton Vault, which stamps its unlocker while it holds their hoard and clears the stamp in Reset
+        /// (ClearVaultOwner). Threads (WaffleACE): a boss cache is spawned by ThreadDungeonRewardSpawner. Purely in-memory and NEVER persisted, exactly like
         /// Creature.P_DungeonRun: a boss cache lives and dies inside one ephemeral instance, which is what
         /// keeps it out of the shard entirely. Landblock.SaveDB returns on `if (IsEphemeral)`
         /// (Landblock.cs:1863-1868) BEFORE it iterates worldObjects, so no object inside a Thread copy is
@@ -244,6 +245,25 @@ namespace ACE.Server.WorldObjects
             UseLockTimestamp = null;
         }
 
+        /// <summary>
+        /// Arms the normal reset ChestResetInterval seconds from now without the chest being opened (the Skeleton Vault, which
+        /// unlocks with its hoard inside). Sets ResetMessagePending so Open does not schedule a second one.
+        /// </summary>
+        public void ArmResetTimer()
+        {
+            if (ResetMessagePending || double.IsPositiveInfinity(ChestResetInterval))
+                return;
+
+            var resetTimestamp = ResetTimestamp;
+
+            var actionChain = new ActionChain();
+            actionChain.AddDelaySeconds(ChestResetInterval);
+            actionChain.AddAction(this, () => Reset(resetTimestamp));
+            actionChain.EnqueueChain();
+
+            ResetMessagePending = true;
+        }
+
         public override void Close(Player player)
         {
             Close(player);
@@ -272,6 +292,13 @@ namespace ACE.Server.WorldObjects
             }
         }
 
+        /// <summary>Drops the owner-only stamp on the Skeleton Vault; every other chest keeps its stamp.</summary>
+        internal void ClearVaultOwner()
+        {
+            if (SkeletonVault.IsVault(this))
+                P_DungeonCacheOwnerGuid = null;
+        }
+
         public void Reset(double? resetTimestamp)
         {
             if (resetTimestamp != ResetTimestamp)
@@ -296,6 +323,9 @@ namespace ACE.Server.WorldObjects
             }
 
             ClearUnmanagedInventory();
+
+            // The Skeleton Vault is owner-only only while it holds an unlocker's hoard; Thread caches and digsite chests keep theirs.
+            ClearVaultOwner();
 
             if (IsGenerator)
             {

@@ -23,7 +23,7 @@ namespace ACE.Server.Tests
     {
         // ---- fixture: two sources (one multi-goal, one single-goal), two families, one unbound boss ----
 
-        private const string RandomSources = @"{ ""sources"": [ {
+        internal const string RandomSources = @"{ ""sources"": [ {
             ""id"": ""element_portal_fire"", ""displayName"": ""Fire Portal"", ""geometry"": ""disc"",
             ""geometryRadius"": 10.0, ""geometryPoints"": 4, ""waveIntervalSeconds"": 40.0,
             ""maxAlive"": 20, ""waveCount"": { ""base"": 3, ""perParticipant"": 1.5, ""cap"": 16 },
@@ -46,7 +46,7 @@ namespace ACE.Server.Tests
             @"{ ""families"": [ { ""id"": ""emberwrought"", ""displayName"": ""the Emberwrought"" }, " +
             @"{ ""id"": ""frostbound"", ""displayName"": ""the Frostbound"" } ] }";
 
-        private const string RandomGoals = @"{ ""goals"": [
+        internal const string RandomGoals = @"{ ""goals"": [
             { ""id"": ""kill_count"", ""displayName"": ""Kill Count"", ""type"": ""KillCount"",
               ""count"": { ""base"": 20, ""perParticipant"": 6, ""cap"": 150 }, ""holdSeconds"": 0,
               ""mvpRule"": ""mostKills"", ""progressTemplate"": ""{killed} of {target} slain."" },
@@ -57,12 +57,12 @@ namespace ACE.Server.Tests
               ""holdSeconds"": 0, ""mvpRule"": ""killingBlowAndTopDamage"",
               ""progressTemplate"": ""The champion still stands."" } ] }";
 
-        private const string RandomRewards = @"{ ""rewards"": [ {
+        internal const string RandomRewards = @"{ ""rewards"": [ {
             ""id"": ""standard"", ""displayName"": ""Hammer Crate"",
             ""successCrateWcid"": 1002600, ""consolationCrateWcid"": 1002601, ""cacheWcid"": 1002602,
             ""participantsPerCache"": 8, ""claimWindowSeconds"": 300 } ] }";
 
-        private const string RandomBosses =
+        internal const string RandomBosses =
             @"{ ""bosses"": [ { ""id"": ""ember_boss"", ""displayName"": ""Ember Boss"", ""wcid"": 1002619 } ] }";
 
         private static WorldEventAxisStore RandomStore()
@@ -71,7 +71,7 @@ namespace ACE.Server.Tests
                 null, RandomBosses);
         }
 
-        private static Weenie FamilyMemberWeenie(uint wcid, string family, int level = 20, bool caster = false)
+        internal static Weenie FamilyMemberWeenie(uint wcid, string family, int level = 20, bool caster = false)
         {
             var weenie = new Weenie
             {
@@ -140,7 +140,7 @@ namespace ACE.Server.Tests
             return WorldEventAxisStore.Parse(RandomSources, families, RandomGoals, RandomRewards, null, RandomBosses);
         }
 
-        private static WorldEventRequest RandomRequest(string sourceId = null, string goalId = null,
+        internal static WorldEventRequest RandomRequest(string sourceId = null, string goalId = null,
             string familyId = null, string bossId = null)
         {
             return new WorldEventRequest
@@ -637,6 +637,22 @@ namespace ACE.Server.Tests
 
         /// <summary>Rolls <paramref name="rolls"/> seeded random compositions against the shipped axes with Hold seeded as given.</summary>
         private static List<(string sourceId, string goalId)> RollReal(bool holdEnabled, int rolls, IReadOnlyList<string> allowed = null)
+        {
+            // A roll sequence is a pure function of (hold, rolls, allowed): the rng seed is the constant FrequencySeed, the shipped axes are
+            // read-only files, and HoldEnabledReader is overridden for the whole sequence so no PropertyManager key is read. Several tests
+            // roll the identical 8000-roll sequence, so it is computed once per class; each caller gets its own copy of the list.
+            var key = (holdEnabled, rolls, allowed == null ? null : string.Join("|", allowed));
+
+            if (!RollCache.TryGetValue(key, out var cached))
+                RollCache[key] = cached = RollRealUncached(holdEnabled, rolls, allowed);
+
+            return new List<(string sourceId, string goalId)>(cached);
+        }
+
+        // Unlocked on purpose: assumes serial test execution (test.runsettings MaxCpuCount=1, assembly-level DoNotParallelize).
+        private static readonly Dictionary<(bool Hold, int Rolls, string Allowed), List<(string sourceId, string goalId)>> RollCache = new();
+
+        private static List<(string sourceId, string goalId)> RollRealUncached(bool holdEnabled, int rolls, IReadOnlyList<string> allowed)
         {
             var store = RealAxesStore();
             var family = store.Families.Keys.OrderBy(k => k, StringComparer.Ordinal).First();

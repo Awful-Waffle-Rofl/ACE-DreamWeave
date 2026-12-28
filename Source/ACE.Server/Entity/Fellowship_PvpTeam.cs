@@ -40,7 +40,7 @@ namespace ACE.Server.Entity
             if (leader == null || leader.Fellowship != null)
                 return null;
 
-            var fellowship = new Fellowship(leader, name, false)
+            var fellowship = new Fellowship(leader, name, false, open: false)
             {
                 PvpTeamMatchId = matchId
             };
@@ -158,15 +158,15 @@ namespace ACE.Server.Entity
 
         /// <summary>
         /// The restore's re-formed premade: an ordinary fellowship (not a team fellowship) led by <paramref name="leader"/>
-        /// under its old name and XP-share flag, built the way FellowshipCreate builds one but without its gate (a system
+        /// under its old name, XP-share flag and openness, built the way FellowshipCreate builds one but without its gate (a system
         /// path: the leader still holds their battleground binding while the release runs).
         /// </summary>
-        public static Fellowship CreateRestored(Player leader, string name, bool shareXP)
+        public static Fellowship CreateRestored(Player leader, string name, bool shareXP, bool open)
         {
             if (leader == null || leader.Fellowship != null)
                 return null;
 
-            var fellowship = new Fellowship(leader, name, shareXP);
+            var fellowship = new Fellowship(leader, name, shareXP, open);
 
             leader.Fellowship = fellowship;
             leader.Session?.Network.EnqueueSend(new GameEventFellowshipFullUpdate(leader.Session));

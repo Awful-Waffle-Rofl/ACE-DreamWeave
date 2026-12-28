@@ -35,7 +35,7 @@ namespace ACE.Server.Network.Handlers
             // already has one is dropped here, before it can parse or start another DB/bcrypt Task.
             if (!session.TryBeginLoginRequest())
             {
-                packetLog.DebugFormat("Ignoring repeat LoginRequest from {0}: this session already has one.", session.EndPointC2S);
+                packetLog.DebugFormat("Ignoring repeat LoginRequest from {0}: this session already has one.", SppSessionGate.Describe(session.EndPointC2S, session.ProxyHeaderC2S));
                 return;
             }
 
@@ -55,7 +55,7 @@ namespace ACE.Server.Network.Handlers
             }
             catch (Exception ex)
             {
-                log.ErrorFormat("Received LoginRequest from {0} that threw an exception.", session.EndPointC2S);
+                log.ErrorFormat("Received LoginRequest from {0} that threw an exception.", SppSessionGate.Describe(session.EndPointC2S, session.ProxyHeaderC2S));
                 log.Error(ex);
 
                 // A malformed LoginRequest (for example a string length past the end of the packet) must
@@ -74,7 +74,7 @@ namespace ACE.Server.Network.Handlers
             {
                 // The account lookup and auto-create used to run outside any try, so a DB fault there
                 // ended the Task silently and left the session un-terminated.
-                log.Error($"Error in DoLogin for {loginRequest.Account} from {session.EndPointC2S}.", ex);
+                log.Error($"Error in DoLogin for {loginRequest.Account} from {SppSessionGate.Describe(session.EndPointC2S, session.ProxyHeaderC2S)}.", ex);
                 session.Terminate(SessionTerminationReason.AccountSelectCallbackException);
             }
         }
@@ -107,7 +107,7 @@ namespace ACE.Server.Network.Handlers
                             log.Warn($"Automatically setting account AccessLevel to Admin for account \"{loginRequest.Account}\" because there are no admin accounts in the current database.");
                         }
 
-                        account = DatabaseManager.Authentication.CreateAccount(loginRequest.Account.ToLower(), loginRequest.Password, accessLevel, session.EndPointC2S.Address);
+                        account = DatabaseManager.Authentication.CreateAccount(loginRequest.Account.ToLower(), loginRequest.Password, accessLevel, session.ClientAddress);
                     }
                 }
             }
@@ -253,7 +253,7 @@ namespace ACE.Server.Network.Handlers
                 }
             }
 
-            account.UpdateLastLogin(session.EndPointC2S.Address);
+            account.UpdateLastLogin(session.ClientAddress);
 
             session.SetAccount(account.AccountId, account.AccountName, (AccessLevel)account.AccessLevel);
             session.State = SessionState.AuthConnectResponse;

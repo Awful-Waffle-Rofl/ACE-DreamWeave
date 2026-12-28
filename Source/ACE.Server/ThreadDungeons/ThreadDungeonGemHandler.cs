@@ -192,6 +192,33 @@ namespace ACE.Server.ThreadDungeons
         internal static bool GroupShareWaits(ThreadDungeonRun run, uint memberGuid)
             => run != null && (run.HasUnclaimedLootFor(memberGuid) || ThreadLootPool.AnyCacheHoldsItemsFor(run, memberGuid));
 
+        /// <summary>The line on the free re-entry a walk-out during a World Event shelter earned.</summary>
+        public const string ShelterReturnMessage = "You step back into the Thread. You left it for the World Event, so this return costs you nothing.";
+
+        /// <summary>Which one-shot free re-entry credit a gem use claimed (see <see cref="ClaimReentryCredit"/>).</summary>
+        internal enum ReentryCredit
+        {
+            None,
+            Unravel,
+            Shelter,
+        }
+
+        /// <summary>
+        /// Claims at most one free re-entry credit for a re-entry that is being admitted. A key's free first entry or a cleared return is
+        /// already free and leaves every credit unspent; otherwise the Unraveling credit goes first, then the walk-out-during-shelter
+        /// credit. Consumes the credit it names, so it is called once, after admission.
+        /// </summary>
+        internal static ReentryCredit ClaimReentryCredit(ThreadDungeonRun run, uint memberGuid, bool keyFree, bool clearedReturn)
+        {
+            if (run == null || keyFree || clearedReturn)
+                return ReentryCredit.None;
+
+            if (run.TryConsumeUnravelReentry(memberGuid))
+                return ReentryCredit.Unravel;
+
+            return run.TryConsumeShelterReentry(memberGuid) ? ReentryCredit.Shelter : ReentryCredit.None;
+        }
+
         /// <summary>The line on the free re-entry a lethal Unraveling death earned (Open World Threads R18).</summary>
         public const string UnravelReturnMessage = "The Thread gathers you back in. This return costs you nothing.";
 
@@ -354,8 +381,11 @@ namespace ACE.Server.ThreadDungeons
             // would be refused before the credit could ever be spent. The credit is only READ here; it is consumed after admission.
             var unravelCredit = run != null && run.HasUnravelReentry(player.Guid.Full);
 
+            // A member who walked out while a World Event shelter covered the run is owed one free return too (the Knot's SparedHold).
+            var shelterCredit = run != null && run.HasShelterReentry(player.Guid.Full);
+
             var decision = DungeonGemRules.Decide(spec, player.Guid.Full, gem.Structure ?? 0, runIsLive, ThreadDungeonManager.IsEnabled, player.Level ?? 0, minPlayerLevel, out var reason,
-                freeEntry: (isKey && !run.MemberEntered(player.Guid.Full)) || clearedReturn || unravelCredit);
+                freeEntry: (isKey && !run.MemberEntered(player.Guid.Full)) || clearedReturn || unravelCredit || shelterCredit);
 
             switch (decision)
             {
@@ -415,8 +445,9 @@ namespace ACE.Server.ThreadDungeons
                     // clearedReturn argument, and the line stays ClearedReturnMessage.
                     var keyFree = isKey && !clearedReturn && run.TryClaimFreeKeyEntry(player.Guid.Full);
                     // Open World Threads R18: a lethal-Unraveling death earned one free re-entry (never consumed by a cleared return, which is already free).
-                    var unravelFree = !keyFree && !clearedReturn && run.TryConsumeUnravelReentry(player.Guid.Full);
-                    var charge = DungeonGemRules.DecideEntryCharge(keyFree || unravelFree, gem.Structure ?? 0, clearedReturn);
+                    // A walk-out during a World Event shelter earned one too, taken only when no Unraveling credit was.
+                    var credit = DungeonGemRules.ClaimReentryCredit(run, player.Guid.Full, keyFree, clearedReturn);
+                    var charge = DungeonGemRules.DecideEntryCharge(keyFree || credit != DungeonGemRules.ReentryCredit.None, gem.Structure ?? 0, clearedReturn);
                     if (charge == DungeonGemRules.EntryCharge.NoEntries)
                     {
                         Say(player, DungeonGemRules.NoEntriesReason);
@@ -427,7 +458,9 @@ namespace ACE.Server.ThreadDungeons
                         player.UpdateProperty(gem, PropertyInt.Structure, DungeonGemRules.EntriesAfterUse(gem.Structure ?? 0));
                     player.UpdateProperty(gem, PropertyString.LongDesc, ComposeLongDesc(spec, run.Dungeon.Name, gem.Structure ?? 0, gem.MaxStructure ?? 0, run.IsGroup));
                     player.EnqueueBroadcast(new GameMessageUpdateObject(gem));
-                    Teleport(player, run, unravelFree ? DungeonGemRules.UnravelReturnMessage : DungeonGemRules.EntryMessage(charge, gem.Name, run.Dungeon.Name, gem.Structure ?? 0, clearedReturn));
+                    Teleport(player, run, credit == DungeonGemRules.ReentryCredit.Unravel ? DungeonGemRules.UnravelReturnMessage
+                        : credit == DungeonGemRules.ReentryCredit.Shelter ? DungeonGemRules.ShelterReturnMessage
+                        : DungeonGemRules.EntryMessage(charge, gem.Name, run.Dungeon.Name, gem.Structure ?? 0, clearedReturn));
                     return true;
 
                 case GemUseDecision.StartRun:
@@ -534,12 +567,75 @@ namespace ACE.Server.ThreadDungeons
         /// <summary>The start tail shared by solo and group starts: bind the owner's gem to the run, then teleport the owner in.</summary>
         private static void BindOwnerGemAndEnter(Gem gem, Player player, DungeonGemSpec spec, Defs.DungeonEntryDef dungeon, ThreadDungeonRun run)
         {
-            var bound = spec.WithBinding(run.Instance, player.Guid.Full);
+            // Encounter Lures: a Lure TryStart refused comes back as an item HERE, in the tail that runs only after
+            // TryStart returned true, and the bound spec drops lure= so it can never come back twice. A full pack (or an
+            // item that cannot be created) refunds its price to the bank at once (never a ground drop).
+            var bound = ApplyLureReturn(spec.WithBinding(run.Instance, player.Guid.Full), run,
+                (wcid, line) => ThreadLureReturn.Deliver(player, wcid, line, null), line => Say(player, line));
             player.UpdateProperty(gem, PropertyString.DungeonGemSpec, bound.Serialize());
             player.UpdateProperty(gem, PropertyString.LongDesc, ComposeLongDesc(bound, dungeon.Name, gem.Structure ?? 0, gem.MaxStructure ?? 0, run.IsGroup));
             player.EnqueueBroadcast(new GameMessageUpdateObject(gem));
 
             Teleport(player, run, DungeonGemRules.FirstEntryMessage(gem.Name, dungeon.Name, gem.Structure ?? 0));
+        }
+
+        /// <summary>
+        /// Encounter Lures: when TryStart refused the gem's Lure (<see cref="ThreadDungeonRun.LureReturned"/>), delivers its
+        /// item once through <paramref name="deliver"/> (wcid, the returned line, told only once the pack took it) and
+        /// returns <paramref name="bound"/> without lure=, so it can never be returned twice: lure= is cleared whatever
+        /// happens, because a bound gem crumbles once its run is gone. When the pack refuses the item, the item cannot be
+        /// created, or the delivery throws, the Lure's price is credited at once to the creator's banked Promissory Notes
+        /// (ThreadLureRefund, once per run) and <paramref name="tell"/> says <see cref="ThreadEncounterLure.RefundedToBankLine"/>.
+        /// An honoured or absent Lure leaves the spec as it was.
+        /// </summary>
+        internal static DungeonGemSpec ApplyLureReturn(DungeonGemSpec bound, ThreadDungeonRun run, Func<uint, string, LureDeliveryResult> deliver, Action<string> tell)
+        {
+            var returned = run?.LureReturned;
+
+            if (bound == null || returned == null || bound.Lure == null)
+                return bound;
+
+            var who = $"{run.OwnerName} (0x{run.OwnerGuid:X8})";
+            LureDeliveryResult result;
+
+            try
+            {
+                result = deliver == null ? LureDeliveryResult.PackRefused : deliver(returned.Wcid, run.LureReturnLine);
+            }
+            catch (Exception ex)
+            {
+                log.Error($"[DYNDUNGEON] {run} Lure {returned.Format()} return threw; refunding to the bank instead", ex);
+                result = LureDeliveryResult.PackRefused;
+            }
+
+            if (result == LureDeliveryResult.Delivered)
+            {
+                log.Info($"[DYNDUNGEON] {run} Lure {returned.Format()} returned to {who}: {run.LureRecord?.Why}");
+                return bound.WithLure(null);
+            }
+
+            var why = result == LureDeliveryResult.NotCreated ? "item not created at start" : "pack full at start";
+            var notes = ThreadLureRefund.Refund(run, returned, "refunded to bank: " + why);
+
+            if (notes != null)
+            {
+                log.Warn($"[DYNDUNGEON] {run} Lure {returned.Format()}: {why} for {who}; {notes} Promissory Notes refunded to the bank");
+                TellSafe(tell, run, string.Format(ThreadEncounterLure.RefundedToBankLine, notes.Value));
+            }
+
+            return bound.WithLure(null);
+        }
+
+        private static void TellSafe(Action<string> tell, ThreadDungeonRun run, string line)
+        {
+            try
+            {
+                tell?.Invoke(line);
+            }
+            catch (Exception ex)
+            {
+                log.Error($"[DYNDUNGEON] {run} Lure line threw", ex);
+            }
         }
 
         /// <summary>
@@ -795,7 +891,9 @@ namespace ACE.Server.ThreadDungeons
                 if (member.IsOwner)
                     continue;
 
-                GrantKey(run, player.Guid.Full, player.Name, member.Guid, member.Name, spec.WithBinding(run.Instance, member.Guid), entries, maxEntries, dungeon.Name);
+                // A returned Lure never rides on a member key (the creator's Lure governs; once returned it is gone).
+                var keySpec = run.LureReturned != null ? spec.WithLure(null) : spec;
+                GrantKey(run, player.Guid.Full, player.Name, member.Guid, member.Name, keySpec.WithBinding(run.Instance, member.Guid), entries, maxEntries, dungeon.Name);
             }
         }
 
@@ -1218,6 +1316,14 @@ namespace ACE.Server.ThreadDungeons
                     var locked = spec.Locks.Contains(id) ? " (locked)" : string.Empty;
                     lines.Add($"{display}: {RenderScaledEffect(def, magnitude, levelScale)}{locked}");
                 }
+            }
+
+            if (spec.Lure != null)
+            {
+                // Names the pressed Encounter Lure. Built from ThreadEncounterLure's constants so the line and the
+                // press/loss narration cannot drift apart. An unlured spec adds no line, so its text is unchanged.
+                var lure = spec.Lure;
+                lines.Add("Lured: " + ThreadEncounterLure.LabelFor(lure.Kind, lure.Taut));
             }
 
             if (isFragment)

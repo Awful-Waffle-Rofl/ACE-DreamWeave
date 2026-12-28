@@ -108,7 +108,7 @@ namespace ACE.Server.Tests
             var ok = false;
             string reason = null;
 
-            store.Enqueue(() => ok = store.TryRevokeCore(Owner, granteeName, out reason));
+            store.Enqueue(() => ok = store.TryRevokeCore(Owner, granteeName, out _, out _, out reason));
 
             failReason = reason;
             return ok;
@@ -186,7 +186,7 @@ namespace ACE.Server.Tests
             Assert.IsTrue(TryGrant(store, "Grantee", false, out _));
             Assert.IsTrue(TryGrant(store, "Grantee", true, out _));
 
-            // F10: FakeVaultBackend.UpsertAccountVaultGrant implements the update-not-duplicate
+            // F10: FakeVaultBackend.UpsertAccountVaultGrants implements the update-not-duplicate
             // semantics itself; this test proves only that TryGrantCore routes through that upsert
             // (rather than, say, always Add-ing a new row) and passes a stable guid across both calls.
             // The database's actual unique key is covered separately by AccountVaultSchemaTests.cs's
@@ -538,7 +538,7 @@ namespace ACE.Server.Tests
         {
             var backend = new FakeVaultBackend { FailGrantRead = true };
 
-            Assert.IsNull(backend.GetAccountVaultGrantsForGrantee(GranteeCharacter));
+            Assert.IsNull(backend.GetAccountVaultGrantsForGrantees(new[] { GranteeCharacter }));
         }
 
         private const uint AltCharacter = 0x53000009;

@@ -4,6 +4,7 @@ using System.Linq;
 
 using log4net;
 
+using ACE.Server.WorldEvents.Battle;
 using ACE.Server.WorldEvents.Defs;
 using ACE.Server.WorldEvents.Hold;
 
@@ -115,6 +116,35 @@ namespace ACE.Server.WorldEvents.Objectives
 
                     return hold;
 
+                case GoalType.Battle:
+
+                    // World Events Battle: two armies (the first composed family is side A, the second side B). The composer
+                    // refuses a Battle with fewer than two families and with a pinned boss; this is the same guard for a run
+                    // built some other way, because a one-army battle would never place its second warlord.
+                    if (goal.Battle == null)
+                    {
+                        error = $"goal '{goal.Id}' is a Battle goal with no battle block";
+                        return null;
+                    }
+
+                    if ((evt.Composition?.Families?.Count ?? 0) != 2)
+                    {
+                        error = BattleNeedsTwoFamilies(goal.Id);
+                        return null;
+                    }
+
+                    // The Battle settings (world_events_battle_*) over the goal's block: the objective latches the clock when it is
+                    // built and re-reads the wave rows each tick; the host reads them at each wave and warlord.
+                    var battle = new BattleObjective(goal, new BattleEventHost(evt, goal.Battle, () => evt.Composition?.AreaPlan,
+                            () => WorldEventBattleSettingsResolver.Effective(goal)),
+                        () => evt.ActiveAt, evt.Participation, () => WorldEventBattleSettingsResolver.Effective(goal));
+
+                    // The engine's run limit comes from the SAME snapshot as the clock the objective just latched, so a settings
+                    // change during the teaser can never leave the two disagreeing.
+                    evt.LatchBattleGoalMax(battle.RunDef.RunMaxSeconds);
+
+                    return battle;
+
                 default:
 
                     error = "unknown goal type";
@@ -144,7 +174,8 @@ namespace ACE.Server.WorldEvents.Objectives
         /// <summary>
         /// The start-spot rule for <paramref name="goal"/>: where a run of it may really start. WorldEventManager.TryStart
         /// applies it after composing and before building the candidate run. A Hold goal gets WorldEventHoldStartSpotRule
-        /// (clear area and town reach, H5); every other goal the no-op rule (the composed spot stands).
+        /// (clear area and town reach, H5); a Battle goal gets WorldEventBattleStartSpotRule over its battle block's radius and
+        /// clearArea (it refuses when no anchor passes); every other goal the no-op rule (the composed spot stands).
         ///
         /// THREADING: TryStart applies the rule UNDER the manager's lock, on the caller's thread (a command or the scheduler),
         /// not on the world thread. A rule that needs landblock or physics queries (clear-area checks, ground probes) must
@@ -154,7 +185,13 @@ namespace ACE.Server.WorldEvents.Objectives
         /// </summary>
         public static IWorldEventStartSpotRule StartSpotRuleFor(GoalDef goal) =>
             StartSpotRuleOverride?.Invoke(goal)
-            ?? (goal?.TypeKind == GoalType.Hold ? ACE.Server.WorldEvents.Hold.WorldEventHoldStartSpotRule.Instance : (IWorldEventStartSpotRule)WorldEventNoStartSpotRule.Instance);
+            ?? (goal?.TypeKind == GoalType.Hold ? ACE.Server.WorldEvents.Hold.WorldEventHoldStartSpotRule.Instance
+                : goal?.TypeKind == GoalType.Battle && goal.Battle != null ? new WorldEventBattleStartSpotRule(null, goal.Battle.Radius, goal.Battle.ClearArea)
+                : (IWorldEventStartSpotRule)WorldEventNoStartSpotRule.Instance);
+
+        /// <summary>The refusal for a Battle that composed fewer or more than the two armies it needs. ASCII.</summary>
+        public static string BattleNeedsTwoFamilies(string goalId) =>
+            $"goal '{goalId}' needs exactly two families, one for each army (--family a,b)";
 
         /// <summary>
         /// Test seam: when set, <see cref="StartSpotRuleFor"/> returns this function's rule (a null result falls back to the

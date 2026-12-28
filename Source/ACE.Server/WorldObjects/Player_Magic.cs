@@ -499,7 +499,7 @@ namespace ACE.Server.WorldObjects
                 return true;
 
             // Allegiance Gauntlet: a member held by the death hold may not heal or buff anyone inside the fight circle.
-            if (ACE.Server.Avatars.Gauntlet.GauntletHooks.RefusesHeldSupport(this, target, spell.IsBeneficial))
+            if (ACE.Server.Avatars.Gauntlet.GauntletHooks.RefusesHeldSupport(this, target, ACE.Server.Avatars.Gauntlet.GauntletHooks.IsSupportSpellOn(target, spell)))
                 return true;
 
             // World Events Hold: on a knight the valid spells are a health heal (while it accepts player heals) and a whitelisted buff,
@@ -508,10 +508,19 @@ namespace ACE.Server.WorldObjects
             if (ACE.Server.WorldEvents.WorldEventHooks.IsInvalidHoldSpellTarget(targetCreature, spell, out var holdInvalid))
                 return holdInvalid;
 
-            // Allegiance Gauntlet (owner ruling 2026-11-21): members may heal and buff the Avatar fighter, but only while its
-            // run's copy is live; every other spell on it is refused. One type test for every other target.
+            // Allegiance Gauntlet (owner rulings 2026-11-21, 2026-12-03): members may heal and buff the Avatar fighter, and feed it
+            // a heal transfer (Infuse / Stamina / Mana to Health Other), but only while its run's copy is live; every other spell
+            // on it is refused. One type test for every other target.
             if (ACE.Server.Avatars.Gauntlet.GauntletAvatarFighter.IsInvalidFighterSpellTarget(targetCreature, spell, out var fighterInvalid))
                 return fighterInvalid;
+
+            // Fighting Mules (owner ruling 2026-12-17): any player may buff and heal a combat mule - their own or another account's - but
+            // never harm or move one. A combat mule takes only the whitelist in FightingMule.AcceptsPlayerSpell (a beneficial buff, heal or
+            // give-only transfer whose target type fits a creature; the plain-creature refusal below is for every other creature, and is
+            // unchanged) and refuses every other spell here, before the cast spends anything (the cast-time backstop is
+            // FightingMule.RefusesPlayerSpell in HandleCastSpell).
+            if (targetCreature is FightingMule)
+                return !FightingMule.AcceptsPlayerSpell(spell, target);
 
             // Invalidate beneficial spells against Creature/Non-player targets
             if (targetCreature != null && targetPlayer == null && spell.IsBeneficial)
@@ -1038,8 +1047,8 @@ namespace ACE.Server.WorldObjects
                             CreatePlayerSpell(fellow, spell, isWeaponSpell);
                     }
 
-                    // handle self procs
-                    if (spell.IsHarmful && target != this)
+                    // handle self procs (never for a heal transfer on the Allegiance Avatar fighter: it heals, it is no attack)
+                    if (spell.IsHarmful && target != this && !ACE.Server.Avatars.Gauntlet.GauntletHooks.IsHealTransferOnFighter(target, spell))
                         TryProcEquippedItems(this, this, true, caster);
 
                     break;
@@ -1252,13 +1261,21 @@ namespace ACE.Server.WorldObjects
                             Session.Network.EnqueueSend(new GameMessageSystemChat($"You fail to affect {targetCreature.Name} with {spell.Name}", ChatMessageType.Magic));
                             break;
                         }
+
+                        // Allegiance Gauntlet: a hand-cast heal or buff on a member, or a heal / heal transfer on the fighter,
+                        // counts toward the caster's crate. The hand cast never reaches TryCastSpell_Inner (whose call covers
+                        // item, gem and proc casts), so it reports here, once, after the resist and immunity checks. A harmful
+                        // spell returns after one bool test.
+                        ACE.Server.Avatars.Gauntlet.GauntletHooks.OnBeneficialAct(this, target, spell.IsBeneficial || ACE.Server.Avatars.Gauntlet.GauntletHooks.IsHealTransferOnFighter(target, spell));
                     }
 
                     HandleCastSpell(spell, target, itemCaster, caster, isWeaponSpell);
 
                     if (!spell.IsProjectile)
                     {
-                        if (spell.IsHarmful)
+                        // a heal transfer on the Allegiance Avatar fighter is support, not an attack: no target procs, the
+                        // beneficial proficiency path (one type test for every other target)
+                        if (spell.IsHarmful && !ACE.Server.Avatars.Gauntlet.GauntletHooks.IsHealTransferOnFighter(targetCreature, spell))
                         {
                             if (targetCreature != null)
                                 Proficiency.OnSuccessUse(this, GetCreatureSkill(spell.School), targetCreature.GetCreatureSkill(Skill.MagicDefense).Current);
