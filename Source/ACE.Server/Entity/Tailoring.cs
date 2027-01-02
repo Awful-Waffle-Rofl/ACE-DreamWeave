@@ -155,11 +155,20 @@ namespace ACE.Server.Entity
                 return WeenieError.YouDoNotPassCraftingRequirements;
             }
 
-            // verify not society armor
-            if (source.IsSocietyArmor || target.IsSocietyArmor)
+            // society armor takes look kits only
+            if (RefusesSocietyArmor(source, target))
                 return WeenieError.YouDoNotPassCraftingRequirements;
 
             return WeenieError.None;
+        }
+
+        /// <summary>
+        /// Society armor can give and take a look (IsLookKit), but the reduction and layering tools stay refused on it.
+        /// Internal for ACE.Server.Tests.
+        /// </summary>
+        internal static bool RefusesSocietyArmor(WorldObject source, WorldObject target)
+        {
+            return (source.IsSocietyArmor || target.IsSocietyArmor) && !IsLookKit(source.WeenieClassId);
         }
 
         public static void DoTailoring(Player player, WorldObject source, WorldObject target)
@@ -551,13 +560,6 @@ namespace ACE.Server.Entity
                 return;
             }
 
-            if (target is MeleeWeapon && target.W_WeaponType == WeaponType.Undef)
-            {
-                // 'difficult to master' weapons were not tailorable
-                player.SendUseDoneEvent(WeenieError.YouDoNotPassCraftingRequirements);
-                return;
-            }
-
             if (!HasAvailableSpace(player, source.WeenieClassId, target.WeenieClassId, DarkHeart))
             {
                 player.SendUseDoneEvent(WeenieError.YouDoNotPassCraftingRequirements);
@@ -739,6 +741,32 @@ namespace ACE.Server.Entity
         }
 
         /// <summary>
+        /// Whether a melee look kit fits a target: same weapon type and same damage type. Many quest weapons ('difficult to
+        /// master', all Atlan weapons) have no weapon type, so when either side has none, the combat style and attack type
+        /// must match instead. Neither value is copied to the target, so the weapon fights as before.
+        /// Internal for ACE.Server.Tests.
+        /// </summary>
+        internal static bool MeleeWeaponsMatch(WorldObject kit, WorldObject target)
+        {
+            if (kit.W_DamageType != target.W_DamageType)
+                return false;
+
+            if (kit.W_WeaponType != WeaponType.Undef && target.W_WeaponType != WeaponType.Undef)
+                return kit.W_WeaponType == target.W_WeaponType;
+
+            return kit.DefaultCombatStyle == target.DefaultCombatStyle && kit.W_AttackType == target.W_AttackType;
+        }
+
+        /// <summary>
+        /// The LongDesc a target ends with: the look's, except on a 'tough to master' weapon. WorldObject.IsMasterable reads
+        /// that line from LongDesc, so replacing it would give the weapon the heritage bonus. Internal for ACE.Server.Tests.
+        /// </summary>
+        internal static string ResolveTailoredLongDesc(WorldObject kit, WorldObject target)
+        {
+            return target.IsMasterable ? kit.LongDesc : target.LongDesc;
+        }
+
+        /// <summary>
         /// Applies an intermediate tailoring kit to a destination weapon
         /// </summary>
         public static void WeaponApply(Player player, WorldObject source, WorldObject target)
@@ -750,8 +778,7 @@ namespace ACE.Server.Entity
             {
                 case ItemType.MeleeWeapon:
 
-                    if (source.W_WeaponType != target.W_WeaponType ||
-                        source.W_DamageType != target.W_DamageType)
+                    if (!MeleeWeaponsMatch(source, target))
                     {
                         player.SendUseDoneEvent(WeenieError.YouDoNotPassCraftingRequirements);
                         return;
@@ -820,7 +847,7 @@ namespace ACE.Server.Entity
             player.UpdateProperty(target, PropertyDataId.PaletteBase, source.PaletteBaseId);
 
             player.UpdateProperty(target, PropertyString.Name, source.Name);
-            player.UpdateProperty(target, PropertyString.LongDesc, source.LongDesc);
+            player.UpdateProperty(target, PropertyString.LongDesc, ResolveTailoredLongDesc(source, target));
 
             player.UpdateProperty(target, PropertyBool.IgnoreCloIcons, source.IgnoreCloIcons);
             player.UpdateProperty(target, PropertyDataId.Icon, source.IconId);
