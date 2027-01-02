@@ -945,6 +945,29 @@ namespace ACE.Server.Entity
         public const uint DarkHeart = 51451;
 
         /// <summary>
+        /// Returns TRUE if the input wcid is a kit that only moves a look: the armor and weapon tailoring kits
+        /// (vendor clones included) and the intermediates they create. FALSE for the reduction and layering tools,
+        /// which change the item itself. TinkerLock lets these through the TinkerLocked and Drift Atlan rules.
+        /// </summary>
+        public static bool IsLookKit(uint wcid)
+        {
+            switch (ResolveKitWcid(wcid))
+            {
+                case ArmorMainReductionTool:
+                case ArmorLowerReductionTool:
+                case ArmorMiddleReductionTool:
+                case ArmorLayeringToolTop:
+                case ArmorLayeringToolBottom:
+
+                    return false;
+
+                default:
+
+                    return IsTailoringKit(wcid);
+            }
+        }
+
+        /// <summary>
         /// Returns TRUE if the input wcid is a tailoring kit
         /// </summary>
         public static bool IsTailoringKit(uint wcid)

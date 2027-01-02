@@ -65,6 +65,10 @@ namespace ACE.Server.Entity
     /// admit AT LEAST ONE of those four materials on it (DriftLockAdmits). It is derived by running the existing pure rule cores
     /// per material with a synthetic source profile, so the lock cases are never re-listed here. It does not read whether the
     /// target has mods; Drift Lock's own Verify still refuses a target with nothing to lock.
+    ///
+    /// Look kits (Tailoring.IsLookKit: the armor and weapon tailoring kits and their intermediates, not the reduction or
+    /// layering tools) pass the TinkerLocked lock and the Drift Atlan rule, both to take a look off and to put one on. The salvage
+    /// allow-list mask still decides for an item that carries one (ModSalvageTailoringBit).
     /// </summary>
     public static class TinkerLock
     {
@@ -491,6 +495,14 @@ namespace ACE.Server.Entity
 
             if (DriftLock.IsDriftLockItem(source))
                 return !DriftLockAdmits(target);
+
+            // A look kit never changes stats, so the lock and the Drift Atlan rule stand down for it. The salvage
+            // allow-list mask still applies: a mask without the Tailoring bit keeps an item closed to tailoring.
+            if (Tailoring.IsLookKit(source.WeenieClassId))
+            {
+                targetLocked = false;
+                targetIsDriftAtlan = false;
+            }
 
             var sourceIsManaStone = source.WeenieType == WeenieType.ManaStone;
 
