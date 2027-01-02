@@ -110,7 +110,7 @@ namespace ACE.Server.Tests
         {
             var sword = Melee(WeaponType.Sword);
 
-            Assert.IsTrue(Tailoring.MeleeWeaponsMatch(sword, Melee(WeaponType.Sword, skill: Skill.LightWeapons, attack: AttackType.Thrust)), "skill and attack type are ignored");
+            Assert.IsTrue(Tailoring.MeleeWeaponsMatch(sword, Melee(WeaponType.Sword, attack: AttackType.Thrust)), "attack type is ignored");
             Assert.IsTrue(Tailoring.MeleeWeaponsMatch(sword, Melee(WeaponType.Sword, name: "Mace of Testing")), "a weapon's own type wins over its name");
             Assert.IsFalse(Tailoring.MeleeWeaponsMatch(sword, Melee(WeaponType.Axe)), "other type");
             Assert.IsFalse(Tailoring.MeleeWeaponsMatch(sword, Melee(WeaponType.Sword, damage: DamageType.Cold)), "other damage");
@@ -119,11 +119,29 @@ namespace ACE.Server.Tests
         [TestMethod]
         public void UntypedTarget_MatchesOnItsInferredType()
         {
-            var atlanAxe = Melee(WeaponType.Undef, "Atlan Axe", Skill.FinesseWeapons);
+            var atlanAxe = Melee(WeaponType.Undef, "Atlan Axe");
 
             Assert.IsTrue(Tailoring.MeleeWeaponsMatch(Melee(WeaponType.Axe), atlanAxe));
             Assert.IsFalse(Tailoring.MeleeWeaponsMatch(Melee(WeaponType.Mace), atlanAxe), "a mace look does not fit an axe");
             Assert.IsFalse(Tailoring.MeleeWeaponsMatch(Melee(WeaponType.Axe, damage: DamageType.Cold), atlanAxe), "other damage");
+        }
+
+        [TestMethod]
+        public void LightHeavyAndFinesse_DoNotMix()
+        {
+            var modern = new[] { Skill.LightWeapons, Skill.HeavyWeapons, Skill.FinesseWeapons };
+
+            foreach (var look in modern)
+            foreach (var skill in modern)
+                Assert.AreEqual(look == skill, Tailoring.MeleeWeaponsMatch(Melee(WeaponType.Sword, skill: look), Melee(WeaponType.Sword, skill: skill)), $"{look} on {skill}");
+
+            // no skill, or a retired one: only the weapon type and damage type count
+            foreach (var unknown in new[] { Skill.None, Skill.Sword })
+            foreach (var skill in modern)
+            {
+                Assert.IsTrue(Tailoring.MeleeWeaponsMatch(Melee(WeaponType.Sword, skill: unknown), Melee(WeaponType.Sword, skill: skill)), $"{unknown} on {skill}");
+                Assert.IsTrue(Tailoring.MeleeWeaponsMatch(Melee(WeaponType.Sword, skill: skill), Melee(WeaponType.Sword, skill: unknown)), $"{skill} on {unknown}");
+            }
         }
 
         [TestMethod]

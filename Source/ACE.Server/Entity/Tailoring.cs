@@ -742,13 +742,17 @@ namespace ACE.Server.Entity
         }
 
         /// <summary>
-        /// Whether a melee look kit fits a target: same damage type and same weapon type. A weapon without a type gets one from
+        /// Whether a melee look kit fits a target: same damage type, same weapon type, and light to light, heavy to heavy and
+        /// finesse to finesse (TailoringWeaponType.SkillsFit). A weapon without a type gets one from
         /// TailoringWeaponType. In the few cases where that fails, the weapon skill, combat style and attack type must match
         /// instead. None of these values are copied to the target, so the weapon fights as before. Internal for ACE.Server.Tests.
         /// </summary>
         internal static bool MeleeWeaponsMatch(WorldObject kit, WorldObject target)
         {
             if (kit.W_DamageType != target.W_DamageType)
+                return false;
+
+            if (!TailoringWeaponType.SkillsFit(kit.WeaponSkill, target.WeaponSkill))
                 return false;
 
             var targetType = TailoringWeaponType.Resolve(target);

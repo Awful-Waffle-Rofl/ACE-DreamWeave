@@ -84,6 +84,20 @@ namespace ACE.Server.Entity
         }
 
         /// <summary>
+        /// Pure: light, heavy and finesse looks stay within their own skill. A weapon with no skill or a retired one (Axe, Mace)
+        /// does not say which of the three it is, so it is not held to this; its weapon type still has to match.
+        /// </summary>
+        public static bool SkillsFit(Skill a, Skill b)
+        {
+            return !IsOneHandedSkill(a) || !IsOneHandedSkill(b) || a == b;
+        }
+
+        private static bool IsOneHandedSkill(Skill skill)
+        {
+            return skill == Skill.LightWeapons || skill == Skill.HeavyWeapons || skill == Skill.FinesseWeapons;
+        }
+
+        /// <summary>
         /// The combat style tailoring compares on a missile launcher, so bows, crossbows and atlatls stay apart. Some launchers
         /// have no DefaultCombatStyle; theirs comes from the weapon type, or else from the ammunition. Never written to the weapon.
         /// </summary>
