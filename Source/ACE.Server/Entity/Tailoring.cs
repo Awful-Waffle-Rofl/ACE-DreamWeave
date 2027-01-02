@@ -155,11 +155,20 @@ namespace ACE.Server.Entity
                 return WeenieError.YouDoNotPassCraftingRequirements;
             }
 
-            // verify not society armor
-            if (source.IsSocietyArmor || target.IsSocietyArmor)
+            // society armor takes look kits only
+            if (RefusesSocietyArmor(source, target))
                 return WeenieError.YouDoNotPassCraftingRequirements;
 
             return WeenieError.None;
+        }
+
+        /// <summary>
+        /// Society armor can give and take a look (IsLookKit), but the reduction and layering tools stay refused on it.
+        /// Internal for ACE.Server.Tests.
+        /// </summary>
+        internal static bool RefusesSocietyArmor(WorldObject source, WorldObject target)
+        {
+            return (source.IsSocietyArmor || target.IsSocietyArmor) && !IsLookKit(source.WeenieClassId);
         }
 
         public static void DoTailoring(Player player, WorldObject source, WorldObject target)
@@ -486,10 +495,11 @@ namespace ACE.Server.Entity
             {
                 target.DefaultCombatStyle = source.DefaultCombatStyle;  // unused currently, keeping this around in case its needed..
                 target.W_AttackType = source.W_AttackType;
-                target.W_WeaponType = source.W_WeaponType;
+                target.W_WeaponType = TailoringWeaponType.Resolve(source);   // worked out from the weapon when it has none
+                target.WeaponSkill = source.WeaponSkill;
             }
             else if (source is MissileLauncher)
-                target.DefaultCombatStyle = source.DefaultCombatStyle;
+                target.DefaultCombatStyle = TailoringWeaponType.ResolveMissileStyle(source);
 
             target.W_DamageType = source.W_DamageType;
         }
@@ -547,13 +557,6 @@ namespace ACE.Server.Entity
             // ensure target is valid weapon
             if (!(target is MeleeWeapon) && !(target is MissileLauncher) && !(target is Caster))
             {
-                player.SendUseDoneEvent(WeenieError.YouDoNotPassCraftingRequirements);
-                return;
-            }
-
-            if (target is MeleeWeapon && target.W_WeaponType == WeaponType.Undef)
-            {
-                // 'difficult to master' weapons were not tailorable
                 player.SendUseDoneEvent(WeenieError.YouDoNotPassCraftingRequirements);
                 return;
             }
@@ -739,6 +742,38 @@ namespace ACE.Server.Entity
         }
 
         /// <summary>
+        /// Whether a melee look kit fits a target: same damage type, same weapon type, and light to light, heavy to heavy and
+        /// finesse to finesse (TailoringWeaponType.SkillsFit). A weapon without a type gets one from
+        /// TailoringWeaponType. In the few cases where that fails, the weapon skill, combat style and attack type must match
+        /// instead. None of these values are copied to the target, so the weapon fights as before. Internal for ACE.Server.Tests.
+        /// </summary>
+        internal static bool MeleeWeaponsMatch(WorldObject kit, WorldObject target)
+        {
+            if (kit.W_DamageType != target.W_DamageType)
+                return false;
+
+            if (!TailoringWeaponType.SkillsFit(kit.WeaponSkill, target.WeaponSkill))
+                return false;
+
+            var targetType = TailoringWeaponType.Resolve(target);
+
+            if (kit.W_WeaponType != WeaponType.Undef && targetType != WeaponType.Undef)
+                return kit.W_WeaponType == targetType;
+
+            return kit.WeaponSkill == target.WeaponSkill && kit.DefaultCombatStyle == target.DefaultCombatStyle
+                && kit.W_AttackType == target.W_AttackType;
+        }
+
+        /// <summary>
+        /// The LongDesc a target ends with: the look's, except on a 'tough to master' weapon. WorldObject.IsMasterable reads
+        /// that line from LongDesc, so replacing it would give the weapon the heritage bonus. Internal for ACE.Server.Tests.
+        /// </summary>
+        internal static string ResolveTailoredLongDesc(WorldObject kit, WorldObject target)
+        {
+            return target.IsMasterable ? kit.LongDesc : target.LongDesc;
+        }
+
+        /// <summary>
         /// Applies an intermediate tailoring kit to a destination weapon
         /// </summary>
         public static void WeaponApply(Player player, WorldObject source, WorldObject target)
@@ -750,8 +785,7 @@ namespace ACE.Server.Entity
             {
                 case ItemType.MeleeWeapon:
 
-                    if (source.W_WeaponType != target.W_WeaponType ||
-                        source.W_DamageType != target.W_DamageType)
+                    if (!MeleeWeaponsMatch(source, target))
                     {
                         player.SendUseDoneEvent(WeenieError.YouDoNotPassCraftingRequirements);
                         return;
@@ -760,7 +794,7 @@ namespace ACE.Server.Entity
 
                 case ItemType.MissileWeapon:
 
-                    if (source.DefaultCombatStyle != target.DefaultCombatStyle ||
+                    if (source.DefaultCombatStyle != TailoringWeaponType.ResolveMissileStyle(target) ||
                         source.W_DamageType != DamageType.Undef && source.W_DamageType != target.W_DamageType)
                     {
                         player.SendUseDoneEvent(WeenieError.YouDoNotPassCraftingRequirements);
@@ -820,7 +854,7 @@ namespace ACE.Server.Entity
             player.UpdateProperty(target, PropertyDataId.PaletteBase, source.PaletteBaseId);
 
             player.UpdateProperty(target, PropertyString.Name, source.Name);
-            player.UpdateProperty(target, PropertyString.LongDesc, source.LongDesc);
+            player.UpdateProperty(target, PropertyString.LongDesc, ResolveTailoredLongDesc(source, target));
 
             player.UpdateProperty(target, PropertyBool.IgnoreCloIcons, source.IgnoreCloIcons);
             player.UpdateProperty(target, PropertyDataId.Icon, source.IconId);
@@ -943,6 +977,29 @@ namespace ACE.Server.Entity
         public const uint LeatherBoots = 42422;
         public const uint Tentacles = 44863;
         public const uint DarkHeart = 51451;
+
+        /// <summary>
+        /// Returns TRUE if the input wcid is a kit that only moves a look: the armor and weapon tailoring kits
+        /// (vendor clones included) and the intermediates they create. FALSE for the reduction and layering tools,
+        /// which change the item itself. TinkerLock lets these through the TinkerLocked and Drift Atlan rules.
+        /// </summary>
+        public static bool IsLookKit(uint wcid)
+        {
+            switch (ResolveKitWcid(wcid))
+            {
+                case ArmorMainReductionTool:
+                case ArmorLowerReductionTool:
+                case ArmorMiddleReductionTool:
+                case ArmorLayeringToolTop:
+                case ArmorLayeringToolBottom:
+
+                    return false;
+
+                default:
+
+                    return IsTailoringKit(wcid);
+            }
+        }
 
         /// <summary>
         /// Returns TRUE if the input wcid is a tailoring kit
