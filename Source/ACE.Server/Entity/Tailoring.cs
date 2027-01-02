@@ -495,7 +495,8 @@ namespace ACE.Server.Entity
             {
                 target.DefaultCombatStyle = source.DefaultCombatStyle;  // unused currently, keeping this around in case its needed..
                 target.W_AttackType = source.W_AttackType;
-                target.W_WeaponType = source.W_WeaponType;
+                target.W_WeaponType = TailoringWeaponType.Resolve(source);   // worked out from the weapon when it has none
+                target.WeaponSkill = source.WeaponSkill;
             }
             else if (source is MissileLauncher)
                 target.DefaultCombatStyle = source.DefaultCombatStyle;
@@ -741,20 +742,22 @@ namespace ACE.Server.Entity
         }
 
         /// <summary>
-        /// Whether a melee look kit fits a target: same weapon type and same damage type. Many quest weapons ('difficult to
-        /// master', all Atlan weapons) have no weapon type, so when either side has none, the combat style and attack type
-        /// must match instead. Neither value is copied to the target, so the weapon fights as before.
-        /// Internal for ACE.Server.Tests.
+        /// Whether a melee look kit fits a target: same damage type and same weapon type. A weapon without a type gets one from
+        /// TailoringWeaponType. In the few cases where that fails, the weapon skill, combat style and attack type must match
+        /// instead. None of these values are copied to the target, so the weapon fights as before. Internal for ACE.Server.Tests.
         /// </summary>
         internal static bool MeleeWeaponsMatch(WorldObject kit, WorldObject target)
         {
             if (kit.W_DamageType != target.W_DamageType)
                 return false;
 
-            if (kit.W_WeaponType != WeaponType.Undef && target.W_WeaponType != WeaponType.Undef)
-                return kit.W_WeaponType == target.W_WeaponType;
+            var targetType = TailoringWeaponType.Resolve(target);
 
-            return kit.DefaultCombatStyle == target.DefaultCombatStyle && kit.W_AttackType == target.W_AttackType;
+            if (kit.W_WeaponType != WeaponType.Undef && targetType != WeaponType.Undef)
+                return kit.W_WeaponType == targetType;
+
+            return kit.WeaponSkill == target.WeaponSkill && kit.DefaultCombatStyle == target.DefaultCombatStyle
+                && kit.W_AttackType == target.W_AttackType;
         }
 
         /// <summary>

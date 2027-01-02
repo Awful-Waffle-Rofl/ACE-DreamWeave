@@ -7,13 +7,14 @@ using ACE.Entity.Enum;
 using ACE.Entity.Enum.Properties;
 using ACE.Entity.Models;
 using ACE.Server.Entity;
+using ACE.Server.Tests.ThreadDungeons;
 using ACE.Server.WorldObjects;
 
 namespace ACE.Server.Tests
 {
     /// <summary>
-    /// Tailoring rules for quest items: society armor takes look kits only, melee weapons without a weapon type match on
-    /// combat style and attack type, and a 'tough to master' weapon keeps the LongDesc line that WorldObject.IsMasterable reads.
+    /// Tailoring rules for quest items: society armor takes look kits only, melee weapons without a weapon type get
+    /// one from their skill and name, and a 'tough to master' weapon keeps the LongDesc line that WorldObject.IsMasterable reads.
     /// </summary>
     [TestClass]
     public class TailoringQuestItemTests
@@ -22,9 +23,9 @@ namespace ACE.Server.Tests
 
         private static uint nextGuid = 0x7DFA0000;
 
-        private static WorldObject Make(uint wcid, Dictionary<PropertyInt, int> ints = null, string longDesc = null)
+        private static WorldObject Make(uint wcid, Dictionary<PropertyInt, int> ints = null, string longDesc = null, string name = "Test Item")
         {
-            var strings = new Dictionary<PropertyString, string> { { PropertyString.Name, "Test Item" } };
+            var strings = new Dictionary<PropertyString, string> { { PropertyString.Name, name } };
 
             if (longDesc != null)
                 strings[PropertyString.LongDesc] = longDesc;
@@ -41,20 +42,34 @@ namespace ACE.Server.Tests
             return ACE.Server.Factories.WorldObjectFactory.CreateWorldObject(weenie, new ObjectGuid(nextGuid++));
         }
 
-        private static WorldObject Melee(WeaponType type, AttackType attack, DamageType damage = DamageType.Fire, CombatStyle style = CombatStyle.OneHanded)
+        private static WorldObject Melee(WeaponType type, string name = "Test Item", Skill skill = Skill.HeavyWeapons, AttackType attack = AttackType.Slash,
+            DamageType damage = DamageType.Fire, CombatStyle style = CombatStyle.OneHanded)
         {
             var ints = new Dictionary<PropertyInt, int>
             {
                 { PropertyInt.AttackType, (int)attack },
                 { PropertyInt.DamageType, (int)damage },
                 { PropertyInt.DefaultCombatStyle, (int)style },
+                { PropertyInt.WeaponSkill, (int)skill },
             };
 
             if (type != WeaponType.Undef)
                 ints[PropertyInt.WeaponType] = (int)type;
 
-            return Make(1, ints);
+            return Make(1, ints, name: name);
         }
+
+        private System.Func<WorldObject, string> savedOriginalName;
+
+        [TestInitialize]
+        public void Init()
+        {
+            savedOriginalName = TailoringWeaponType.OriginalName;
+            TailoringWeaponType.OriginalName = weapon => weapon.Name;
+        }
+
+        [TestCleanup]
+        public void Cleanup() => TailoringWeaponType.OriginalName = savedOriginalName;
 
         [TestMethod]
         public void SocietyArmor_TakesLookKits_ButNoReductionOrLayeringTools()
@@ -75,28 +90,61 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
-        public void TypedWeapons_StillNeedTheSameTypeAndDamage()
+        [DataRow(Skill.HeavyWeapons, CombatStyle.OneHanded, "Drift Stinging Atlan Sword", WeaponType.Sword)]
+        [DataRow(Skill.LightWeapons, CombatStyle.OneHanded, "Drift Stinging Atlan Mace", WeaponType.Mace)]
+        [DataRow(Skill.FinesseWeapons, CombatStyle.OneHanded, "Drift Stinging Atlan Axe", WeaponType.Axe)]
+        [DataRow(Skill.TwoHandedCombat, CombatStyle.TwoHanded, "Atlan Two Handed Sword", WeaponType.TwoHanded)]
+        [DataRow(Skill.FinesseWeapons, CombatStyle.Unarmed, "Weeping Claw", WeaponType.Unarmed)]
+        [DataRow(Skill.Axe, CombatStyle.OneHanded, "Bone Sword", WeaponType.Sword)]
+        [DataRow(Skill.Spear, CombatStyle.OneHanded, "Thorn of the Deep", WeaponType.Spear)]
+        [DataRow(Skill.HeavyWeapons, CombatStyle.OneHanded, "Khopesh", WeaponType.Undef)]
+        [DataRow(Skill.HeavyWeapons, CombatStyle.OneHanded, "Broken Swordfish", WeaponType.Undef)]
+        [DataRow(Skill.HeavyWeapons, CombatStyle.OneHanded, null, WeaponType.Undef)]
+        public void Infer_SkillAndStyleFirst_ThenName_ThenRetiredSkill(Skill skill, CombatStyle style, string name, WeaponType expected)
         {
-            var sword = Melee(WeaponType.Sword, AttackType.Slash);
-
-            Assert.IsTrue(Tailoring.MeleeWeaponsMatch(sword, Melee(WeaponType.Sword, AttackType.Thrust)), "attack type is ignored when both have a type");
-            Assert.IsFalse(Tailoring.MeleeWeaponsMatch(sword, Melee(WeaponType.Axe, AttackType.Slash)), "other type");
-            Assert.IsFalse(Tailoring.MeleeWeaponsMatch(sword, Melee(WeaponType.Sword, AttackType.Slash, DamageType.Cold)), "other damage");
+            Assert.AreEqual(expected, TailoringWeaponType.Infer(skill, style, name));
         }
 
         [TestMethod]
-        public void UntypedWeapons_MatchOnStyleAttackAndDamage_BothWays()
+        public void TypedWeapons_StillNeedTheSameTypeAndDamage()
         {
-            var untyped = Melee(WeaponType.Undef, AttackType.Slash);
-            var axe = Melee(WeaponType.Axe, AttackType.Slash);
+            var sword = Melee(WeaponType.Sword);
 
-            Assert.IsTrue(Tailoring.MeleeWeaponsMatch(untyped, axe));
-            Assert.IsTrue(Tailoring.MeleeWeaponsMatch(axe, untyped));
-            Assert.IsTrue(Tailoring.MeleeWeaponsMatch(untyped, Melee(WeaponType.Undef, AttackType.Slash)));
+            Assert.IsTrue(Tailoring.MeleeWeaponsMatch(sword, Melee(WeaponType.Sword, skill: Skill.LightWeapons, attack: AttackType.Thrust)), "skill and attack type are ignored");
+            Assert.IsTrue(Tailoring.MeleeWeaponsMatch(sword, Melee(WeaponType.Sword, name: "Mace of Testing")), "a weapon's own type wins over its name");
+            Assert.IsFalse(Tailoring.MeleeWeaponsMatch(sword, Melee(WeaponType.Axe)), "other type");
+            Assert.IsFalse(Tailoring.MeleeWeaponsMatch(sword, Melee(WeaponType.Sword, damage: DamageType.Cold)), "other damage");
+        }
 
-            Assert.IsFalse(Tailoring.MeleeWeaponsMatch(untyped, Melee(WeaponType.Spear, AttackType.Thrust)), "other attack type");
-            Assert.IsFalse(Tailoring.MeleeWeaponsMatch(untyped, Melee(WeaponType.Axe, AttackType.Slash, DamageType.Cold)), "other damage");
-            Assert.IsFalse(Tailoring.MeleeWeaponsMatch(untyped, Melee(WeaponType.TwoHanded, AttackType.Slash, style: CombatStyle.TwoHanded)), "other combat style");
+        [TestMethod]
+        public void UntypedTarget_MatchesOnItsInferredType()
+        {
+            var atlanAxe = Melee(WeaponType.Undef, "Atlan Axe", Skill.FinesseWeapons);
+
+            Assert.IsTrue(Tailoring.MeleeWeaponsMatch(Melee(WeaponType.Axe), atlanAxe));
+            Assert.IsFalse(Tailoring.MeleeWeaponsMatch(Melee(WeaponType.Mace), atlanAxe), "a mace look does not fit an axe");
+            Assert.IsFalse(Tailoring.MeleeWeaponsMatch(Melee(WeaponType.Axe, damage: DamageType.Cold), atlanAxe), "other damage");
+        }
+
+        [TestMethod]
+        public void UnknownType_FallsBackToSkillStyleAndAttack()
+        {
+            var khopesh = Melee(WeaponType.Undef, "Khopesh", Skill.LightWeapons);
+
+            Assert.IsTrue(Tailoring.MeleeWeaponsMatch(Melee(WeaponType.Sword, skill: Skill.LightWeapons), khopesh));
+            Assert.IsFalse(Tailoring.MeleeWeaponsMatch(Melee(WeaponType.Sword), khopesh), "other skill");
+            Assert.IsFalse(Tailoring.MeleeWeaponsMatch(Melee(WeaponType.Sword, skill: Skill.LightWeapons, attack: AttackType.Thrust), khopesh), "other attack type");
+            Assert.IsFalse(Tailoring.MeleeWeaponsMatch(Melee(WeaponType.Sword, skill: Skill.LightWeapons, style: CombatStyle.TwoHanded), khopesh), "other combat style");
+        }
+
+        [TestMethod]
+        public void Kit_StoresTheInferredType()
+        {
+            var body = PooledLootSourceText.MethodBody(PooledLootSourceText.Read("Source/ACE.Server/Entity/Tailoring.cs"),
+                "public static void SetWeaponProperties(WorldObject source, WorldObject target)");
+
+            StringAssert.Contains(body, "target.W_WeaponType = TailoringWeaponType.Resolve(source);");
+            StringAssert.Contains(body, "target.WeaponSkill = source.WeaponSkill;");
         }
 
         [TestMethod]
