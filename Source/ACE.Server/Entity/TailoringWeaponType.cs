@@ -9,7 +9,7 @@ using ACE.Server.WorldObjects;
 namespace ACE.Server.Entity
 {
     /// <summary>
-    /// The weapon type tailoring compares on a melee weapon. Many quest weapons ('difficult to master', all Atlan weapons) have
+    /// The weapon type tailoring compares on a melee weapon, and the combat style it compares on a missile launcher. Many quest weapons ('difficult to master', all Atlan weapons) have
     /// no PropertyInt.WeaponType, so theirs is worked out from the weapon itself. The result is used by tailoring only and is
     /// never written to the weapon: WeaponType is also read by other systems (PvP tuning, market), which must not change.
     /// </summary>
@@ -81,6 +81,36 @@ namespace ACE.Server.Entity
                 case Skill.UnarmedCombat: return WeaponType.Unarmed;
                 default: return WeaponType.Undef;
             }
+        }
+
+        /// <summary>
+        /// The combat style tailoring compares on a missile launcher, so bows, crossbows and atlatls stay apart. Some launchers
+        /// have no DefaultCombatStyle; theirs comes from the weapon type, or else from the ammunition. Never written to the weapon.
+        /// </summary>
+        public static CombatStyle? ResolveMissileStyle(WorldObject launcher)
+        {
+            if (launcher.DefaultCombatStyle.HasValue && launcher.DefaultCombatStyle.Value != CombatStyle.Undef)
+                return launcher.DefaultCombatStyle;
+
+            switch (launcher.W_WeaponType)
+            {
+                case WeaponType.Bow: return CombatStyle.Bow;
+                case WeaponType.Crossbow: return CombatStyle.Crossbow;
+                case WeaponType.Thrown: return CombatStyle.Atlatl;
+            }
+
+            var ammo = launcher.AmmoType ?? AmmoType.None;
+
+            if ((ammo & (AmmoType.Arrow | AmmoType.ArrowCrystal | AmmoType.ArrowChorizite)) != 0)
+                return CombatStyle.Bow;
+
+            if ((ammo & (AmmoType.Bolt | AmmoType.BoltCrystal | AmmoType.BoltChorizite)) != 0)
+                return CombatStyle.Crossbow;
+
+            if ((ammo & (AmmoType.Atlatl | AmmoType.AtlatlCrystal | AmmoType.AtlatlChorizite)) != 0)
+                return CombatStyle.Atlatl;
+
+            return launcher.DefaultCombatStyle;
         }
 
         private static WeaponType FromName(string name)

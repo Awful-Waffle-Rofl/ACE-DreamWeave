@@ -148,6 +148,36 @@ namespace ACE.Server.Tests
         }
 
         [TestMethod]
+        [DataRow(CombatStyle.Bow, WeaponType.Undef, AmmoType.None, CombatStyle.Bow)]
+        [DataRow(CombatStyle.Crossbow, WeaponType.Bow, AmmoType.Arrow, CombatStyle.Crossbow)]
+        [DataRow(null, WeaponType.Bow, AmmoType.Arrow, CombatStyle.Bow)]
+        [DataRow(null, WeaponType.Crossbow, AmmoType.Bolt, CombatStyle.Crossbow)]
+        [DataRow(null, WeaponType.Thrown, AmmoType.Atlatl, CombatStyle.Atlatl)]
+        [DataRow(null, WeaponType.Undef, AmmoType.ArrowCrystal, CombatStyle.Bow)]
+        [DataRow(null, WeaponType.Undef, AmmoType.BoltChorizite, CombatStyle.Crossbow)]
+        [DataRow(null, WeaponType.Undef, AmmoType.None, null)]
+        public void MissileStyle_OwnStyleFirst_ThenType_ThenAmmo(CombatStyle? style, WeaponType type, AmmoType ammo, CombatStyle? expected)
+        {
+            var ints = new Dictionary<PropertyInt, int> { { PropertyInt.AmmoType, (int)ammo } };
+
+            if (style.HasValue) ints[PropertyInt.DefaultCombatStyle] = (int)style.Value;
+            if (type != WeaponType.Undef) ints[PropertyInt.WeaponType] = (int)type;
+
+            Assert.AreEqual(expected, TailoringWeaponType.ResolveMissileStyle(Make(1, ints)));
+        }
+
+        [TestMethod]
+        public void MissileStyle_IsUsedOnBothSides()
+        {
+            var src = PooledLootSourceText.Read("Source/ACE.Server/Entity/Tailoring.cs");
+
+            StringAssert.Contains(PooledLootSourceText.MethodBody(src, "public static void SetWeaponProperties(WorldObject source, WorldObject target)"),
+                "target.DefaultCombatStyle = TailoringWeaponType.ResolveMissileStyle(source);");
+            StringAssert.Contains(PooledLootSourceText.MethodBody(src, "public static void WeaponApply(Player player, WorldObject source, WorldObject target)"),
+                "if (source.DefaultCombatStyle != TailoringWeaponType.ResolveMissileStyle(target) ||");
+        }
+
+        [TestMethod]
         public void ToughToMasterWeapon_KeepsItsLongDesc_OthersTakeTheLooks()
         {
             var kit = Make(Tailoring.DarkHeart, longDesc: "Silver Sword");

@@ -499,7 +499,7 @@ namespace ACE.Server.Entity
                 target.WeaponSkill = source.WeaponSkill;
             }
             else if (source is MissileLauncher)
-                target.DefaultCombatStyle = source.DefaultCombatStyle;
+                target.DefaultCombatStyle = TailoringWeaponType.ResolveMissileStyle(source);
 
             target.W_DamageType = source.W_DamageType;
         }
@@ -790,7 +790,7 @@ namespace ACE.Server.Entity
 
                 case ItemType.MissileWeapon:
 
-                    if (source.DefaultCombatStyle != target.DefaultCombatStyle ||
+                    if (source.DefaultCombatStyle != TailoringWeaponType.ResolveMissileStyle(target) ||
                         source.W_DamageType != DamageType.Undef && source.W_DamageType != target.W_DamageType)
                     {
                         player.SendUseDoneEvent(WeenieError.YouDoNotPassCraftingRequirements);
